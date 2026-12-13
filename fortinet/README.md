@@ -64,6 +64,14 @@ flowchart LR
 > quarantine or isolation only after you have validated it in your own environment. Each sub-folder's **How to
 > integrate** section explains how.
 
+> **Linux web servers: keep them out of automated response for now.** This test release is built for Windows/IIS; on
+> Linux web servers (PHP-FPM, Tomcat) some rules also fire on normal WordPress updates, template caches and CI tools.
+> Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains Linux hosts**, and treat
+> their AIA alerts as watch-only. Do this by leaving AIA actions off for those scopes, never by moving hosts or
+> changing their existing policies, and check that existing automation can't act on those alerts. **How:** FortiEDR's AIA actions run through the class Collector Groups' AIA playbooks: if
+> a group with an AIA isolate playbook contains Linux collectors, keep that playbook notification-only. Keep FortiSIEM
+> remediation from acting on incidents for Linux hosts; if you can't tell them apart reliably, leave remediation off.
+
 ## Telemetry and data flow
 
 ### What to onboard
