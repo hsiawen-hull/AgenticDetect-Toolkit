@@ -7,9 +7,10 @@ toolkit follows each server's kill chain across the security platforms defenders
 to what the server is.
 
 > **Status: first test release, v0.1.0-test (2026-12-13).** Rules, the analyzer and the synthetic test lab are
-> published for testing. **Move into testing before going live:** run everything in a lab or non-production
-> environment first, with automated responses off. Use it in production, or turn on blocking, kill, quarantine or
-> isolation, only after you have validated it in your own environment. Testing feedback is welcome
+> published for testing. **Move into testing before going live:** run everything in a lab, a non-production
+> environment, or a **production pilot in Audit mode** (watch-only, a small pilot group, every automated action off;
+> see [docs/PRODUCTION-PILOT.md](docs/PRODUCTION-PILOT.md)). Turn on blocking, kill, quarantine or isolation only after
+> you have validated it in your own environment. Testing feedback is welcome
 > ([how to help](#testing-feedback)).
 
 ## Platforms
@@ -60,7 +61,8 @@ effective workflow: what to onboard, where it flows, where alerts land and who a
 
 Details: [specification](docs/SPEC.md) · [kill chain](docs/KILL-CHAIN.md) ·
 [response matrix](docs/RESPONSE-MATRIX.md) · [deployment guide](docs/DEPLOY.md) ·
-[tuning with an AI agent](docs/TUNING-WITH-AN-AGENT.md)
+[tuning with an AI agent](docs/TUNING-WITH-AN-AGENT.md) ·
+[testing without a test environment](docs/PRODUCTION-PILOT.md)
 
 ## Built on our own threat research
 
@@ -118,7 +120,8 @@ See the [CHANGELOG](CHANGELOG.md) for what has been published.
 
 ## Testing feedback
 
-We welcome feedback from people running the test release in a **lab or non-production environment, with response
+We welcome feedback from people running the test release in a **lab, a non-production environment or a production
+pilot in Audit mode, with response
 actions off**: false positives, misses, field or syntax problems on your platform version, and responses that don't behave
 as described.
 
