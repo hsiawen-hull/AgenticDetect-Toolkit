@@ -218,6 +218,22 @@ Value,Type,Owner,Reason,Expires
    | `AIA_TI` | `ip` |
 
 4. **Review + create.**
+5. **Wait until it's ready.** A watchlist that was just created, deleted or uploaded again can return **no rows** for
+   a few minutes. While it does, it has no columns either, so any rule that reads it fails with an error such as
+   "Failed to resolve scalar expression named 'Class'", instead of falling back to a default. So:
+   - Every list the rules read needs **at least one data row**. A list you don't use yet (for example `AIA_TI`) is
+     better not created at all than created empty; skip the rules that need it.
+   - Before enabling any rule, check that each list returns the number of rows you uploaded:
+
+     ```kusto
+     _GetWatchlist('AIA_AssetClass') | count
+     ```
+
+   - These are the pilot's **own** lists and rules, created in this guide, so changing them doesn't touch anything
+     that existed before. To delete or re-upload one of these lists later, **disable the pilot rules that read it
+     first**, then check the row count again **and** that the rows match the new file (the
+     checks below show the actual values), and re-enable them only once both are right. If the list is being removed
+     for good, leave those rules disabled. When editing rows with **Update watchlist**, never delete the last row.
 
 **Check each one** in the workspace's Logs (see step 4), running each query on its own:
 
