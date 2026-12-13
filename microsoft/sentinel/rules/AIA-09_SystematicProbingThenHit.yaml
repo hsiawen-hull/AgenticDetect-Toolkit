@@ -1,0 +1,182 @@
+# AIA-09 - AIA-09 Systematic probing followed by a 200 on an exploit-like path
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
+# tokens that the automation rules match on.
+# 2026-12-13: the 5-minute window SLIDES per (SrcIP, logging server Computer) - self-join, no bin() buckets (design decision A).
+# ASSUMPTION / UNVERIFIED: self-join cost over the 40-min lookback (one source's requests to one server; dcount() is HLL, exact at 50).
+# ASSUMPTION / UNVERIFIED: Internet background scanners trip the probing half daily; the 200-on-exploit-like-path half is what makes it reportable.
+id: 898a4143-e8ea-508e-bb54-1f03cf0648b8
+name: AIA-09 Systematic probing followed by a 200 on an exploit-like path
+description: |-
+  review 3 (2026-12-12): the follow-up 200 must come after the sweep COMPLETES (the 50th distinct path of the qualifying 5-min window), not after its first 4xx (one 404, a 200, then 49 more 404s used to qualify). Block eligibility (BlockOK / AttackerIP) defaults to false (one public unicast client, not proxy / own / allowlisted, single-class target).
+  review 2 (2026-12-12): the qualifying 200 must FOLLOW the sweep (later than the sweep's first 4xx); a client that opened a real page and then scanned missing paths used to qualify with that earlier 200.
+  One source requests >=50 distinct paths in a 5-minute window with >=80% 4xx and low-variance gaps (stdev <= max(median, 1 s)), then gets a 200 on an exploit-like path (traversal, config/.env/.git, admin consoles, script in an upload folder) within 30 min.
+  Tuned 2026-12-12: the follow-up 200 stays required, but a 200 on the site root / default page no longer counts (it answers 200 to any query string, so "/?x=../.." proves nothing). Good follow-ups: script in an upload folder, backup/config/archive file, .git/.env, exec-shaped request, or an exploit shape on a path other than the root. Gap variation is measured within bursts (gaps > 20 s are left out), so one pause cannot hide a steady sweep (same fix as the analyzer).
+  Derived from: new (SPEC thresholds); exploit-like 200 list extends ARTEX H2.
+severity: Medium
+requiredDataConnectors:
+- connectorId: AzureMonitor(IIS)
+  dataTypes:
+  - W3CIISLog
+queryFrequency: 10m
+queryPeriod: 40m
+triggerOperator: gt
+triggerThreshold: 0
+kind: Scheduled
+status: Available
+tactics:
+- Reconnaissance
+- InitialAccess
+relevantTechniques:
+- T1595
+- T1190
+query: |-
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
+  let AIA_Class = _GetWatchlist('AIA_AssetClass')
+      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
+  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+  let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
+  let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
+      | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
+  let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
+      | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  // review 3 (IP validity): block eligibility defaults to FALSE. BlockOK is true only for ONE public unicast IPv4 address (not
+  // in NonPublic: this-network, private, CGNAT, loopback, link-local, IETF protocol, documentation, benchmarking, multicast,
+  // reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
+  // one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
+  // re-checks everything at run time).
+  let NonPublic = dynamic(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]);
+  let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("Proxy", "OwnNet") | summarize make_list(tostring(Value)));
+  let ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));
+  let lookback = 40m;
+  let Web = W3CIISLog
+      | where TimeGenerated > ago(lookback)
+      | project TimeGenerated, SrcIP = cIP, TargetHost = Computer, TargetIP = sIP, csUriStem, csUriQuery, scStatus, csUserAgent;
+  // 2026-12-13 (design decision A, per-host sliding windows): the 5-min probe window SLIDES per (SrcIP, TargetHost =
+  // W3CIISLog.Computer, the server that logged the request; never the client Host header) - each request ends a window
+  // holding that source's requests to that server in the 5 min before it (self-join). The former bin(TimeGenerated, 5m)
+  // buckets are gone: a sweep straddling a clock boundary split 30 / 30 and never qualified (test lab atk51).
+  // reviews 3 / 4 unchanged in meaning: the sweep COMPLETES at the FIRST window end whose window holds >= 50 distinct
+  // paths, >= 80 % 4xx and burst cadence, judged over the requests up to that end only (Done); the follow-up 200 must
+  // come after Done.
+  let Ends = Web
+      | join kind=inner (Web | project SrcIP, TargetHost, T2 = TimeGenerated, Stem2 = csUriStem, Status2 = scStatus, TIP2 = TargetIP) on SrcIP, TargetHost
+      | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
+      | summarize Paths = dcount(Stem2), N = count(), N4xx = countif(Status2 between (400 .. 499)), Times = make_list(T2, 5000),
+                  WStart = min(T2), F4xx = minif(T2, Status2 between (400 .. 499)), TargetIP = take_any(TIP2),
+                  TargetIPStr = strcat_array(make_set(TIP2, 21), " ") by SrcIP, TargetHost, Done = TimeGenerated
+      | where Paths >= 50 and todouble(N4xx) / N >= 0.8
+      | mv-apply t = Times to typeof(datetime) on (
+          order by t asc
+          | extend Gap = datetime_diff('millisecond', t, prev(t)) / 1000.0
+          | where isnotnull(Gap) and Gap <= 20.0
+          | summarize MedianGapS = percentile(Gap, 50), GapStdevS = stdev(Gap))
+      | where GapStdevS <= max_of(MedianGapS, 1.0);
+  let Probing = Ends
+      | summarize arg_min(Done, *) by SrcIP, TargetHost
+      | extend WEnd = Done, TIPSets = 1;
+  let Hits = Web
+      | where scStatus == 200
+      | extend Req = strcat(csUriStem, "?", csUriQuery)
+      // review 6: the site root / default page never counts as the follow-up, on EVERY branch (strong or shaped): it answers
+      // 200 to any query string, so an exec or secret token in the query proves nothing either
+      | extend Strong = csUriStem matches regex @"(?i)/(attach|upload|files?|media|temp|tmp|uploads)[^/]*/[^/]+\.(aspx|ashx|asmx|asp|php[0-9]?|jsp|jspx)$|\.(bak|old|orig|config|sql|zip|7z|rar|inc|asa|mdb|hiv|pfx|key|env)$|/\.git/|/\.env\b"
+                     or Req matches regex @"(?i)WScript\.Shell|Process\.Start|\.Exec\(|cmd(\.exe)?(\s|\+|%20)*/c|powershell|MachineKey|ConnectionStrings",
+               Shaped = Req matches regex @"(?i)(\.\.(/|\\|%2f|%5c)|%2e%2e|/web\.config|/(manager/html|jmx-console|actuator|phpmyadmin|telerik\.web\.ui\.webresource\.axd|_vti_bin|cgi-bin)\b|winsxs|aspnet_webadmin)",
+               IsRoot = csUriStem in ("/", "-") or csUriStem matches regex @"(?i)^/(default|index|home)\.(aspx|asp|html?|php)$"
+      | where not(IsRoot) and (Strong or Shaped)
+      | project HitTime = TimeGenerated, SrcIP, TargetHost, HitUrl = strcat(csUriStem, "?", csUriQuery);
+  Probing
+  | join kind=inner Hits on SrcIP, TargetHost
+  // review 2: the qualifying 200 must FOLLOW the sweep; review 3: it must follow the sweep's COMPLETION (Done, the
+  // 50th distinct path), not merely its first 4xx: "404, 200, then 49 more 404s" is not probing-then-hit
+  | where HitTime > Done and HitTime <= WEnd + 30m
+  | summarize TimeGenerated = min(HitTime), HitUrls = make_set(HitUrl, 10), SampleUrl = take_any(HitUrl), WStart = min(WStart), Paths = max(Paths),
+              N = max(N), N4xx = max(N4xx), MedianGapS = min(MedianGapS), TargetIP = take_any(TargetIP), TargetIPStr = strcat_array(make_set(TargetIPStr, 21), " "), TIPSets = max(TIPSets), TIPSets2 = count_distinct(TargetIPStr) by SrcIP, TargetHost
+  | extend Pct4xx = round(100.0 * N4xx / N, 1)
+  | extend HostKey = tolower(tostring(split(TargetHost, ".")[0]))
+  | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+  | where HostKey !in (AllowHosts)
+  | lookup kind=leftouter ClassByHost on HostKey
+  // review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+  // take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
+  // (fail closed: BlockOK false).
+  // review 5: every level collects at most 21 values, so "more than 20" is detected exactly instead of truncated:
+  // more than 20 distinct target IPs, or more than 21 distinct per-window IP sets (a set could be dropped), fails closed
+  // (class "X", BlockOK false). TargetIPStr (custom detail) keeps the first 20.
+  | extend TargetIPs = set_difference(split(TargetIPStr, " "), dynamic([""]))
+  | extend TargetIPsTruncated = array_length(TargetIPs) > 20 or TIPSets > 21 or TIPSets2 > 21
+  | extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), " ")
+  | extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic(["-"]), TargetIPs)
+  | mv-apply TIP = TargetIPs to typeof(string) on (
+      lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey
+      | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), "+")), "+"), IPOwner = take_any(IPOwner))
+  | extend IPClasses = set_union(extract_all(@"([A-E])", IPClassStr), dynamic([])),
+           Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == "-" and array_length(TargetIPs) == 1
+  | extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))
+  | extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = coalesce(Owner, IPOwner)
+  | extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @"^\d{1,3}(\.\d{1,3}){3}$" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))
+                     and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != "X"
+  | extend AttackerIP = iff(BlockOK, SrcIP, "")   // review 3: empty unless BlockOK (round 1: the remote web client)
+  | extend SupportTime = TimeGenerated   // review 3: newest event supporting this alert; block expiry counts from it, never from run time
+  | extend AIA_ID = "AIA-09", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
+  | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "systematic probing then 200 on an exploit-like path", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
+  | project TimeGenerated, WStart, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Paths, N, Pct4xx, MedianGapS, HitUrls, SampleUrl,
+            BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+entityMappings:
+- entityType: Host
+  fieldMappings:
+  - identifier: HostName
+    columnName: HostKey
+- entityType: IP
+  fieldMappings:
+  - identifier: Address
+    columnName: SrcIP
+- entityType: URL
+  fieldMappings:
+  - identifier: Url
+    columnName: SampleUrl
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  TargetIPs: TargetIPStr
+  AttackerIP: AttackerIP
+  BlockOK: BlockOK
+  SupportTime: SupportTime
+  AIA_ID: AIA_ID
+  Confidence: Confidence
+  AssetClass: AssetClass
+  AgentScore: AgentScore
+  AIA_Mode: AIA_Mode
+  AssetOwner: AssetOwner
+  MedianGapS: MedianGapS
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AIA_Title}}'
+  alertDescriptionFormat: AIA-09 Systematic probing followed by a 200 on an exploit-like path. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore
+    custom details and the rule description.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 30m
+    matchingMethod: Selected
+    groupByEntities:
+    - IP
+    groupByAlertDetails: []
+    groupByCustomDetails:
+    - AssetClass
+version: 1.4.0
+tags:
+- AIA
+- AIA-09

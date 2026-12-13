@@ -1,0 +1,106 @@
+# AIA-03a - AIA-03 machineKey / secret extraction (process, KEY PROVEN: aspnet_regiis.exe image)
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
+# tokens that the automation rules match on.
+# ASSUMPTION / UNVERIFIED: In-process key reads (no child process) are invisible here; AIA-03b covers them from IIS logs.
+id: bb6c619f-a57f-55c0-b180-c36aa72a0b0f
+name: AIA-03a machineKey / secret extraction (KEY PROVEN, aspnet_regiis decrypt under the web worker)
+description: |-
+  review 11 (design decision 2026-12-13): KEY PROVEN - the aspnet_regiis.exe process image (never a command-line string) launched with web-worker lineage (parent or grandparent) and a decrypt / export switch (-pd / -pdf / -px). High on its own and the only KEY form whose incident may carry the matrix High host response (review 12: treat it as a key compromise - rotate machineKey AND the connection strings on this server and every server sharing them). PowerShell key expressions are AIA-03e (High, page only); a targeted .config element search is the AIA-02 KEY step signal; key-name substrings (MachineKeyMonitor.exe) and whole-file 'type web.config' (RECON) never match.
+  Before (review 10): an executable read - the PowerShell key expression or aspnet_regiis in command position - was this rule; a quoted string inside a mixed PowerShell statement could make it High (review 11 finding).
+  Derived from: NemesIIS Sentinel hunt 11 / Defender hunt 10; aspnet_regiis -pdf / -pd decryption of protected config sections.
+severity: High
+requiredDataConnectors:
+- connectorId: MicrosoftThreatProtection
+  dataTypes:
+  - DeviceProcessEvents
+kind: NRT
+status: Available
+tactics:
+- CredentialAccess
+relevantTechniques:
+- T1552
+query: |-
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
+  let AIA_Class = _GetWatchlist('AIA_AssetClass')
+      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
+  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+  let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
+  let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
+      | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
+  let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
+      | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  DeviceProcessEvents
+  // review 2: EVERY branch needs web-worker lineage (an admin's MachineKeySection key-hygiene script is not this rule)
+  | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+  // review 11 (design decision 2026-12-13): KEY PROVEN only - the aspnet_regiis.exe PROCESS IMAGE (FileName, never a
+  // command-line string) with web-worker lineage (parent or grandparent) and a decrypt / export switch (-pd / -pdf / -px) on its
+  // own command line. The only KEY form that may drive an automated action on its own. Every PowerShell key expression is
+  // AIA-03e (High, page only); a targeted .config element search is the AIA-02 Step "KEY" signal (Medium, alert only).
+  | where FileName =~ "aspnet_regiis.exe"
+  | extend Cmd = tolower(ProcessCommandLine)
+  | where Cmd matches regex @"\s[-/]p(d|df|x)\b"
+  | extend HostKey = tolower(tostring(split(DeviceName, ".")[0]))
+  | where HostKey !in (AllowHosts)
+  | lookup kind=leftouter ClassByHost on HostKey
+  | extend AllClasses = coalesce(HostClasses, dynamic([]))
+  | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
+  | extend AIA_ID = "AIA-03", AIA_Rule = "AIA-03a", KeyTier = "PROVEN", Step = "KEY", Confidence = "High", AgentScore = tostring(40), AIA_Mode = Mode
+  | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "machineKey / secret read (KEY PROVEN: aspnet_regiis; rotate machineKey + connection strings)", " on ", HostKey)
+  | project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine,
+            AIA_ID, AIA_Rule, KeyTier, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+entityMappings:
+- entityType: Host
+  fieldMappings:
+  - identifier: HostName
+    columnName: HostKey
+- entityType: Account
+  fieldMappings:
+  - identifier: Name
+    columnName: AccountName
+- entityType: Process
+  fieldMappings:
+  - identifier: CommandLine
+    columnName: ProcessCommandLine
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AIA_ID: AIA_ID
+  AIA_Rule: AIA_Rule
+  KeyTier: KeyTier
+  Step: Step
+  Confidence: Confidence
+  AssetClass: AssetClass
+  AgentScore: AgentScore
+  AIA_Mode: AIA_Mode
+  AssetOwner: AssetOwner
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AIA_Title}}'
+  alertDescriptionFormat: AIA-03 machineKey / secret extraction (process). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and
+    the rule description.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 30m
+    matchingMethod: Selected
+    groupByEntities:
+    - Host
+    groupByAlertDetails: []
+    groupByCustomDetails:
+    - AssetClass
+version: 1.2.0
+tags:
+- AIA
+- AIA-03

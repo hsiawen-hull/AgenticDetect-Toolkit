@@ -1,0 +1,152 @@
+# AIA-10 - AIA-10 LLM / agent-endpoint probing against non-LLM servers
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
+# tokens that the automation rules match on.
+# ASSUMPTION / UNVERIFIED: Servers that really serve LLM APIs go in AIA_Allowlist with Type=LLMHost.
+id: a77f24df-8b42-5ee2-9f3b-29d184459282
+name: AIA-10 LLM / agent-endpoint probing against non-LLM servers
+description: |-
+  Requests for OpenAI/Ollama/Anthropic-style API paths (/v1/models, /v1/chat/completions, /api/tags, /.well-known/ai-plugin.json...) against servers that host no LLM. Seen before exploitation in an ARTEX-driven intrusion. Low on its own; feeds AIA-SCORE.
+  Derived from: ARTEX H1 (path list extended).
+severity: Low
+requiredDataConnectors:
+- connectorId: AzureMonitor(IIS)
+  dataTypes:
+  - W3CIISLog
+- connectorId: CefAma
+  dataTypes:
+  - CommonSecurityLog
+- connectorId: Fortinet
+  dataTypes:
+  - CommonSecurityLog
+- connectorId: PaloAltoNetworks
+  dataTypes:
+  - CommonSecurityLog
+queryFrequency: 1h
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+kind: Scheduled
+status: Available
+tactics:
+- Reconnaissance
+relevantTechniques:
+- T1595
+query: |-
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
+  let AIA_Class = _GetWatchlist('AIA_AssetClass')
+      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
+  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+  let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
+  let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
+      | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
+  let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
+      | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  // review 3 (IP validity): block eligibility defaults to FALSE. BlockOK is true only for ONE public unicast IPv4 address (not
+  // in NonPublic: this-network, private, CGNAT, loopback, link-local, IETF protocol, documentation, benchmarking, multicast,
+  // reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
+  // one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
+  // re-checks everything at run time).
+  let NonPublic = dynamic(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]);
+  let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("Proxy", "OwnNet") | summarize make_list(tostring(Value)));
+  let ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));
+  let LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "LLMHost" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  union isfuzzy=true
+      (W3CIISLog
+          | where TimeGenerated > ago(1h)
+          | where csUriStem matches regex @"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\.well-known/ai-plugin\.json|openai/deployments/)"
+          | project TimeGenerated, SrcIP = cIP, TargetHost = Computer, TargetIP = sIP, Url = csUriStem, Status = tostring(scStatus), UA = csUserAgent),
+      (CommonSecurityLog
+          | where TimeGenerated > ago(1h)
+          | extend Url = coalesce(RequestURL, tostring(extract(@"request=([^ ]+)", 1, AdditionalExtensions)))
+          | extend Path = tostring(parse_url(Url).Path)
+          | extend Path = iff(isempty(Path), tostring(split(Url, "?")[0]), Path)
+          | where Path matches regex @"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\.well-known/ai-plugin\.json|openai/deployments/)"
+          | project TimeGenerated, SrcIP = SourceIP, TargetHost = DestinationHostName, TargetIP = DestinationIP, Url, Status = DeviceAction, UA = RequestClientApplication)
+  | where tolower(tostring(split(TargetHost, ".")[0])) !in (LLMHosts)
+  | summarize Probes = count(), Paths = make_set(Url, 20), Statuses = make_set(Status, 10), UAs = make_set(UA, 5), FirstT = min(TimeGenerated),
+              TimeGenerated = max(TimeGenerated), TargetIP = take_any(TargetIP), TargetIPAll = make_set(TargetIP, 21), SampleUrl = take_any(Url) by SrcIP, TargetHost
+  | extend HostKey = tolower(tostring(split(TargetHost, ".")[0]))
+  | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+  | where HostKey !in (AllowHosts)
+  | lookup kind=leftouter ClassByHost on HostKey
+  // review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+  // take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
+  // (fail closed: BlockOK false).
+  // review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
+  // (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
+  // neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
+  | extend TargetIPs = set_difference(TargetIPAll, dynamic([""])), TargetIPsTruncated = array_length(TargetIPAll) > 20
+  | extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), " ")
+  | extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic(["-"]), TargetIPs)
+  | mv-apply TIP = TargetIPs to typeof(string) on (
+      lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey
+      | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), "+")), "+"), IPOwner = take_any(IPOwner))
+  | extend IPClasses = set_union(extract_all(@"([A-E])", IPClassStr), dynamic([])),
+           Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == "-" and array_length(TargetIPs) == 1
+  | extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))
+  | extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = coalesce(Owner, IPOwner)
+  | extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @"^\d{1,3}(\.\d{1,3}){3}$" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))
+                     and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != "X"
+  | extend AttackerIP = iff(BlockOK, SrcIP, "")   // review 3: empty unless BlockOK (round 1: the remote web client)
+  | extend SupportTime = TimeGenerated   // review 3: newest event supporting this alert; block expiry counts from it, never from run time
+  | extend AIA_ID = "AIA-10", Confidence = "Low", AgentScore = tostring(5), AIA_Mode = Mode
+  | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "LLM/agent-endpoint probing", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
+  | project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Probes, Paths, Statuses, UAs, SampleUrl,
+            BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+entityMappings:
+- entityType: Host
+  fieldMappings:
+  - identifier: HostName
+    columnName: HostKey
+- entityType: IP
+  fieldMappings:
+  - identifier: Address
+    columnName: SrcIP
+- entityType: URL
+  fieldMappings:
+  - identifier: Url
+    columnName: SampleUrl
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  TargetIPs: TargetIPStr
+  AttackerIP: AttackerIP
+  BlockOK: BlockOK
+  SupportTime: SupportTime
+  AIA_ID: AIA_ID
+  Confidence: Confidence
+  AssetClass: AssetClass
+  AgentScore: AgentScore
+  AIA_Mode: AIA_Mode
+  AssetOwner: AssetOwner
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AIA_Title}}'
+  alertDescriptionFormat: AIA-10 LLM / agent-endpoint probing against non-LLM servers. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom
+    details and the rule description.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 30m
+    matchingMethod: Selected
+    groupByEntities:
+    - IP
+    groupByAlertDetails: []
+    groupByCustomDetails:
+    - AssetClass
+version: 1.0.0
+tags:
+- AIA
+- AIA-10

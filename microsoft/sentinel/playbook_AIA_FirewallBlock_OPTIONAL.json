@@ -1,0 +1,1039 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "title": "AIA OPTIONAL firewall-block playbook (FortiGate) - DISABLED BY DEFAULT",
+    "description": "OPTIONAL extra, not part of the native pack. On an AIA incident (not AIA-SCORE, not class E, not Low) it reads AIA_Config Mode and BlockDays and the AIA_Allowlist and, since review 1, blocks ONLY the attacker source IP that the triggering AIA web/edge rule named in its AttackerIP custom detail (AIA-03w/05/07/08w/09/10: the remote web client; AIA-11o: the listed remote host). It never iterates the incident's IP entities (a correlated incident can hold a victim server or an unrelated client). It fails closed - no block, an incident comment instead - when there is not exactly one candidate, when the IP is private/reserved/CGNAT, one of our own servers (AIA_AssetClass IP), allowlisted, or when Mode is Audit (or unset). Mode ContainLight or Full: FortiGate quarantine for BlockDays (default 7, max 7) days, the FortiGate quarantine timer enforcing the expiry; class A: expiry 0 (no expiry, human release). Every run writes an incident comment (who/what/why/undo) and a row to AIA_ResponseAudit_CL via the Logs Ingestion API. The workflow is deployed in state Disabled. The FortiGate API token is read from Key Vault, never stored in the template. Authored 2026-12-12, revised review 1; not deployed or tested. UNVERIFIED: the SecurityIncident.IncidentName = incident GUID join and the ExtendedProperties 'Custom Details' JSON shape - run the Select_attacker_IP query by hand on one incident first. review 2: also fails closed for a class conflict (title [ClassX], or the incident's alerts disagree on AssetClass) and for load-balancer / reverse-proxy / NAT / own public addresses (AIA_Allowlist Type Proxy or OwnNet), so only one validated public remote-client attacker IP is ever blocked. review 3: (1) class A NEVER goes through the FortiGate quarantine / banned-user API: it gets a human-release hold (address object AIA-HOLD-<ip> added to the ClassAHoldGroup address group that a pre-built deny policy references; no expiry; released by a person) or, with ClassAHoldGroup empty (default), notify-only. (2) Expiry counts from the newest supporting EVENT: every rule emits a SupportTime custom detail; the playbook blocks only for the remaining part of BlockDays and refuses missing or expired evidence (a delayed or re-processed incident cannot extend a block). (3) The rule's own BlockOK must be true, documentation / benchmarking / IETF-protocol ranges are rejected as well, inbound AIA-11 titles never reach it, and the incident hosts' classes are re-read from AIA_AssetClass at run time: any disagreement or multi-class membership fails closed. review 5: (1) per-IP release watermark: a person who releases any block adds the IP to the AIA_Released watchlist (WatermarkUtc = later of the release time and the released block's newest supporting event); the playbook never re-blocks it from evidence at or before the watermark, and fails closed when the watchlist (marker row 0.0.0.0) is missing. (2) Every block audit row keeps its targets (host names + target IPs), SupportTime, alert IDs and class, and a companion workflow AIA-BlockRevalidate-OPTIONAL (same template, Disabled, hourly) re-checks every active block against the CURRENT Mode and AIA_AssetClass and revokes it on Audit, a class conflict, class-E-only targets, a quarantine whose target became class A, a hold whose target is no longer class A, or a block without stored targets.",
+    "prerequisites": "Key Vault secret with a FortiGate REST API admin token (least privilege); Data Collection Endpoint + DCR with stream Custom-AIA_ResponseAudit_CL and table AIA_ResponseAudit_CL; after deploy grant the Logic App identity: Microsoft Sentinel Responder (workspace), Log Analytics Reader (workspace), Key Vault Secrets User (vault), Monitoring Metrics Publisher (DCR); authorise the three API connections; give the Sentinel service account 'Microsoft Sentinel Automation Contributor' on the resource group. review 5: watchlist AIA_Released (watchlist_AIA_Released.csv, SearchKey IP, keep the marker row 0.0.0.0) and the AIA_ResponseAudit_CL columns Targets, SupportTime, AssetClass, AlertIDs; the companion workflow <PlaybookName>-Revalidate gets the same roles as the playbook and is ENABLED TOGETHER WITH IT (an enabled playbook without the revalidation is not a supported setup)."
+  },
+  "parameters": {
+    "PlaybookName": {
+      "type": "string",
+      "defaultValue": "AIA-FirewallBlock-OPTIONAL"
+    },
+    "FortiGateHost": {
+      "type": "string",
+      "metadata": {
+        "description": "FortiGate management address reachable from Azure (host[:port]). Placeholder: fw.example.invalid"
+      }
+    },
+    "FortiGateVdom": {
+      "type": "string",
+      "defaultValue": "root"
+    },
+    "KeyVaultName": {
+      "type": "string"
+    },
+    "KeyVaultSecretName": {
+      "type": "string",
+      "defaultValue": "aia-fortigate-api-token"
+    },
+    "DceUri": {
+      "type": "string",
+      "metadata": {
+        "description": "Data Collection Endpoint logs-ingestion URI, e.g. https://<dce>.<region>.ingest.monitor.azure.com"
+      }
+    },
+    "DcrImmutableId": {
+      "type": "string"
+    },
+    "WorkspaceSubscriptionId": {
+      "type": "string",
+      "defaultValue": "[subscription().subscriptionId]"
+    },
+    "WorkspaceResourceGroup": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().name]"
+    },
+    "WorkspaceName": {
+      "type": "string"
+    },
+    "ClassAHoldGroup": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "review 3. Optional FortiGate address group used ONLY for class A human-release holds (an address object per IP, added to this group; a deny policy that references the group must already exist, see README §6). Empty = class A is notify-only (no automated block)."
+      }
+    }
+  },
+  "variables": {
+    "SentinelConn": "[concat('azuresentinel-', parameters('PlaybookName'))]",
+    "LogsConn": "[concat('azuremonitorlogs-', parameters('PlaybookName'))]",
+    "KvConn": "[concat('keyvault-', parameters('PlaybookName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('SentinelConn')]",
+      "location": "[resourceGroup().location]",
+      "kind": "V1",
+      "properties": {
+        "displayName": "[variables('SentinelConn')]",
+        "customParameterValues": {},
+        "parameterValueType": "Alternative",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('LogsConn')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "displayName": "[variables('LogsConn')]",
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Web/connections",
+      "apiVersion": "2016-06-01",
+      "name": "[variables('KvConn')]",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "displayName": "[variables('KvConn')]",
+        "parameterValueType": "Alternative",
+        "alternativeParameterValues": {
+          "vaultName": "[parameters('KeyVaultName')]"
+        },
+        "api": {
+          "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('PlaybookName')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "AIA": "optional-response",
+        "hidden-SentinelTemplateName": "AIA-FirewallBlock-OPTIONAL"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConn'))]",
+        "[resourceId('Microsoft.Web/connections', variables('LogsConn'))]",
+        "[resourceId('Microsoft.Web/connections', variables('KvConn'))]"
+      ],
+      "properties": {
+        "state": "Disabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "FortiGateHost": {
+              "defaultValue": "[parameters('FortiGateHost')]",
+              "type": "String"
+            },
+            "FortiGateVdom": {
+              "defaultValue": "[parameters('FortiGateVdom')]",
+              "type": "String"
+            },
+            "KeyVaultSecretName": {
+              "defaultValue": "[parameters('KeyVaultSecretName')]",
+              "type": "String"
+            },
+            "DceUri": {
+              "defaultValue": "[parameters('DceUri')]",
+              "type": "String"
+            },
+            "DcrImmutableId": {
+              "defaultValue": "[parameters('DcrImmutableId')]",
+              "type": "String"
+            },
+            "WorkspaceSubscriptionId": {
+              "defaultValue": "[parameters('WorkspaceSubscriptionId')]",
+              "type": "String"
+            },
+            "WorkspaceResourceGroup": {
+              "defaultValue": "[parameters('WorkspaceResourceGroup')]",
+              "type": "String"
+            },
+            "WorkspaceName": {
+              "defaultValue": "[parameters('WorkspaceName')]",
+              "type": "String"
+            },
+            "ClassAHoldGroup": {
+              "defaultValue": "[parameters('ClassAHoldGroup')]",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Microsoft_Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Gate_title": {
+              "type": "If",
+              "runAfter": {},
+              "expression": {
+                "and": [
+                  {
+                    "startsWith": [
+                      "@triggerBody()?['object']?['properties']?['title']",
+                      "AIA-"
+                    ]
+                  },
+                  {
+                    "not": {
+                      "startsWith": [
+                        "@triggerBody()?['object']?['properties']?['title']",
+                        "AIA-SCORE"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "contains": [
+                        "@triggerBody()?['object']?['properties']?['title']",
+                        "[[ClassE]"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "contains": [
+                        "@triggerBody()?['object']?['properties']?['title']",
+                        "[[Low]"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "contains": [
+                        "@triggerBody()?['object']?['name']",
+                        "'"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "contains": [
+                        "@triggerBody()?['object']?['name']",
+                        "\\"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "contains": [
+                        "@triggerBody()?['object']?['properties']?['title']",
+                        "[[ClassX]"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "startsWith": [
+                        "@triggerBody()?['object']?['properties']?['title']",
+                        "AIA-11 "
+                      ]
+                    }
+                  }
+                ]
+              },
+              "actions": {
+                "Select_attacker_IP": {
+                  "type": "ApiConnection",
+                  "runAfter": {},
+                  "inputs": {
+                    "body": "let inc = '@{triggerBody()?['object']?['name']}';\nlet m = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ 'Mode' | project tostring(Value));\nlet d = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ 'BlockDays' | project toint(Value));\nlet allow = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ('IP','CIDR') | summarize make_list(tostring(Value)));\n// review 2: load balancers / reverse proxies / NAT egress (Type Proxy) and the district's own public ranges (Type OwnNet) are never blocked\nlet infra = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ('Proxy','OwnNet') | summarize make_list(tostring(Value)));\nlet servers = toscalar(_GetWatchlist('AIA_AssetClass') | where isnotempty(tostring(IP)) | summarize make_list(tostring(IP)));\n// review 1: ONLY the attacker source IP that the triggering AIA rule named in its AttackerIP custom detail (web/edge rules whose\n// source role is known: AIA-03w/05/07/08w/09/10 = the remote web client, AIA-11o = the listed remote host). Never an IP entity.\nlet Cand = SecurityIncident\n    | where TimeGenerated > ago(2d) and IncidentName == inc\n    | summarize arg_max(TimeGenerated, AlertIds)\n    | mv-expand AlertId = todynamic(AlertIds) to typeof(string)\n    | join kind=inner (SecurityAlert | where TimeGenerated > ago(2d) | summarize arg_max(TimeGenerated, *) by SystemAlertId) on $left.AlertId == $right.SystemAlertId\n    | extend CD = todynamic(tostring(todynamic(ExtendedProperties)['Custom Details']))\n    | extend AIA = tostring(CD.AIA_ID[0]), Conf = tostring(CD.Confidence[0]), Cls = tostring(CD.AssetClass[0]), Attacker = trim(' ', tostring(CD.AttackerIP[0])),\n             RuleBlockOK = tostring(CD.BlockOK[0]) =~ 'true', SupportTime = todatetime(tostring(CD.SupportTime[0]))\n    // review 3: the incident's host entities, re-classified from the watchlist NOW (conflict verified at action time)\n    | mv-apply E = todynamic(Entities) on (where tostring(E.Type) =~ 'host' | summarize AlertHosts = make_set(tolower(coalesce(tostring(E.HostName), tostring(split(tostring(E.FQDN), '.')[0])))))\n    // review 4: the targets' IP aliases too (TargetIPs custom detail = every target IP the grouped alert saw)\n    | extend AlertTIPs = split(trim(' ', tostring(CD.TargetIPs[0])), ' ')\n    // inbound AIA-11 (Low) is never in this set; AIA-11o is (validated like a web attacker, class A = human-release hold)\n    | where AIA in ('AIA-03w', 'AIA-05', 'AIA-07', 'AIA-08w', 'AIA-09', 'AIA-10', 'AIA-11o') and Conf in ('High', 'Medium') and isnotempty(Attacker) and RuleBlockOK;\nlet Hosts = coalesce(toscalar(Cand | mv-expand H = AlertHosts to typeof(string) | where isnotempty(H) | summarize make_set(H)), dynamic([]));\nlet TIPs = coalesce(toscalar(Cand | mv-expand T = AlertTIPs to typeof(string) | where isnotempty(T) and T != '-' | summarize make_set(T)), dynamic([]));\n// review 4: resolve the host names AND every target-IP alias together, NOW: every watchlist row whose Host or IP is a\n// target, then every row sharing a Host or an IP with those rows (a class A membership added as an IP-only row for the same\n// server is found). Every membership is kept; no target at all = unresolved = fail closed (notify only).\nlet WL = _GetWatchlist('AIA_AssetClass')\n    | extend HostKey = tolower(tostring(split(tostring(Host), '.')[0])), IPKey = tostring(IP), Class = toupper(tostring(Class))\n    | where Class in ('A', 'B', 'C', 'D', 'E');\nlet Seed = WL | where set_has_element(Hosts, HostKey) or set_has_element(TIPs, IPKey);\nlet KeyH = set_union(Hosts, coalesce(toscalar(Seed | where isnotempty(HostKey) | summarize make_set(HostKey)), dynamic([])));\nlet KeyI = set_union(TIPs, coalesce(toscalar(Seed | where isnotempty(IPKey) | summarize make_set(IPKey)), dynamic([])));\nlet ClassesNow = coalesce(toscalar(WL | where set_has_element(KeyH, HostKey) or set_has_element(KeyI, IPKey) | summarize make_set(Class)), dynamic([]));\nlet Unresolved = array_length(Hosts) == 0 and array_length(TIPs) == 0;\n// review 5: per-IP RELEASE WATERMARK. A person who releases a block (any class; class A holds are only ever released\n// by a person) adds a row to the AIA_Released watchlist: IP, ReleasedUtc, WatermarkUtc = the later of the release time and\n// the newest supporting event of the released block. The playbook never re-blocks that IP from evidence at or before the\n// watermark: only a strictly newer SupportTime may block again. The watchlist must exist and keep its marker row 0.0.0.0\n// (a missing watchlist returns no rows, which would look like 'never released'): without it the playbook fails closed.\nlet RelOK = toscalar(_GetWatchlist('AIA_Released') | where tostring(SearchKey) == '0.0.0.0' | count) > 0;\nlet Rel = _GetWatchlist('AIA_Released') | where tostring(SearchKey) != '0.0.0.0'\n    | extend W = todatetime(tostring(WatermarkUtc)), R = todatetime(tostring(ReleasedUtc))\n    | summarize RelWM = max(case(isnull(W), R, isnull(R), W, W > R, W, R)) by RIP = tostring(SearchKey);\nCand\n| summarize IPs = make_set(Attacker, 10), IDs = make_set(AIA, 10), Classes = make_set(Cls, 5), LastEvent = max(SupportTime)\n| extend N = array_length(IPs), IP = tostring(IPs[0])\n| join kind=leftouter Rel on $left.IP == $right.RIP\n| extend Valid = N == 1 and IP matches regex @'^\\d{1,3}(\\.\\d{1,3}){3}$' and isnotnull(parse_ipv4(IP))\n// review 3: public unicast only - documentation, benchmarking and IETF-protocol ranges added (224.0.0.0/3 = multicast + reserved + broadcast)\n| extend IsPrivate = not(Valid) or ipv4_is_private(IP) or ipv4_is_in_any_range(IP, dynamic(['0.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '192.0.0.0/24', '192.0.2.0/24', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3'])),\n         IsOurServer = set_has_element(servers, IP),\n         Allowlisted = coalesce(ipv4_is_in_any_range(IP, allow), false),\n         Mode = iff(m in ('Audit', 'ContainLight', 'Full'), m, 'Audit'),\n         BlockDays = iff(isnull(d) or d <= 0 or d > 7, 7, d),\n         IsInfra = coalesce(ipv4_is_in_any_range(IP, infra), false),\n         // review 3: class re-checked from the watchlist at action time (ClassesNow) as well as the alerts' classes\n         ClassA = set_has_element(Classes, 'A') or set_has_element(ClassesNow, 'A'),\n         // review 2/3: a class conflict (X, two classes across the alerts, or the hosts' CURRENT memberships disagree) fails closed\n         Conflict = Unresolved or set_has_element(Classes, 'X') or array_length(Classes) > 1 or array_length(ClassesNow) > 1\n             or (array_length(ClassesNow) == 1 and array_length(Classes) == 1 and tostring(ClassesNow[0]) != tostring(Classes[0]))\n// review 3: expiry counts from the newest SUPPORTING EVENT (SupportTime custom detail), never from this run: the block gets\n// only the remaining part of BlockDays; missing or expired evidence blocks nothing (a delayed / re-processed incident cannot extend it)\n| extend RemainingSec = iff(isnull(LastEvent), 0, tolong((LastEvent + BlockDays * 1d - now()) / 1s))\n| extend Fresh = isnotnull(LastEvent) and RemainingSec > 0\n// review 5: released = the watchlist is missing (fail closed) or this IP was released and no supporting event is newer\n| extend Released = not(RelOK) or (isnotempty(RIP) and (isnull(RelWM) or isnull(LastEvent) or LastEvent <= RelWM))\n// review 5: the block keeps its target + evidence association (audit row) so revalidation can re-check it later\n| extend Targets = strcat_array(set_union(Hosts, TIPs), ' '), ClassNow = strcat_array(ClassesNow, '+'), AlertIDs = strcat_array(IDs, ' ')\n| project N, IP, IDs, Valid, IsPrivate, IsOurServer, IsInfra, Allowlisted, Conflict, Mode, BlockDays, ClassA, LastEvent, RemainingSec, Fresh, Released, RelWM, Targets, ClassNow, AlertIDs",
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuremonitorlogs']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/queryData",
+                    "queries": {
+                      "resourcegroups": "@parameters('WorkspaceResourceGroup')",
+                      "resourcename": "@parameters('WorkspaceName')",
+                      "resourcetype": "Log Analytics Workspace",
+                      "subscriptions": "@parameters('WorkspaceSubscriptionId')",
+                      "timerange": "Last hour"
+                    }
+                  }
+                },
+                "Decide": {
+                  "type": "If",
+                  "runAfter": {
+                    "Select_attacker_IP": [
+                      "Succeeded"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "not": {
+                          "equals": [
+                            "@first(body('Select_attacker_IP')?['value'])?['Mode']",
+                            "Audit"
+                          ]
+                        }
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['Valid']",
+                          true
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['IsPrivate']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['IsOurServer']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['Allowlisted']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['IsInfra']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['Conflict']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['Fresh']",
+                          true
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@first(body('Select_attacker_IP')?['value'])?['Released']",
+                          false
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Route_by_class": {
+                      "type": "If",
+                      "runAfter": {},
+                      "expression": {
+                        "and": [
+                          {
+                            "equals": [
+                              "@first(body('Select_attacker_IP')?['value'])?['ClassA']",
+                              true
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "If_hold_group_configured": {
+                          "type": "If",
+                          "runAfter": {},
+                          "expression": {
+                            "and": [
+                              {
+                                "not": {
+                                  "equals": [
+                                    "@parameters('ClassAHoldGroup')",
+                                    ""
+                                  ]
+                                }
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Get_FortiGate_token_hold": {
+                              "type": "ApiConnection",
+                              "runAfter": {},
+                              "inputs": {
+                                "host": {
+                                  "connection": {
+                                    "name": "@parameters('$connections')['keyvault']['connectionId']"
+                                  }
+                                },
+                                "method": "get",
+                                "path": "/secrets/@{encodeURIComponent(parameters('KeyVaultSecretName'))}/value"
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "outputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "FortiGate_add_hold_address": {
+                              "type": "Http",
+                              "runAfter": {
+                                "Get_FortiGate_token_hold": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "https://@{parameters('FortiGateHost')}/api/v2/cmdb/firewall/address?vdom=@{parameters('FortiGateVdom')}",
+                                "headers": {
+                                  "Authorization": "Bearer @{body('Get_FortiGate_token_hold')?['value']}",
+                                  "Content-Type": "application/json"
+                                },
+                                "body": {
+                                  "name": "@{concat('AIA-HOLD-', first(body('Select_attacker_IP')?['value'])?['IP'])}",
+                                  "subnet": "@{concat(first(body('Select_attacker_IP')?['value'])?['IP'], '/32')}",
+                                  "comment": "AIA class A hold (human release): incident @{triggerBody()?['object']?['properties']?['incidentNumber']}; targets @{first(body('Select_attacker_IP')?['value'])?['Targets']}; evidence @{first(body('Select_attacker_IP')?['value'])?['LastEvent']}"
+                                }
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "FortiGate_add_to_hold_group": {
+                              "type": "Http",
+                              "runAfter": {
+                                "FortiGate_add_hold_address": [
+                                  "Succeeded"
+                                ]
+                              },
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "https://@{parameters('FortiGateHost')}/api/v2/cmdb/firewall/addrgrp/@{encodeURIComponent(parameters('ClassAHoldGroup'))}/member?vdom=@{parameters('FortiGateVdom')}",
+                                "headers": {
+                                  "Authorization": "Bearer @{body('Get_FortiGate_token_hold')?['value']}",
+                                  "Content-Type": "application/json"
+                                },
+                                "body": {
+                                  "name": "@{concat('AIA-HOLD-', first(body('Select_attacker_IP')?['value'])?['IP'])}"
+                                }
+                              },
+                              "runtimeConfiguration": {
+                                "secureData": {
+                                  "properties": [
+                                    "inputs"
+                                  ]
+                                }
+                              }
+                            },
+                            "Audit_comment_hold": {
+                              "type": "ApiConnection",
+                              "runAfter": {
+                                "FortiGate_add_to_hold_group": [
+                                  "Succeeded",
+                                  "Failed"
+                                ]
+                              },
+                              "inputs": {
+                                "body": {
+                                  "incidentArmId": "@triggerBody()?['object']?['id']",
+                                  "message": "<p><b>AIA playbook (class A hold)</b><br>WHO: Logic App @{workflow()?['name']}<br>WHAT: address object AIA-HOLD-@{first(body('Select_attacker_IP')?['value'])?['IP']} added to FortiGate group @{parameters('ClassAHoldGroup')} (deny policy). NO expiry: class A blocks stay until a person releases them; the FortiGate quarantine / banned-user API is never used for class A. HTTP status @{outputs('FortiGate_add_to_hold_group')?['statusCode']}<br>WHY: incident @{triggerBody()?['object']?['properties']?['incidentNumber']} '@{triggerBody()?['object']?['properties']?['title']}', newest supporting event @{first(body('Select_attacker_IP')?['value'])?['LastEvent']}<br>RELEASE (a person): DELETE /api/v2/cmdb/firewall/addrgrp/@{parameters('ClassAHoldGroup')}/member/AIA-HOLD-@{first(body('Select_attacker_IP')?['value'])?['IP']} then DELETE /api/v2/cmdb/firewall/address/AIA-HOLD-@{first(body('Select_attacker_IP')?['value'])?['IP']} (GUI: Policy &amp; Objects &gt; Addresses), and write the release in AIA_ResponseAudit_CL.</p>"
+                                },
+                                "host": {
+                                  "connection": {
+                                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                  }
+                                },
+                                "method": "post",
+                                "path": "/Incidents/Comment"
+                              }
+                            },
+                            "Audit_row_hold": {
+                              "type": "Http",
+                              "runAfter": {
+                                "FortiGate_add_to_hold_group": [
+                                  "Succeeded",
+                                  "Failed"
+                                ]
+                              },
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "@{parameters('DceUri')}/dataCollectionRules/@{parameters('DcrImmutableId')}/streams/Custom-AIA_ResponseAudit_CL?api-version=2023-01-01",
+                                "headers": {
+                                  "Content-Type": "application/json"
+                                },
+                                "body": [
+                                  {
+                                    "TimeGenerated": "@{utcNow()}",
+                                    "Who": "@{workflow()?['name']}",
+                                    "Action": "fortigate-classA-hold",
+                                    "Target": "@{first(body('Select_attacker_IP')?['value'])?['IP']}",
+                                    "ExpirySeconds": "0",
+                                    "Why": "@{triggerBody()?['object']?['properties']?['title']} (class A human-release hold)",
+                                    "IncidentId": "@{triggerBody()?['object']?['id']}",
+                                    "Mode": "@{first(body('Select_attacker_IP')?['value'])?['Mode']}",
+                                    "Result": "@{outputs('FortiGate_add_to_hold_group')?['statusCode']}",
+                                    "Undo": "DELETE addrgrp/@{parameters('ClassAHoldGroup')}/member/AIA-HOLD-@{first(body('Select_attacker_IP')?['value'])?['IP']} and firewall/address/AIA-HOLD-@{first(body('Select_attacker_IP')?['value'])?['IP']} (a person)",
+                                    "Targets": "@{first(body('Select_attacker_IP')?['value'])?['Targets']}",
+                                    "SupportTime": "@{first(body('Select_attacker_IP')?['value'])?['LastEvent']}",
+                                    "AssetClass": "@{first(body('Select_attacker_IP')?['value'])?['ClassNow']}",
+                                    "AlertIDs": "@{first(body('Select_attacker_IP')?['value'])?['AlertIDs']}"
+                                  }
+                                ],
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "audience": "https://monitor.azure.com"
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "actions": {
+                              "Audit_comment_classA_notify_only": {
+                                "type": "ApiConnection",
+                                "runAfter": {},
+                                "inputs": {
+                                  "body": {
+                                    "incidentArmId": "@triggerBody()?['object']?['id']",
+                                    "message": "<p><b>AIA playbook</b>: class A target, NO automated block (no ClassAHoldGroup configured; the FortiGate quarantine is never used for class A). Attacker candidate @{first(body('Select_attacker_IP')?['value'])?['IP']} passed validation; a person decides on a human-release block.</p>"
+                                  },
+                                  "host": {
+                                    "connection": {
+                                      "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                    }
+                                  },
+                                  "method": "post",
+                                  "path": "/Incidents/Comment"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Get_FortiGate_token": {
+                            "type": "ApiConnection",
+                            "runAfter": {},
+                            "inputs": {
+                              "host": {
+                                "connection": {
+                                  "name": "@parameters('$connections')['keyvault']['connectionId']"
+                                }
+                              },
+                              "method": "get",
+                              "path": "/secrets/@{encodeURIComponent(parameters('KeyVaultSecretName'))}/value"
+                            },
+                            "runtimeConfiguration": {
+                              "secureData": {
+                                "properties": [
+                                  "outputs"
+                                ]
+                              }
+                            }
+                          },
+                          "FortiGate_ban_IP": {
+                            "type": "Http",
+                            "runAfter": {
+                              "Get_FortiGate_token": [
+                                "Succeeded"
+                              ]
+                            },
+                            "inputs": {
+                              "method": "POST",
+                              "uri": "https://@{parameters('FortiGateHost')}/api/v2/monitor/user/banned/add_users?vdom=@{parameters('FortiGateVdom')}",
+                              "headers": {
+                                "Authorization": "Bearer @{body('Get_FortiGate_token')?['value']}",
+                                "Content-Type": "application/json"
+                              },
+                              "body": {
+                                "ip_addresses": [
+                                  "@{first(body('Select_attacker_IP')?['value'])?['IP']}"
+                                ],
+                                "expiry": "@min(first(body('Select_attacker_IP')?['value'])?['RemainingSec'], mul(first(body('Select_attacker_IP')?['value'])?['BlockDays'], 86400))"
+                              }
+                            },
+                            "runtimeConfiguration": {
+                              "secureData": {
+                                "properties": [
+                                  "inputs"
+                                ]
+                              }
+                            }
+                          },
+                          "Audit_comment_on_incident": {
+                            "type": "ApiConnection",
+                            "runAfter": {
+                              "FortiGate_ban_IP": [
+                                "Succeeded",
+                                "Failed"
+                              ]
+                            },
+                            "inputs": {
+                              "body": {
+                                "incidentArmId": "@triggerBody()?['object']?['id']",
+                                "message": "<p><b>AIA playbook (optional firewall block)</b><br>WHO: Logic App @{workflow()?['name']} (managed identity)<br>WHAT: FortiGate quarantine/ban of attacker source @{first(body('Select_attacker_IP')?['value'])?['IP']} (from the AttackerIP custom detail of @{string(first(body('Select_attacker_IP')?['value'])?['IDs'])}) for @{min(first(body('Select_attacker_IP')?['value'])?['RemainingSec'], mul(first(body('Select_attacker_IP')?['value'])?['BlockDays'], 86400))} s = the rest of @{first(body('Select_attacker_IP')?['value'])?['BlockDays']} days counted from the newest supporting event @{first(body('Select_attacker_IP')?['value'])?['LastEvent']} (never from this run). Class B-D only: class A never uses the quarantine. HTTP status @{outputs('FortiGate_ban_IP')?['statusCode']}<br>WHY: incident @{triggerBody()?['object']?['properties']?['incidentNumber']} '@{triggerBody()?['object']?['properties']?['title']}', mode @{first(body('Select_attacker_IP')?['value'])?['Mode']}<br>UNDO: FortiGate GUI Dashboard &gt; Quarantine monitor &gt; remove the IP, or POST /api/v2/monitor/user/banned/clear_users with {\"ip_addresses\":[\"@{first(body('Select_attacker_IP')?['value'])?['IP']}\"]}. Expiry is enforced by the FortiGate quarantine timer.</p>"
+                              },
+                              "host": {
+                                "connection": {
+                                  "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                                }
+                              },
+                              "method": "post",
+                              "path": "/Incidents/Comment"
+                            }
+                          },
+                          "Audit_row_to_Log_Analytics": {
+                            "type": "Http",
+                            "runAfter": {
+                              "FortiGate_ban_IP": [
+                                "Succeeded",
+                                "Failed"
+                              ]
+                            },
+                            "inputs": {
+                              "method": "POST",
+                              "uri": "@{parameters('DceUri')}/dataCollectionRules/@{parameters('DcrImmutableId')}/streams/Custom-AIA_ResponseAudit_CL?api-version=2023-01-01",
+                              "headers": {
+                                "Content-Type": "application/json"
+                              },
+                              "body": [
+                                {
+                                  "TimeGenerated": "@{utcNow()}",
+                                  "Who": "@{workflow()?['name']}",
+                                  "Action": "fortigate-ban",
+                                  "Target": "@{first(body('Select_attacker_IP')?['value'])?['IP']}",
+                                  "ExpirySeconds": "@{min(first(body('Select_attacker_IP')?['value'])?['RemainingSec'], mul(first(body('Select_attacker_IP')?['value'])?['BlockDays'], 86400))}",
+                                  "Why": "@{triggerBody()?['object']?['properties']?['title']} (AttackerIP from @{string(first(body('Select_attacker_IP')?['value'])?['IDs'])}; newest supporting event @{first(body('Select_attacker_IP')?['value'])?['LastEvent']})",
+                                  "IncidentId": "@{triggerBody()?['object']?['id']}",
+                                  "Mode": "@{first(body('Select_attacker_IP')?['value'])?['Mode']}",
+                                  "Result": "@{outputs('FortiGate_ban_IP')?['statusCode']}",
+                                  "Undo": "POST /api/v2/monitor/user/banned/clear_users ip_addresses=@{first(body('Select_attacker_IP')?['value'])?['IP']}",
+                                  "Targets": "@{first(body('Select_attacker_IP')?['value'])?['Targets']}",
+                                  "SupportTime": "@{first(body('Select_attacker_IP')?['value'])?['LastEvent']}",
+                                  "AssetClass": "@{first(body('Select_attacker_IP')?['value'])?['ClassNow']}",
+                                  "AlertIDs": "@{first(body('Select_attacker_IP')?['value'])?['AlertIDs']}"
+                                }
+                              ],
+                              "authentication": {
+                                "type": "ManagedServiceIdentity",
+                                "audience": "https://monitor.azure.com"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Audit_comment_skipped": {
+                        "type": "ApiConnection",
+                        "runAfter": {},
+                        "inputs": {
+                          "body": {
+                            "incidentArmId": "@triggerBody()?['object']?['id']",
+                            "message": "<p><b>AIA playbook</b>: NO block (fail closed). Candidates @{string(first(body('Select_attacker_IP')?['value'])?['N'])} (exactly one attacker IP from an AttackerIP custom detail is required; IP entities are never used), IP @{first(body('Select_attacker_IP')?['value'])?['IP']}, mode @{first(body('Select_attacker_IP')?['value'])?['Mode']}, valid @{first(body('Select_attacker_IP')?['value'])?['Valid']}, private/reserved @{first(body('Select_attacker_IP')?['value'])?['IsPrivate']}, one of our servers @{first(body('Select_attacker_IP')?['value'])?['IsOurServer']}, allowlisted @{first(body('Select_attacker_IP')?['value'])?['Allowlisted']}, class conflict @{first(body('Select_attacker_IP')?['value'])?['Conflict']}, newest supporting event @{first(body('Select_attacker_IP')?['value'])?['LastEvent']} (evidence fresh @{first(body('Select_attacker_IP')?['value'])?['Fresh']}, remaining @{first(body('Select_attacker_IP')?['value'])?['RemainingSec']} s). Released earlier by a person (or AIA_Released watchlist missing) and no newer evidence: @{first(body('Select_attacker_IP')?['value'])?['Released']} (watermark @{first(body('Select_attacker_IP')?['value'])?['RelWM']}). Block by hand from the alert if an analyst confirms the source.</p>"
+                          },
+                          "host": {
+                            "connection": {
+                              "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                            }
+                          },
+                          "method": "post",
+                          "path": "/Incidents/Comment"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConn'))]",
+                "connectionName": "[variables('SentinelConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "azuremonitorlogs": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('LogsConn'))]",
+                "connectionName": "[variables('LogsConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]"
+              },
+              "keyvault": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('KvConn'))]",
+                "connectionName": "[variables('KvConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[concat(parameters('PlaybookName'), '-Revalidate')]",
+      "location": "[resourceGroup().location]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "AIA": "optional-response",
+        "AIA-Companion": "block-revalidation (review 5)"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/connections', variables('SentinelConn'))]",
+        "[resourceId('Microsoft.Web/connections', variables('LogsConn'))]",
+        "[resourceId('Microsoft.Web/connections', variables('KvConn'))]"
+      ],
+      "properties": {
+        "state": "Disabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "FortiGateHost": {
+              "defaultValue": "[parameters('FortiGateHost')]",
+              "type": "String"
+            },
+            "FortiGateVdom": {
+              "defaultValue": "[parameters('FortiGateVdom')]",
+              "type": "String"
+            },
+            "KeyVaultSecretName": {
+              "defaultValue": "[parameters('KeyVaultSecretName')]",
+              "type": "String"
+            },
+            "DceUri": {
+              "defaultValue": "[parameters('DceUri')]",
+              "type": "String"
+            },
+            "DcrImmutableId": {
+              "defaultValue": "[parameters('DcrImmutableId')]",
+              "type": "String"
+            },
+            "WorkspaceSubscriptionId": {
+              "defaultValue": "[parameters('WorkspaceSubscriptionId')]",
+              "type": "String"
+            },
+            "WorkspaceResourceGroup": {
+              "defaultValue": "[parameters('WorkspaceResourceGroup')]",
+              "type": "String"
+            },
+            "WorkspaceName": {
+              "defaultValue": "[parameters('WorkspaceName')]",
+              "type": "String"
+            },
+            "ClassAHoldGroup": {
+              "defaultValue": "[parameters('ClassAHoldGroup')]",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Hourly": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Find_blocks_to_revoke": {
+              "type": "ApiConnection",
+              "runAfter": {},
+              "inputs": {
+                "body": "// AIA-BlockRevalidate-OPTIONAL (review 5): every ACTIVE automated block made by the AIA playbook is re-checked against\n// the CURRENT Mode and AIA_AssetClass. A block is active from its audit row (fortigate-ban: until TimeGenerated +\n// ExpirySeconds; fortigate-classA-hold: until a person releases it) unless a later release / revoke row exists for the IP.\n// Revoke (and write why) when: Mode is Audit (or unset); the block has no stored targets (cannot be revalidated); any\n// target is now in a class conflict (memberships of the host names AND target IPs, alias closure); the targets are now\n// class E only; a quarantine (expiring) block whose target is now class A (class A never uses the quarantine); a hold\n// whose target is no longer class A (the human-release hold is only for class A).\nlet m = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ 'Mode' | project tostring(Value));\nlet Mode = iff(m in ('Audit', 'ContainLight', 'Full'), m, 'Audit');\nlet WL = _GetWatchlist('AIA_AssetClass')\n    | extend HostKey = tolower(tostring(split(tostring(Host), '.')[0])), IPKey = tostring(IP), Class = toupper(tostring(Class))\n    | where Class in ('A', 'B', 'C', 'D', 'E');\nlet Ends = AIA_ResponseAudit_CL\n    | where Action in ('release', 'revoke-revalidation', 'revoke-audit')\n    | summarize EndTime = max(TimeGenerated) by IP = tostring(Target);\nlet Active = AIA_ResponseAudit_CL\n    | where Action in ('fortigate-ban', 'fortigate-classA-hold') and tostring(Result) startswith '2'\n    | extend IP = tostring(Target), Kind = tostring(Action), Exp = tolong(ExpirySeconds)\n    | summarize arg_max(TimeGenerated, *) by IP, Kind\n    | join kind=leftouter Ends on IP\n    | where isnull(EndTime) or EndTime < TimeGenerated\n    | where Kind == 'fortigate-classA-hold' or TimeGenerated + Exp * 1s > now()\n    | extend Tg = set_difference(split(trim(' ', tostring(Targets)), ' '), dynamic(['', '-']))\n    | project BlockTime = TimeGenerated, IP, Kind, Tg, IncidentId = tostring(IncidentId);\nlet TRows = Active | mv-expand T = Tg to typeof(string) | project IP, Kind, K = tolower(T);\nlet Hop = union (TRows | join kind=inner (WL | project K = HostKey, HK = HostKey, IK = IPKey) on K),\n                (TRows | join kind=inner (WL | project K = IPKey, HK = HostKey, IK = IPKey) on K)\n    | project IP, Kind, KK = pack_array(HK, IK) | mv-expand KK to typeof(string) | where isnotempty(KK) | project IP, Kind, K = tolower(KK);\nlet Keys = union TRows, Hop | distinct IP, Kind, K;\nlet Cls = union (Keys | join kind=inner (WL | project K = HostKey, Class) on K),\n                (Keys | join kind=inner (WL | project K = IPKey, Class) on K)\n    | summarize ClassesNow = make_set(Class) by IP, Kind;\nActive\n| join kind=leftouter Cls on IP, Kind\n| extend ClassesNow = coalesce(ClassesNow, dynamic([]))\n| extend Reason = case(\n    Mode == 'Audit', 'rollout mode is Audit: no automated block may remain',\n    array_length(Tg) == 0, 'no stored targets: the block cannot be revalidated',\n    array_length(ClassesNow) > 1, strcat('a target is now in a class conflict (', strcat_array(ClassesNow, '+'), '): notification only'),\n    array_length(ClassesNow) == 1 and tostring(ClassesNow[0]) == 'E', 'targets are now class E only: no IP block',\n    Kind == 'fortigate-ban' and set_has_element(ClassesNow, 'A'), 'a target is now class A: class A never uses the expiring quarantine (a person decides on a hold)',\n    Kind == 'fortigate-classA-hold' and not(set_has_element(ClassesNow, 'A')), 'the target is no longer class A: the human-release hold is no longer authorised',\n    '')\n| where isnotempty(Reason)\n| project IP, Kind, BlockTime, IncidentId, Reason, ClassesNow = strcat_array(ClassesNow, '+'), Mode",
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuremonitorlogs']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "path": "/queryData",
+                "queries": {
+                  "resourcegroups": "@parameters('WorkspaceResourceGroup')",
+                  "resourcename": "@parameters('WorkspaceName')",
+                  "resourcetype": "Log Analytics Workspace",
+                  "subscriptions": "@parameters('WorkspaceSubscriptionId')",
+                  "timerange": "Set in query"
+                }
+              }
+            },
+            "For_each_block_to_revoke": {
+              "type": "Foreach",
+              "foreach": "@body('Find_blocks_to_revoke')?['value']",
+              "runAfter": {
+                "Find_blocks_to_revoke": [
+                  "Succeeded"
+                ]
+              },
+              "runtimeConfiguration": {
+                "concurrency": {
+                  "repetitions": 1
+                }
+              },
+              "actions": {
+                "Get_FortiGate_token_revoke": {
+                  "type": "ApiConnection",
+                  "runAfter": {},
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['keyvault']['connectionId']"
+                      }
+                    },
+                    "method": "get",
+                    "path": "/secrets/@{encodeURIComponent(parameters('KeyVaultSecretName'))}/value"
+                  },
+                  "runtimeConfiguration": {
+                    "secureData": {
+                      "properties": [
+                        "outputs"
+                      ]
+                    }
+                  }
+                },
+                "Route_by_kind": {
+                  "type": "If",
+                  "runAfter": {
+                    "Get_FortiGate_token_revoke": [
+                      "Succeeded"
+                    ]
+                  },
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@items('For_each_block_to_revoke')?['Kind']",
+                          "fortigate-ban"
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "FortiGate_clear_quarantine": {
+                      "type": "Http",
+                      "runAfter": {},
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "https://@{parameters('FortiGateHost')}/api/v2/monitor/user/banned/clear_users?vdom=@{parameters('FortiGateVdom')}",
+                        "headers": {
+                          "Authorization": "Bearer @{body('Get_FortiGate_token_revoke')?['value']}",
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "ip_addresses": [
+                            "@{items('For_each_block_to_revoke')?['IP']}"
+                          ]
+                        }
+                      },
+                      "runtimeConfiguration": {
+                        "secureData": {
+                          "properties": [
+                            "inputs"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "FortiGate_remove_hold_member": {
+                        "type": "Http",
+                        "runAfter": {},
+                        "inputs": {
+                          "method": "DELETE",
+                          "uri": "https://@{parameters('FortiGateHost')}/api/v2/cmdb/firewall/addrgrp/@{encodeURIComponent(parameters('ClassAHoldGroup'))}/member/@{encodeURIComponent(concat('AIA-HOLD-', items('For_each_block_to_revoke')?['IP']))}?vdom=@{parameters('FortiGateVdom')}",
+                          "headers": {
+                            "Authorization": "Bearer @{body('Get_FortiGate_token_revoke')?['value']}",
+                            "Content-Type": "application/json"
+                          }
+                        },
+                        "runtimeConfiguration": {
+                          "secureData": {
+                            "properties": [
+                              "inputs"
+                            ]
+                          }
+                        }
+                      },
+                      "FortiGate_remove_hold_address": {
+                        "type": "Http",
+                        "runAfter": {
+                          "FortiGate_remove_hold_member": [
+                            "Succeeded"
+                          ]
+                        },
+                        "inputs": {
+                          "method": "DELETE",
+                          "uri": "https://@{parameters('FortiGateHost')}/api/v2/cmdb/firewall/address/@{encodeURIComponent(concat('AIA-HOLD-', items('For_each_block_to_revoke')?['IP']))}?vdom=@{parameters('FortiGateVdom')}",
+                          "headers": {
+                            "Authorization": "Bearer @{body('Get_FortiGate_token_revoke')?['value']}",
+                            "Content-Type": "application/json"
+                          }
+                        },
+                        "runtimeConfiguration": {
+                          "secureData": {
+                            "properties": [
+                              "inputs"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "Audit_row_revoke": {
+                  "type": "Http",
+                  "runAfter": {
+                    "Route_by_kind": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@{parameters('DceUri')}/dataCollectionRules/@{parameters('DcrImmutableId')}/streams/Custom-AIA_ResponseAudit_CL?api-version=2023-01-01",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      {
+                        "TimeGenerated": "@{utcNow()}",
+                        "Who": "@{workflow()?['name']}",
+                        "Action": "@{if(equals(items('For_each_block_to_revoke')?['Mode'], 'Audit'), 'revoke-audit', 'revoke-revalidation')}",
+                        "Target": "@{items('For_each_block_to_revoke')?['IP']}",
+                        "ExpirySeconds": "0",
+                        "Why": "@{items('For_each_block_to_revoke')?['Reason']} (block kind @{items('For_each_block_to_revoke')?['Kind']} of @{items('For_each_block_to_revoke')?['BlockTime']}; classes now @{items('For_each_block_to_revoke')?['ClassesNow']})",
+                        "IncidentId": "@{items('For_each_block_to_revoke')?['IncidentId']}",
+                        "Mode": "@{items('For_each_block_to_revoke')?['Mode']}",
+                        "Result": "@{coalesce(outputs('FortiGate_clear_quarantine')?['statusCode'], outputs('FortiGate_remove_hold_address')?['statusCode'], outputs('FortiGate_remove_hold_member')?['statusCode'])}",
+                        "Undo": "none automatic: newer qualifying evidence blocks again through the AIA playbook (fix the inventory / Mode first)"
+                      }
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  }
+                },
+                "Audit_comment_revoke": {
+                  "type": "ApiConnection",
+                  "runAfter": {
+                    "Route_by_kind": [
+                      "Succeeded",
+                      "Failed"
+                    ]
+                  },
+                  "inputs": {
+                    "body": {
+                      "incidentArmId": "@items('For_each_block_to_revoke')?['IncidentId']",
+                      "message": "<p><b>AIA block revalidation</b><br>WHO: Logic App @{workflow()?['name']}<br>WHAT: automated block of @{items('For_each_block_to_revoke')?['IP']} (@{items('For_each_block_to_revoke')?['Kind']}, made @{items('For_each_block_to_revoke')?['BlockTime']}) REVOKED<br>WHY: @{items('For_each_block_to_revoke')?['Reason']}; classes now @{items('For_each_block_to_revoke')?['ClassesNow']}, mode @{items('For_each_block_to_revoke')?['Mode']}<br>UNDO: none automatic; newer qualifying evidence blocks again once the inventory / mode allows it.</p>"
+                    },
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "path": "/Incidents/Comment"
+                  }
+                }
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('SentinelConn'))]",
+                "connectionName": "[variables('SentinelConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              },
+              "azuremonitorlogs": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('LogsConn'))]",
+                "connectionName": "[variables('LogsConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuremonitorlogs')]"
+              },
+              "keyvault": {
+                "connectionId": "[resourceId('Microsoft.Web/connections', variables('KvConn'))]",
+                "connectionName": "[variables('KvConn')]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "playbookResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+    },
+    "principalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'full').identity.principalId]"
+    },
+    "revalidateResourceId": {
+      "type": "string",
+      "value": "[resourceId('Microsoft.Logic/workflows', concat(parameters('PlaybookName'), '-Revalidate'))]"
+    }
+  }
+}

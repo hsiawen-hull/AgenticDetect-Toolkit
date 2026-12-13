@@ -1,0 +1,192 @@
+# AIA-14 - AIA-14 Server conducts internal network / identity reconnaissance (NETRECON step signal)
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B; 2026-12-13 Role column) and AIA_Allowlist.
+# Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
+# tokens that the automation rules match on.
+# 2026-12-13 (design addition): every window is per host on its own sliding timeline (self-joins), never bin().
+# ASSUMPTION / UNVERIFIED: ingestion_time() after union / join; self-join cost of a large east-west firewall log over 105 min (pre-filter to server source IPs).
+# ASSUMPTION / UNVERIFIED: SecurityEvent 4625 IpAddress / 4771 IpAddress (::ffff:) are the SOURCE of the attempt (DC-side auditing on); a NAT / proxy in between hides the source.
+id: 3d6c2b8a-1f4e-4b7a-9e2c-6a5d4c3b2a14
+name: AIA-14 Server conducts internal network / identity reconnaissance (NETRECON step signal)
+description: |-
+  2026-12-13 design addition (SPEC steps table NETRECON): the HOST ITSELF as the source of reconnaissance - (a) AD / domain enumeration commands under the web-worker lineage (net ... /domain, nltest, dsquery, Get-AD*, PowerView, nmap / adfind / sharphound, ping / Test-NetConnection loops, _ldap._tcp lookups); (b) a network burst: >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP, in a SLIDING 5 min per host (DeviceNetworkEvents = EDR evidence; CommonSecurityLog east-west with the server as SourceIP = network-log evidence), or >= 30 LDAP connections from a CHILD of the web worker; (c) authentication spray: >= 10 distinct accounts failing (SecurityEvent 4625 / 4771) in a SLIDING 10 min with the server as the source (auth-log evidence).
+  Medium step signal: notify / page only, never an IP block (the source is our own server); the host reaches High only through AIA-SEQ. Excluded: AIA_Allowlist sources and AIA_AssetClass Role scanner / management / dc.
+severity: Medium
+requiredDataConnectors:
+- connectorId: MicrosoftThreatProtection
+  dataTypes:
+  - DeviceProcessEvents
+  - DeviceNetworkEvents
+  - DeviceInfo
+- connectorId: CefAma
+  dataTypes:
+  - CommonSecurityLog
+- connectorId: SecurityEvents
+  dataTypes:
+  - SecurityEvent
+queryFrequency: 15m
+queryPeriod: 2h
+triggerOperator: gt
+triggerThreshold: 0
+kind: Scheduled
+status: Available
+tactics:
+- Discovery
+- CredentialAccess
+relevantTechniques:
+- T1046
+- T1018
+- T1087
+- T1110
+query: |-
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
+  let AIA_Class = _GetWatchlist('AIA_AssetClass')
+      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
+  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+  let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
+  let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
+      | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
+  let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
+      | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  // review 9 (host identity): steps join on the FULL host name, never a truncated short name. A dot-less name (e.g. an IIS
+  // Computer without a domain) resolves to a full name only through the identity map - the AIA_AssetClass full names plus the
+  // EDR's own DeviceInfo names - when exactly ONE full name carries that short name; an ambiguous or unknown short name stays
+  // unresolved: its web steps never count, its EDR steps count only among themselves (prefix "edr:").
+  let IdentityMap = union (_GetWatchlist('AIA_AssetClass') | project Full = tolower(tostring(Host))), (DeviceInfo | where TimeGenerated > ago(14d) | project Full = tolower(DeviceName))
+      | where Full contains "." and not(Full matches regex @"^[0-9a-f.:]+$")
+      | distinct Full
+      | summarize Fulls = make_set(Full) by Short = tostring(split(Full, ".")[0])
+      | where array_length(Fulls) == 1
+      | project Short, Resolved = tostring(Fulls[0]);
+  // ---- 2026-12-13 (design addition) NETRECON network / identity forms (AIA-14 and AIA-SEQ carry this block verbatim) ----
+  // The host as the SOURCE, keyed per host on its own SLIDING timeline (self-joins; design decision A: never bin()).
+  // Sources: DeviceNetworkEvents (EDR), CommonSecurityLog east-west with the server as SourceIP (network log, not EDR),
+  // SecurityEvent 4625 / 4771 with the server as IpAddress (auth log, not EDR). A firewall / auth source address names a host
+  // only through AIA_AssetClass (exactly one inventory host per IP). Excluded: AIA_Allowlist (Host / IP / CIDR) and the
+  // AIA_AssetClass Role scanner / management / dc.
+  let NetLookback = 105m;
+  let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);
+  let RoleRows = _GetWatchlist('AIA_AssetClass') | extend Role = tolower(tostring(Role)), RHost = tolower(tostring(Host)), RIP = tostring(IP);
+  let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);
+  let ExclIPs = RoleRows | where Role in ("scanner", "management", "dc") and isnotempty(RIP) | project X = RIP;
+  let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);
+  let NetConn = union
+      (DeviceNetworkEvents
+          | where TimeGenerated > ago(NetLookback)
+          | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
+          | where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, InternalNets)
+          | where RemoteIP != LocalIP
+          | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
+          | project TimeGenerated, Name = tolower(DeviceName), SrcIP = LocalIP, DstIP = RemoteIP, DstPort = toint(RemotePort), LdapChild, Via = "edr", Ing = ingestion_time()),
+      (CommonSecurityLog
+          | where TimeGenerated > ago(NetLookback)
+          | where ipv4_is_in_any_range(DestinationIP, InternalNets) and SourceIP != DestinationIP
+          | extend Ing = ingestion_time()
+          | join kind=inner SrcHostByIP on $left.SourceIP == $right.RIP
+          | project TimeGenerated, Name = InvHost, SrcIP = SourceIP, DstIP = DestinationIP, DstPort = toint(DestinationPort), LdapChild = false, Via = "fw", Ing)
+      | where tostring(split(Name, ".")[0]) !in (AllowHosts) and tostring(split(Name, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
+      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+      | extend HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, iff(Via == "edr", strcat("edr:", Name), "")))
+      | where isnotempty(HostKey);
+  let NetBurst = NetConn
+      | join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via
+      | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
+      | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by HostKey, Via, TimeGenerated, Ing, IP2
+      | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by HostKey, Via, TimeGenerated, Ing
+      | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
+      | project TimeGenerated, HostKey, Step = "NETRECON", Via, Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), Ing;
+  let Fails = SecurityEvent
+      | where TimeGenerated > ago(NetLookback)
+      | where EventID in (4625, 4771)
+      | extend Ing = ingestion_time(), SrcIP = trim_start(@"::ffff:", tostring(IpAddress)), Account = tolower(tostring(TargetUserName))
+      | join kind=inner SrcHostByIP on $left.SrcIP == $right.RIP
+      | where tostring(split(InvHost, ".")[0]) !in (AllowHosts) and tostring(split(InvHost, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
+      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+      | extend Name = InvHost
+      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+      | extend HostKey = iff(Name contains ".", Name, Resolved)
+      | where isnotempty(HostKey)
+      | project TimeGenerated, HostKey, Account, Ing;
+  let Spray = Fails
+      | join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey
+      | where T2 between ((TimeGenerated - 10m) .. TimeGenerated)
+      | summarize Accounts = dcount(A2) by HostKey, TimeGenerated, Ing
+      | where Accounts >= 10
+      | project TimeGenerated, HostKey, Step = "NETRECON", Via = "auth", Evidence = strcat("auth spray: ", Accounts, " distinct accounts failed in 10 min"), Ing;
+  // ---- end of NETRECON block ----
+  let CmdForm = DeviceProcessEvents
+  | where TimeGenerated > ago(NetLookback)
+  | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+  | where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
+  | where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
+  | extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+  | extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+                       Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
+                       Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+                       Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+                       Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+                       Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+                       Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+                       Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY", "")
+  | where Step == "NETRECON"
+  | extend Name = tolower(DeviceName)
+  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+  | project TimeGenerated, HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, strcat("edr:", Name))), Step, Via = "edr", Evidence = ProcessCommandLine, Ing = ingestion_time();
+  union CmdForm, NetBurst, Spray
+  // one alert per host and evidence source per run: only bursts that became eligible since the last 15-min run
+  | where Ing > ago(15m)
+  | summarize arg_min(TimeGenerated, *) by HostKey, Via
+  | extend ShortKey = tostring(split(trim_start(@"edr:", HostKey), ".")[0])
+  | where ShortKey !in (AllowHosts)
+  | lookup kind=leftouter ClassByHost on $left.ShortKey == $right.HostKey
+  | extend AllClasses = coalesce(HostClasses, dynamic([]))
+  | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
+  // NETRECON step signal: notify / page only; never an IP block (the source is our own server): BlockOK false, AttackerIP empty
+  | extend AIA_ID = "AIA-14", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode, BlockOK = false, AttackerIP = ""
+  | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "server conducts internal reconnaissance (", Via, ")", " on ", HostKey)
+  | project TimeGenerated, HostKey, Step, Via, Evidence, BlockOK, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+entityMappings:
+- entityType: Host
+  fieldMappings:
+  - identifier: HostName
+    columnName: HostKey
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AIA_ID: AIA_ID
+  Confidence: Confidence
+  AssetClass: AssetClass
+  AgentScore: AgentScore
+  AIA_Mode: AIA_Mode
+  AssetOwner: AssetOwner
+  HostKey: HostKey
+  Via: Via
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AIA_Title}}'
+  alertDescriptionFormat: AIA-14 the server itself conducts internal network / identity reconnaissance ({{Via}}). Asset class {{AssetClass}}, rollout mode {{AIA_Mode}}. NETRECON step signal (Medium); High only through AIA-SEQ.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 2h
+    matchingMethod: Selected
+    groupByEntities:
+    - Host
+    groupByAlertDetails: []
+    groupByCustomDetails:
+    - AssetClass
+version: 1.0.0
+tags:
+- AIA
+- AIA-14

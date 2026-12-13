@@ -1,0 +1,2 @@
+IP,ReleasedUtc,WatermarkUtc,ReleasedBy,Why
+0.0.0.0,2026-01-01T00:00:00Z,2026-01-01T00:00:00Z,MARKER ROW - keep,Proves the watchlist exists; the AIA playbook fails closed without it. Add one row per released IP (WatermarkUtc = later of the release time and the released block's newest supporting event)

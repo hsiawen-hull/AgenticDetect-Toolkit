@@ -1,0 +1,129 @@
+# AIA-02 - AIA-02 Web worker ran 3+ kill-chain stages within 120 s
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
+# tokens that the automation rules match on.
+# 2026-12-13: step-signal rule (SPEC "High = sequence"); scheduled every 5 min over 10 min (NRT would also work: one table, no join).
+id: 1d6f05b5-5972-5fe6-aad9-b52550b135bd
+name: AIA-02 Risky step under a web worker (step signal)
+description: |-
+  2026-12-13 (SPEC "High = sequence"): SUPERSEDED as a High by AIA-SEQ. Now one MEDIUM alert per risky step event under a web worker: VERIFY (whoami / hostname), RECON, DOWNLOAD, PRIVESC, PERSIST, lineage IMPAIR (Step custom detail; KEY = AIA-03, WRITE / DECODE = AIA-04). No host action. The text below is the pre-2026-12-13 history.
+  review 3 (2026-12-12): three distinct stages in a SLIDING 120 s window ending at each stage event (self-join); row_window_session anchored windows on the first event and split chains such as 0 / 60 / 130 / 170 s.
+  Children/grandchildren of a web worker covered at least three distinct stages (discovery, credential/privilege, download, persistence, defence evasion) inside a 120 s session window: agent-speed post-exploitation (public reporting: ~87 s chains).
+  Derived from: ARTEX H4 + NemesIIS Sentinel hunts 4, 8, 11 (process lists), staged into windows.
+severity: Medium
+requiredDataConnectors:
+- connectorId: MicrosoftThreatProtection
+  dataTypes:
+  - DeviceProcessEvents
+queryFrequency: 5m
+queryPeriod: 10m
+triggerOperator: gt
+triggerThreshold: 0
+kind: Scheduled
+status: Available
+tactics:
+- Execution
+- Discovery
+- CredentialAccess
+- Persistence
+- DefenseEvasion
+relevantTechniques:
+- T1505
+- T1059
+- T1082
+- T1003
+- T1105
+- T1543
+- T1562
+query: |-
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
+  let AIA_Class = _GetWatchlist('AIA_AssetClass')
+      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
+  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+  let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
+  let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
+      | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
+  let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
+          (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
+      | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  // 2026-12-13 (SPEC "High = sequence"): AIA-02 is the STEP-SIGNAL rule "risky step under a web worker". One result per
+  // step event (one event = one step, SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD > ... > RECON > VERIFY);
+  // KEY READ events are AIA-03's (review 10: a KEY SEARCH - targeted .config element search - IS raised here as Step
+  // "KEY", Medium, alert only) and page writes / decodes are AIA-04's, so they are not raised here. Medium: notify (A / X page),
+  // no host action. The old ">= 3 stages in 120 s" High is superseded by AIA-SEQ (>= 3 distinct steps in a sliding 60 min).
+  DeviceProcessEvents
+  | where TimeGenerated > ago(10m)
+  | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+  | where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
+  | where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
+  | extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+  | extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+                       Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
+                       Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+                       Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+                       Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+                       Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+                       Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+                       Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY", "")
+  | where Step in ("PRIVESC", "PERSIST", "IMPAIR", "DOWNLOAD", "RECON", "VERIFY") or (Step == "KEY" and not(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b"))
+  | extend HostKey = tolower(tostring(split(DeviceName, ".")[0]))
+  | where HostKey !in (AllowHosts)
+  | lookup kind=leftouter ClassByHost on HostKey
+  | extend AllClasses = coalesce(HostClasses, dynamic([]))
+  | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
+  | extend AIA_ID = "AIA-02", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
+  | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "risky step ", Step, " under a web worker", " on ", HostKey)
+  | project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, Step,
+            AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+entityMappings:
+- entityType: Host
+  fieldMappings:
+  - identifier: HostName
+    columnName: HostKey
+- entityType: Account
+  fieldMappings:
+  - identifier: Name
+    columnName: AccountName
+- entityType: Process
+  fieldMappings:
+  - identifier: CommandLine
+    columnName: ProcessCommandLine
+eventGroupingSettings:
+  aggregationKind: AlertPerResult
+customDetails:
+  AIA_ID: AIA_ID
+  Confidence: Confidence
+  AssetClass: AssetClass
+  AgentScore: AgentScore
+  AIA_Mode: AIA_Mode
+  AssetOwner: AssetOwner
+  Step: Step
+alertDetailsOverride:
+  alertDisplayNameFormat: '{{AIA_Title}}'
+  alertDescriptionFormat: AIA-02 Risky step under a web worker (step signal, Medium). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details
+    and the rule description.
+  alertSeverityColumnName: AlertSeverity
+incidentConfiguration:
+  createIncident: true
+  groupingConfiguration:
+    enabled: true
+    reopenClosedIncident: false
+    lookbackDuration: 30m
+    matchingMethod: Selected
+    groupByEntities:
+    - Host
+    groupByAlertDetails: []
+    groupByCustomDetails:
+    - AssetClass
+version: 1.1.0
+tags:
+- AIA
+- AIA-02

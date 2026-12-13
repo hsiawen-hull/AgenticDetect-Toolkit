@@ -1,0 +1,7 @@
+Host,IP,Class,Owner,Role,Notes
+example-dc01,192.0.2.10,A,Identity team (placeholder),dc,Domain controller - EXAMPLE ROW: replace
+example-adfs01,192.0.2.11,A,Identity team (placeholder),,AD FS / federation - EXAMPLE ROW
+example-sis01,198.51.100.20,B,Student systems (placeholder),,Single-instance SIS / self-service - EXAMPLE ROW
+example-web-node2,198.51.100.31,C,Web team (placeholder),,One node of a load-balanced pool - EXAMPLE ROW
+example-print01,,D,Desktop support (placeholder),,Internal non-critical server (host only) - EXAMPLE ROW
+,203.0.113.40,C,Web team (placeholder),,Public NAT address of a departmental site (IP only) - EXAMPLE ROW

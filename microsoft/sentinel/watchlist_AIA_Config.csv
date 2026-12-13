@@ -1,0 +1,3 @@
+Key,Value,Notes
+Mode,Audit,Audit | ContainLight | Full. Read by every AIA rule (title token) and by the optional playbook. Anything else = Audit.
+BlockDays,7,Expiry in days for automated IP blocks (optional playbook). Class A blocks never expire (human release).

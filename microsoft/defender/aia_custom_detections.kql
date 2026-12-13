@@ -1,0 +1,858 @@
+// =====================================================================================================================
+// AIA detection pack - Microsoft Defender XDR custom detection rules (advanced hunting KQL)
+// Spec: ../../docs/SPEC.md (AIA-01..13, agent score, response matrix, rollout modes). Setup: README.md in this folder.
+// Authored 2026-12-12. NOT parser-validated and NOT run against a tenant: run each query in Advanced hunting first.
+//
+// HOW TO USE THIS FILE
+//   * One rule = the lines between "// ---- RULE" and the next "// ---- RULE". The query body starts at the line after
+//     "// QUERY:". Paste ONLY the body into Advanced hunting > Create detection rule. Bodies of Continuous (NRT) rules
+//     carry no comments, lets, joins or unions, so the Continuous frequency stays available.
+//   * Every query returns Timestamp, DeviceId and ReportId (custom-detection contract) plus the entity columns that the
+//     response actions need. Rules marked 1h use the fixed 4h lookback Defender applies to an "every 1 hour" rule.
+//   * Asset class is NOT computed in the query. Scope each rule INSTANCE to the device groups of its class (README §2):
+//     AIA-Class-A ... AIA-Class-E, and put "Ungrouped devices (default)" in the class-B instance (untagged = B).
+//     Device-group scoping keeps the NRT single-table contract; a DeviceInfo tag join would break it.
+//
+// RESPONSE PROFILES (SPEC matrix mapped to native custom-detection actions; set them on each instance)
+//   Never set on any instance: disable user, force password reset, delete file, "Restrict app execution". (SPEC safety rules.)
+//   "Quarantine file" ONLY where a rule says FILE-SAFE (the SHA1 column is the dropped page/driver/binary). On process rules the
+//   SHA1 is cmd.exe / powershell.exe / w3wp.exe: quarantining those breaks the server. Those rules say NO-QUARANTINE.
+//
+//   HIGH = SEQUENCE (design decision 2026-12-13, SPEC "High = sequence"): the ONLY rules that carry device actions are AIA-SEQ
+//   (>= 3 distinct steps on one device in a sliding 60 min) and AIA-03 (KEY PROVEN: the aspnet_regiis.exe image under the
+//   worker with a decrypt / export switch; review 11). AIA-03e (KEY EXPRESSION: PowerShell key expressions) is High and
+//   pages but carries NO device action in any variant: a command-line regex cannot prove the expression ran.
+//   AIA-01, AIA-02, AIA-04a, AIA-04b and AIA-06 are MEDIUM step signals: notify / page only, no device action in any variant.
+//   Defender has no web log, so its AIA-SEQ counts EDR steps only (an in-process chain needs the Sentinel AIA-SEQ, README §3b).
+//
+//   Defender ships two modes only, Audit and Full (design decision 2026-12-12); no ContainLight on Defender.
+//   HIGH confidence (AIA-SEQ, AIA-03)   | Audit       | Full     (AIA-03e: High, page only - no device action anywhere)
+//   Instance A  (sev High)              | alert only  | quarantine file (AIA-SEQ FILE-SAFE rows only); isolation = analyst, in the portal (< 15 min target)
+//   Instance B  (+ Ungrouped; sev High) | alert only  | quarantine file (AIA-SEQ FILE-SAFE rows only); isolation = one click by analyst
+//   Instance C  (sev High)              | alert only  | isolate device + collect investigation package (+ quarantine file, AIA-SEQ FILE-SAFE rows)
+//   Instance D  (sev High)              | alert only  | isolate device (+ quarantine file, AIA-SEQ FILE-SAFE rows)
+//   Instance E  (sev High)              | alert only  | isolate device
+//   Instance X  (AIA-Conflict; sev High)| alert only  | alert only (class conflict = fail closed; page)
+//   review 3: every device action above runs only on the hourly "-ACT-<class>" copy with the ACTION GATE appended
+//   (classification verified at action time); the per-class NRT/hourly instances themselves are alert only.
+//
+// RESPONSE VARIANTS (design decision 2026-12-12; README §3a). The district picks ONE. DEFAULT = STRICT.
+//   STRICT (default)   device actions only on the hourly "-ACT-<class>" copies with the ACTION GATE (above). Containment
+//                      up to ~1 h; prevention (AV / ASR / EDR block mode / indicators) stays immediate. Any class
+//                      conflict = alert only.
+//   NRT (ranked groups) device actions on the Continuous (NRT) instances of AIA-03 (KEY PROVEN) for classes C, D and E
+//                      (C: isolate + collect package, D/E: isolate). Since 2026-12-13 AIA-03 is the only Continuous rule
+//                      with device actions; every AIA-SEQ action stays on its gated "-ACT-" copies (hourly). Device groups ranked
+//                      AIA-Conflict > A > B > C > D > E, so a device with two class tags lands in its SAFEST class:
+//                      A/B in the mix -> no isolation / no quarantine; a C/D/E-only mix -> isolated like its top-ranked
+//                      class. DEVIATION (Defender NRT only): "conflict = notify only" is relaxed for C/D/E-only
+//                      conflicts until the device is tagged AIA-Conflict. AIA-CONF stays an alert-only page so a person
+//                      fixes the tag. Switch only after 2 weeks without a two-class-tag device AND the C+D conflict test.
+//   MEDIUM confidence: instance A sev High (page), instance B-E sev Medium (notify). No device action in any mode.
+//   LOW confidence: instance A sev Medium (notify), B-E sev Low (digest = queue review; no email). No device action.
+//   CLASS CONFLICT (review 2): a device in more than one class fails closed - notification only, no device action, no block.
+//   Devices tagged AIA-Conflict sit in the TOP-ranked device group AIA-Conflict; every High rule has an alert-only "X" instance
+//   scoped to it (sev High, page), and the Medium/Low rules put it in their class-A instance (no device action there). The
+//   AIA-CONF rule below finds devices whose tags disagree so they can be moved there (README §2).
+//   Block IP (matrix, A-D High+Medium) and kill process / recycle app pool are NOT custom-detection actions: see README §6.
+//   Undo: isolation -> device page "Release from isolation"; quarantine -> Action center > History > "Undo" / restore.
+//
+// ACTION GATE (review 3): every instance that carries a device ACTION (quarantine file, isolate device, collect package)
+// is an "-ACT-<class>" copy of the rule, run Every 1 hour, whose query is the rule body with the ACTION GATE block below
+// appended, with __AIA_INSTANCE_CLASS__ set to that instance's class letter. The gate verifies at action time that the device
+// carries exactly ONE AIA-Class tag (none = B), no AIA-Conflict tag, and sits in that class's device group: a device with a
+// mistaken second class tag (any combination) can no longer reach an isolating instance in the hour before AIA-CONF flags it.
+// The Continuous (NRT) instances keep running for speed but are ALERT ONLY (NRT cannot join DeviceInfo) in the STRICT
+// variant; in the NRT variant the C/D/E instances of AIA-03 carry the actions instead of -ACT-C/-D/-E (see above).
+// Trade-off: Defender device actions now arrive within the hour, not seconds; T0 prevention (ASR / AV / EDR block mode) and
+// Falcon IOA keep the seconds-scale stops. See README §3.
+//
+// Shared web-worker definition (inlined in every rule): w3wp, php-cgi/php/php-fpm*, httpd/apache2/nginx, tomcat*.exe, and
+// java/javaw whose command line names catalina/tomcat/jboss/wildfly/weblogic/websphere; as the initiating process or its parent.
+// =====================================================================================================================
+// ---- RULE AIA-01 | Marker-token command under a web worker
+// AIA ID:        AIA-01    Confidence: Medium (VERIFY step signal; High only through AIA-SEQ, 2026-12-13)
+// Frequency:     Continuous (NRT)
+// Severity:      Instance A High; others Medium
+// MITRE:         T1505.003 Web Shell; T1059.003 Windows Command Shell    Category: Execution
+// Derives from:  NemesIIS Defender hunt 9 (+ marker clause of hunt 10); ARTEX H4 worker list
+// Entities:      Device (DeviceId), User (AccountName), Process (ProcessCommandLine)
+// Response:      MEDIUM profile (VERIFY step signal, 2026-12-13): notify only, no device action in any variant. High = AIA-SEQ.
+// Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-01 [Class<X>][Medium] Marker-token command under a web worker on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        2026-12-12 integration: only sentinel-like tokens count, after echo/Write-Output/Write-Host and next to a delimiter -
+//                UPPER/digit/_ tokens >= 4 chars ending -END/_END/:OK/:FAIL, ...END-<hex>, ENDNMSS, NEMESIIS*, __X_DONE__-style, mixed hex
+//                tokens >= 4 chars (digit+letter), or 'whoami & echo X & set /a'. The old generic 'echo X & cmd & echo Y' clause fired on a
+//                benign app-pool batch wrapper ('cmd /c echo Converting & conv.exe ... & echo Done') and is gone.
+// Test:          must fire  'cmd.exe /c echo 5f1c9a2e & whoami & echo 5f1c9a2e', 'cmd.exe /c whoami & echo NEMESIIS-END',
+//                'CMD.EXE /C WHOAMI & ECHO NEMESIIS-END' (review 1: the verb is matched in any case; the token constraint is unchanged)
+// Allowlist:     AIA_Allowlist Host entries inlined as __aia_allow_host_n__ (see AIA-04a).
+//                must NOT   'cmd.exe /c echo Converting & "C:\Program Files\ExampleConv\conv.exe" in.docx out.pdf & echo Done'
+//                (full vectors: ../../testlab/aia01_marker_check.py)
+// QUERY:
+DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where ProcessCommandLine matches regex @"\b([Ee][Cc][Hh][Oo]|[Ww][Rr][Ii][Tt][Ee]-([Oo][Uu][Tt][Pp][Uu][Tt]|[Hh][Oo][Ss][Tt]))\s+[""']?([A-Z0-9_][A-Z0-9_-]{3,}(-END|_END|:OK|:FAIL)|[A-Za-z0-9_-]*END-[0-9A-Fa-f]{4,}|ENDNMSS|[Nn][Ee][Mm][Ee][Ss][Ii][Ii][Ss][A-Za-z0-9_:-]*|__[A-Z0-9_]{3,}_(DONE|END|START|BEGIN)__|([0-9A-Fa-f]{2,}([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]*|[0-9A-Fa-f]([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]+|([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]{2,}))[""']?\s*([&;|""')]|$)|[Ww][Hh][Oo][Aa][Mm][Ii]\s*&\s*[Ee][Cc][Hh][Oo]\s+\S*\s*&\s*[Ss][Ee][Tt]\s+/[Aa]"
+// review 9: SPEC precedence (one event = one step) - a marker on a line that is also a higher step is that step's signal only
+| extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+| where not(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" or Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$" or Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b" or Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete" or Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://" or Cmd matches regex @"(frombase64string|base64\s+(-d|--decode)|[-/]decode(hex)?\b|\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\b).*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b" or Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b" or Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp")
+| where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, SHA1,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName, InitiatingProcessSHA1
+
+// ---- RULE AIA-02 | Risky step under a web worker (step signal)
+// AIA ID:        AIA-02    Confidence: Medium (step signal; 2026-12-13 the old "3 kill-chain stages in 120 s" High is superseded by AIA-SEQ)
+// Frequency:     Continuous (NRT) - single table, extend / case only [ASSUMPTION: the NRT editor accepts case(); else Every 1 hour]
+// Severity:      Instance A High; others Medium
+// MITRE:         T1505.003; T1082; T1003; T1105; T1543; T1562    Category: Execution
+// Derives from:  the former AIA-02 stage regexes, re-cut into the SPEC steps (SPEC "High = sequence (2026-12-13)")
+// Entities:      Device (DeviceId), User (AccountName), Process (ProcessCommandLine)
+// Response:      MEDIUM profile (step signal, 2026-12-13): notify only, no device action in any variant. High = AIA-SEQ.
+// Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-02 [Class<X>][Medium] Risky step under a web worker on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Steps:         one row per worker-lineage process event, ONE step per event (SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR >
+//                DOWNLOAD > DECODE > WRITE > RECON > VERIFY). This rule reports VERIFY (whoami / hostname), RECON, DOWNLOAD, PRIVESC,
+//                PERSIST and lineage IMPAIR; KEY is AIA-03, marker VERIFY is AIA-01, WRITE / DECODE are AIA-04a / AIA-04b. Ten RECON
+//                commands are one step for the sequence: AIA-SEQ counts DISTINCT steps. Same step regexes as the AIA-SEQ rule.
+// Tuning:        whole-file reads of web.config (type / more / gc / cat) are RECON since 2026-12-13 (an actual key read is AIA-03).
+// KEY search:    review 10 (2026-12-13): a KEY step that is NOT an executable read (a targeted findstr / Select-String of
+//                the key / connection-string element in a .config) is reported HERE as Step "KEY" (Medium, alert only): it
+//                cannot prove a read on its own. The executable read (STEP_KEY_READ) is AIA-03; an output-only literal
+//                (echo / Write-Output of the words and nothing else, KEY_LITERAL) is no KEY at all.
+// QUERY:
+DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
+| where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
+| extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+| extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+    Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
+    Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+    Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+    Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+    Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+    Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+    Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY",
+    "")
+| where Step in ("VERIFY", "RECON", "DOWNLOAD", "PRIVESC", "PERSIST", "IMPAIR") or (Step == "KEY" and not(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b"))
+| where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, Step, ProcessCommandLine, FileName, InitiatingProcessFileName, InitiatingProcessParentFileName
+
+// ---- RULE AIA-03 | machineKey / secret extraction
+// AIA ID:        AIA-03    Confidence: High (KEY PROVEN: High on its own and the only KEY form that may act, SPEC "High = sequence" + review 11)
+// Frequency:     Continuous (NRT)
+// Severity:      High on every instance
+// MITRE:         T1552.001 Credentials In Files    Category: CredentialAccess
+// Derives from:  NemesIIS Defender hunt 10 (machineKey theft); aspnet_regiis -pdf / -pd decryption of protected config sections
+// Entities:      Device (DeviceId), User (AccountName), Process (ProcessCommandLine)
+// Response:      HIGH profile, NO-QUARANTINE. KEY PROVEN (review 12): treat any hit as a KEY COMPROMISE - rotate the machineKey
+//                (validation + decryption keys) AND the connection-string credentials on this server and every server sharing
+//                them (manual).
+// Variant:       STRICT (default): actions only on -ACT-<class> (hourly, ACTION GATE). NRT: actions on the C/D/E instances of this
+//                Continuous rule (no gate; ranked groups); A/B/X instances stay alert only (README §3a).
+// Scope:         6 instances: AIA-Class-A | AIA-Class-B + Ungrouped devices (default) | AIA-Class-C | AIA-Class-D | AIA-Class-E | AIA-Conflict (alert only)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-03 [Class<X>][High] machineKey / secret extraction on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        In-process key reads (payload runs inside w3wp, no child) are invisible to EDR; the Sentinel AIA-03b IIS rule covers them.
+// Lineage:       review 2: EVERY branch needs web-worker lineage (the worker or the worker's child ran it). A key read by an admin /
+//                backup / config tool outside the worker is not this rule.
+// KEY PROVEN:    review 11 (design decision 2026-12-13): the ONLY KEY form that may drive a device action on its own is a
+//                STRUCTURAL proof - the aspnet_regiis.exe PROCESS IMAGE (FileName, never a command-line string) with web-worker
+//                lineage (parent or grandparent) and a decrypt / export switch (-pd / -pdf / -px) on its own command line.
+//                Every PowerShell / reflection / GetSection / $obj.ValidationKey / ConnectionStrings form is KEY EXPRESSION: rule
+//                AIA-03e below (High, page, a KEY step for AIA-SEQ, NO device action in any variant). A command-line regex cannot
+//                tell executed code from a quoted string inside a larger command: w3wp -> powershell -c "Write-Output
+//                'GetSection(system.web/machineKey)'; Get-Date" reads nothing (test lab bn40).
+//                must NOT  w3wp.exe -> 'cmd /c echo aspnet_regiis -pdf connectionStrings'; w3wp.exe -> any PowerShell key expression (AIA-03e)
+// QUERY:
+DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where FileName =~ "aspnet_regiis.exe"
+| where tolower(ProcessCommandLine) matches regex @"\s[-/]p(d|df|x)\b"
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, SHA1,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName, InitiatingProcessSHA1
+
+// ---- RULE AIA-03e | machineKey / secret expression in a PowerShell command (KEY EXPRESSION, page only)
+// AIA ID:        AIA-03    Confidence: High (KEY EXPRESSION: High severity, pages; never a device action on its own - review 11)
+// Frequency:     Continuous (NRT)
+// Severity:      High on every instance
+// MITRE:         T1552.001 Credentials In Files    Category: CredentialAccess
+// Derives from:  NemesIIS Defender hunt 10 (machineKey theft), Talos/Acronis MachineKeySection reflection
+// Entities:      Device (DeviceId), User (AccountName), Process (ProcessCommandLine)
+// Response:      HIGH severity, PAGE ONLY: no device action in any variant (KEY EXPRESSION never acts alone, review 11). It is
+//                a KEY step for AIA-SEQ, which acts only when three distinct steps complete (>= 1 EDR step). review 12:
+//                VERIFY before rotating - did the expression run (key material in a response / page / file) or is it a printed
+//                or quoted string? Treat it as a potential exposure; rotate the machineKey AND the connection-string
+//                credentials (manual) when the read is confirmed or cannot be ruled out.
+// Variant:       both variants: alert only (KEY EXPRESSION; device actions only on AIA-SEQ / AIA-03 KEY PROVEN).
+// Scope:         6 instances (sev High, page): AIA-Class-A | AIA-Class-B + Ungrouped devices (default) | AIA-Class-C | AIA-Class-D | AIA-Class-E | AIA-Conflict - none carries an action, none has an -ACT- copy
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-03e [Class<X>][High] machineKey expression (page; no auto action) on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Lineage:       review 2: every branch needs web-worker lineage.
+// Test:          must NOT  explorer.exe -> powershell.exe '[System.Web.Configuration.MachineKeySection] | Get-Member -Static' (test lab bn14)
+// KEY:           review 10: the key expression INSIDE a PowerShell invocation (reflection CALL GetField( / GetProperty( ... on
+//                MachineKeySection / the internal key members, $obj.ValidationKey / .DecryptionKey, GetSection("system.web/
+//                machineKey"), XML dot access, ConfigurationManager ConnectionStrings), never an output-only command (second
+//                where: echo / Write-Host / Write-Output of a literal and nothing else). review 11: the literal exclusion
+//                only covers a command that is ENTIRELY an output literal, so a mixed statement (Write-Output of the words, then
+//                Get-Date) still matches here - that is why this rule pages and never acts. Residual risk (SPEC): such a
+//                printed string still counts as ONE KEY step in AIA-SEQ; a sequence High also needs two other distinct steps
+//                on this device within 60 min, >= 1 EDR-seen.
+//                must NOT  w3wp.exe -> 'cmd /c echo .ValidationKey'; w3wp.exe -> powershell -c "Write-Output 'MachineKey ValidationKey'"
+//                (test lab bn35 / bn36); w3wp.exe -> 'cmd /c findstr /i validationKey web.config' (bn38: AIA-02 KEY, Medium)
+// QUERY:
+DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where tolower(ProcessCommandLine) matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)"
+| where not(tolower(ProcessCommandLine) matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$")
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, SHA1,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName, InitiatingProcessSHA1
+
+// ---- RULE AIA-04a | Web worker wrote a script page
+// AIA ID:        AIA-04a    Confidence: Medium (WRITE step signal; High only through AIA-SEQ, 2026-12-13)
+// Frequency:     Continuous (NRT)
+// Severity:      Instance A High; others Medium
+// MITRE:         T1505.003 Web Shell; T1105 Ingress Tool Transfer    Category: Persistence
+// Derives from:  NemesIIS Defender hunts 4 and 13 (pages written by w3wp), Sentinel hunt 7
+// Entities:      Device (DeviceId), File (FolderPath, FileName, SHA1, SHA256), User (InitiatingProcessAccountName)
+// Response:      MEDIUM profile (WRITE step signal, 2026-12-13): notify only, no device action in any variant. The page is
+//                quarantined only through AIA-SEQ (FILE-SAFE SHA1 column); T0 prevention: ASR 'Block Webshell creation for Servers'.
+// Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-04a [Class<X>][Medium] Web worker wrote a script page on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        CMS apps that save pages through the worker: replace the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders with those folders.
+// Tuning:        review 1: web roots only - put your site roots that are not under inetpub/wwwroot/htdocs/webapps in the
+//                __AIA_WEBROOT_n__ placeholders (a worker writing a script outside a site root is not this rule). Deployment
+//                identities (WMSvc / msdeploy / an installer) are not web workers and never match.
+// Lineage:       review 2: the downloader/decoder branch (certutil, bitsadmin, curl ... writing the page) now needs the WORKER as
+//                that tool's parent. It used to match any certutil -decode into a web root, so an administrator's deployment
+//                (cmd -> certutil -decode release.b64 page.aspx) was High and could isolate a C-E server. A cmd-wrapped decode
+//                under the worker (w3wp -> cmd -> certutil) is caught by AIA-04b, whose process row carries the grandparent.
+// Allowlist:     review 1 (production = test-lab parity): the AIA_Allowlist Host entries go in __aia_allow_host_n__ (lower-case
+//                short names). A Defender custom detection cannot read the Sentinel watchlist in NRT, so the list is inlined. Same on AIA-01.
+// Exclusions:   review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files
+//                (LogScale / Falcon / Sigma already excluded it); the AIA-06 anchor inherits it because it anchors on this rule's alert.
+// Tuning:        T0 overlap: ASR 'Block Webshell creation for Servers' blocks part of this before it happens (README §4).
+// QUERY:
+DeviceFileEvents
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
+| where not(FolderPath has @"\Temporary ASP.NET Files\")
+| where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+    or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
+        and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
+        and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
+| where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
+| where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
+| where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, FolderPath, FileName, SHA1, SHA256, InitiatingProcessFileName,
+          InitiatingProcessCommandLine, InitiatingProcessAccountName, InitiatingProcessParentFileName
+
+// ---- RULE AIA-04b | certutil/base64 decode or echo into a script page
+// AIA ID:        AIA-04b    Confidence: Medium (DECODE / WRITE step signal; High only through AIA-SEQ, 2026-12-13)
+// Frequency:     Continuous (NRT)
+// Severity:      Instance A High; others Medium
+// MITRE:         T1505.003 Web Shell; T1140 Deobfuscate/Decode Files    Category: Persistence
+// Derives from:  ARTEX H4 (certutil under worker); Talos/Acronis certutil base64 -> .aspx
+// Entities:      Device (DeviceId), User (AccountName), Process (ProcessCommandLine)
+// Response:      MEDIUM profile (DECODE / WRITE step signal, 2026-12-13): notify only, no device action in any variant. High = AIA-SEQ.
+// Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-04b [Class<X>][Medium] certutil/base64 decode or echo into a script page on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Lineage:       review 2: EVERY branch needs web-worker lineage (the worker, or the worker's child, ran the decoder). The
+//                certutil branch used to match any parent, so an administrator or a deployment job decoding a release into the web
+//                root ('certutil -decode C:\deploy\x.b64 C:\inetpub\wwwroot\app\page.aspx', test lab bn14) was High and isolated a
+//                C-E server in Full. The destination must be a web root (same list + __AIA_WEBROOT_n__ as AIA-04a), and approved
+//                deployment tools / staging folders are excluded (__AIA_DEPLOY_TOOL_n__ = the parent image, e.g. msdeploy.exe;
+//                __AIA_EXCLUDE_DEPLOY_FOLDER_n__ = the release folder named on the command line).
+// Destination:   review 6: the PAGE MUST BE THE PARSED OUTPUT DESTINATION, not just named somewhere on the line: certutil
+//                -decode's second (output) argument, a > / >> redirection target, the -Path / -FilePath / -LiteralPath (or first
+//                positional) argument of Set-Content / Out-File / Add-Content, or the first argument of File.WriteAllBytes /
+//                WriteAllText / AppendAllText - a script page (same extensions) in a web root. A worker running
+//                'cmd /c echo C:\inetpub\wwwroot\status.aspx' or decoding FROM a page into a temp file is not a page write (test
+//                lab bn26). A page write the parser cannot see (another verb) still fires AIA-04a from its file-create event.
+// Quoting:       review 7: the parser is QUOTE-AWARE. The verb / redirection must be outside quotes: the text before it has
+//                balanced quotes (cmd "...", ^-escapes skipped; a powershell -c / -Command "..." or cmd /c "..." wrapper is
+//                stripped and the script's '...' strings are skipped). 'cmd /c echo ">C:\inetpub\wwwroot\status.aspx"' and
+//                powershell -Command "Write-Output 'FromBase64String > C:\...\status.aspx'" only PRINT text (test lab bn29); a
+//                line whose quoting the regex cannot resolve (unbalanced or nested wrapper quotes) is not a 04b High - the
+//                written page still fires AIA-04a, and the line stays visible in hunting (AIA-SCORE / advanced hunting).
+// Test:          must fire  w3wp.exe -> cmd.exe -> 'certutil -decode C:\Windows\TEMP\s.b64 C:\inetpub\wwwroot\upd.aspx'
+//                must NOT  explorer.exe -> cmd.exe -> certutil -decode ... into the web root; explorer.exe -> powershell FromBase64String;
+//                          w3wp.exe -> 'cmd /c echo ">C:\inetpub\wwwroot\status.aspx"' (quoted text, review 7)
+// QUERY:
+DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where (FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)[-/]decode(hex)?\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b")
+    or ProcessCommandLine matches regex @"(?i)(frombase64string|base64\s+(-d|--decode)|[-/]decode).*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b"
+    or ProcessCommandLine matches regex @"(?i)\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b"
+| where ProcessCommandLine matches regex @"(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)"
+| where InitiatingProcessFileName !in~ ("__AIA_DEPLOY_TOOL_1__", "__AIA_DEPLOY_TOOL_2__") and not(ProcessCommandLine has_any ("__AIA_EXCLUDE_DEPLOY_FOLDER_1__", "__AIA_EXCLUDE_DEPLOY_FOLDER_2__"))
+| where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+| project Timestamp, DeviceId, DeviceName, ReportId, AccountName, AccountDomain, FileName, FolderPath, ProcessCommandLine, SHA1,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessParentFileName, InitiatingProcessSHA1
+
+// ---- RULE AIA-06 | Defence impairment within 30 min of a step signal (IMPAIR step)
+// AIA ID:        AIA-06    Confidence: Medium (IMPAIR step signal; High only through AIA-SEQ, 2026-12-13)
+// Frequency:     Every 1 hour (lookback 4h) - join + union rule out NRT
+// Severity:      Instance A High; others Medium
+// MITRE:         T1562.001 Disable or Modify Tools; T1068 (BYOVD); T1543.003 Windows Service    Category: DefenseEvasion
+// Derives from:  New (Talos/Acronis EDR-killer side-load, RAT under ProgramData). Anchors on AIA-01..05 alerts (AlertEvidence) and on Defender's own High-severity web-shell alerts (review 6)
+// Entities:      Device (DeviceId), File (FolderPath, FileName, SHA1)
+// Response:      MEDIUM profile (IMPAIR step signal, 2026-12-13): notify only, no device action in any variant. High = AIA-SEQ.
+//                T0 prevention (AV / tamper protection / ASR / Falcon IOA 06a-06d) is unchanged.
+// Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-06 [Class<X>][Medium] Defence impairment within 30 min of a step signal on {{DeviceName}}" - keep the AIA-nn prefix (the score reads it).
+// Tuning:        procexp152.sys and gmer64.sys are loaded by admins' tools legitimately; here they only count inside the 30-min window after a web alert.
+// Join:          review 1: EVERY anchor is joined to every impairment event (was: only the device's earliest anchor in the 4 h
+//                lookback, so a second exploitation two hours later was missed). One row per impairment event, nearest anchor kept.
+// Anchors:       review 2: an anchor must be ENDPOINT evidence of High confidence - an AIA-01..04 endpoint alert whose title
+//                carries [High] (AIA-01, 02, 03, 04a, 04b; not the web views AIA-03w / AIA-05 or any [Medium] alert), or Defender for
+//                Endpoint's own web-shell alert. A single Medium web request used to anchor this High rule, so a routine signed
+//                service installed from ProgramData 20 min later isolated a C-E server. Impairment after a web-only / Medium anchor
+//                is the Sentinel AIA-06 rule's Medium path (notify, no host action). AnchorTitles carries the provenance.
+// Anchors 2026-12-13: High = sequence. The anchor is now ANY AIA step signal of the device (AIA-01, 02, 03, 04a, 04b at
+//                [Medium] or [High]) or the MDE native High web-shell alert; the anchor's confidence token is carried in
+//                AnchorConfidence. The rule is Medium (no device action): impairment raises the device to High only by completing
+//                an AIA-SEQ sequence (IMPAIR step).
+// Native:        review 6: Defender for Endpoint's own web-shell alert anchors ONLY when AlertInfo says it is High severity
+//                execution / persistence evidence (Severity High, Category Execution or Persistence, title not 'Possible ...' /
+//                'Potential ...'). A low-confidence or Medium/Low web-shell alert followed by an ordinary driver load used to make
+//                this rule High and isolate a C-E device. The anchor's confidence and provenance (aia-endpoint | title, or
+//                mde-native | severity | category | AlertId | title) are carried in AnchorConfidence / AnchorProvenance.
+//                [ASSUMPTION] MDE's web-shell alert categories; check AlertInfo for your tenant's titles before Full.
+// Service:       review 2: the service branch needs UNSIGNED evidence (SPEC: "an unsigned service from ProgramData"):
+//                DeviceFileCertificateInfo row for the service binary's SHA1 with IsSigned == false. No certificate row = not
+//                evidence (signed vendor agents under ProgramData no longer qualify on the path alone).
+// QUERY:
+let NativeHigh = AlertInfo
+    | where Timestamp > ago(4h)
+    | where ServiceSource =~ "Microsoft Defender for Endpoint" and Severity =~ "High" and Category in~ ("Execution", "Persistence")
+    | where Title has_any ("web shell", "webshell") and not(Title matches regex @"(?i)^\s*(possible|potential)\b")
+    | distinct AlertId, NativeSeverity = Severity, NativeCategory = Category;
+let Anchors = union
+    (AlertEvidence
+        | where Timestamp > ago(4h)
+        | where Title matches regex @"^AIA-0[1-4][ab]?\s+\[Class[A-EX]\]\[(High|Medium)\]"
+        | where isnotempty(DeviceId)
+        | distinct AnchorTime = Timestamp, AnchorTitle = Title, DeviceId
+        | extend AnchorConf = extract(@"\]\[(High|Medium)\]", 1, AnchorTitle), AnchorProv = strcat("aia-step | ", AnchorTitle)),
+    (AlertEvidence
+        | where Timestamp > ago(4h)
+        | where Title has_any ("web shell", "webshell") and ServiceSource =~ "Microsoft Defender for Endpoint"
+        | where isnotempty(DeviceId)
+        | join kind=inner NativeHigh on AlertId
+        | distinct AnchorTime = Timestamp, AnchorTitle = Title, DeviceId, AlertId, NativeSeverity, NativeCategory
+        | extend AnchorConf = "High", AnchorProv = strcat("mde-native | ", NativeSeverity, " | ", NativeCategory, " | ", AlertId, " | ", AnchorTitle)
+        | project AnchorTime, AnchorTitle, DeviceId, AnchorConf, AnchorProv);
+let Unsigned = DeviceFileCertificateInfo
+    | where Timestamp > ago(7d)
+    | summarize Signed = max(toint(IsSigned)) by SHA1
+    | where Signed == 0;
+let Impair = union
+    (DeviceProcessEvents
+        | where Timestamp > ago(4h)
+        | where ProcessCommandLine matches regex @"(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|uninstall-windowsfeature\b.*defender|mpcmdrun(\.exe)?\b.*-removedefinitions)" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+        | extend Kind = iff(FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$", "edr-killer-binary", "tamper-command")
+        | project Timestamp, DeviceId, DeviceName, ReportId, Kind, Detail = ProcessCommandLine, FileName, FolderPath, SHA1),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "DriverLoad"
+        | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" or FileName matches regex @"(?i)^(rtcore64|gmer64|aswarpot|zam64|zamguard64|iqvw64e|dbutil_2_3|truesight|wsftprm|procexp152|kprocesshacker|viragt64|mhyprot2)\.sys$" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+        | project Timestamp, DeviceId, DeviceName, ReportId, Kind = "driver-load", Detail = strcat(FolderPath, " ", FileName), FileName, FolderPath, SHA1),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "ServiceInstalled"
+        | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)"
+        | where SHA1 in ((Unsigned | project SHA1))
+        | project Timestamp, DeviceId, DeviceName, ReportId, Kind = "unsigned-service-from-temp-or-programdata", Detail = strcat(FolderPath, " ", FileName, " ", AdditionalFields), FileName, FolderPath, SHA1),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "TamperingAttempt"
+        | project Timestamp, DeviceId, DeviceName, ReportId, Kind = "tampering-attempt", Detail = tostring(AdditionalFields), FileName, FolderPath, SHA1);
+Impair
+| join kind=inner Anchors on DeviceId
+| where Timestamp between (AnchorTime .. AnchorTime + 30m)
+| summarize AnchorTime = max(AnchorTime), AnchorTitles = make_set(AnchorTitle, 5), AnchorProvenance = make_set(AnchorProv, 5), AnchorConfidence = make_set(AnchorConf, 2) by Timestamp, DeviceId, DeviceName, ReportId, Kind, Detail, FileName, FolderPath, SHA1
+| project Timestamp, DeviceId, DeviceName, ReportId, Kind, Detail, FileName, FolderPath, SHA1, AnchorTime, AnchorTitles, AnchorConfidence, AnchorProvenance
+
+// ---- RULE AIA-SEQ | Three or more distinct risky steps on one device within 60 min (High = sequence)
+// AIA ID:        AIA-SEQ   Confidence: High (design decision 2026-12-13, SPEC "High = sequence")
+// Frequency:     Every 1 hour (lookback 4h) - union + self-join rule out NRT, in BOTH response variants. The 4h lookback
+//                covers the 60-min window: a step event up to 3h old still sees its full 60 min, and each hourly run
+//                re-evaluates the last hour's completing events with their whole window (no partial-window miss).
+// Severity:      High on every instance
+// MITRE:         T1505.003; T1059; T1082; T1105; T1140; T1543; T1562    Category: Execution
+// Derives from:  case ordering (case ordering: marker -> MapPath -> WriteAllBytes -> key page; Talos marker -> recon -> download -> decode
+//                page -> key exfil); replaces the device actions of AIA-01/02/04a/04b/06, which are now Medium step signals
+// Entities:      Device (DeviceId), File (SHA1 = the page written in the sequence, FILE-SAFE rows only)
+// Response:      HIGH profile, FILE-SAFE only on rows with a non-empty SHA1 (the page a WRITE / DECODE step of the sequence wrote):
+//                the quarantining -ACT- instances append '| where isnotempty(SHA1)' after the gate; isolate / collect package do not.
+// Variant:       both variants: actions only on -ACT-<class> (hourly rule, ACTION GATE kept in NRT too; README §3a).
+// Scope:         6 instances: AIA-Class-A | AIA-Class-B + Ungrouped devices (default) | AIA-Class-C | AIA-Class-D | AIA-Class-E | AIA-Conflict (alert only)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-SEQ [Class<X>][High] {{StepCount}} distinct risky steps within 60 min on {{DeviceName}}" - keep the AIA-SEQ prefix (the score reads it).
+// Steps:         one step per event, SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD > DECODE > WRITE > NETRECON > RECON > VERIFY
+//                (2026-12-13: NETRECON = the AIA-14 command form in the case(), the AIA-14 network burst from DeviceNetworkEvents (EDR)
+//                and the IdentityLogonEvents spray (auth-log, not EDR); >= 1 EDR step required). No FINGERPRINT here: Defender has no
+//                web log and an hourly detection looks back only 4 h (the 24-h FINGERPRINT lookback needs the Sentinel AIA-SEQ):
+//                worker-lineage process events (same step regexes as AIA-02, plus the AIA-04b parsed page destination for
+//                DECODE / WRITE and the AIA-01 MARKER for VERIFY); page writes per the AIA-04a predicate (WRITE), except a page
+//                written by a process whose own command line decodes or downloads (that action is its DECODE / DOWNLOAD step);
+//                host-scoped impairment (the AIA-06 predicate) counts as IMPAIR only when another step of the device lies in the
+//                30 min before it (AIA-06's own anchor window - deliberately NOT the 60-min sequence window). DISTINCT steps: ten RECON commands are one step.
+// Window:        SLIDING 60 min ending at each step event (self-join; design decision 2026-12-13, was 30 min), dcount(Step) >= 3; the
+//                first completing row is the alert (Timestamp = the event that brought the distinct count to 3), once per device per
+//                ROLLING 60 min (review 9: no fixed buckets; each run only newly eligible window ends, prior AIA-SEQ alerts
+//                of the device in the last 60 min suppress).
+// Dedup:         review 9: one event = one step across branches - the host-scoped IMPAIR branch drops process events that
+//                ProcSteps already classified (event identity DeviceId + ReportId), and a page written by a process whose own
+//                command line is a higher step (KEY .. DOWNLOAD) is that action, not also WRITE.
+// Web steps:     Defender XDR has no web-request log, so this rule counts EDR steps ONLY. An in-process chain (NemesIIS inline code:
+//                the marker and MapPath run inside w3wp and leave no process) reaches High here only with three EDR steps; the
+//                Sentinel AIA-SEQ rule adds web steps tied to the same server (README §3b).
+// QUERY:
+let ProcSteps = DeviceProcessEvents
+    | where Timestamp > ago(4h)
+    | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+    | where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
+    | where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+    | extend PageDest = ((FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)[-/]decode(hex)?\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b") or ProcessCommandLine matches regex @"(?i)(frombase64string|base64\s+(-d|--decode)|[-/]decode).*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b" or ProcessCommandLine matches regex @"(?i)\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b")
+        and ProcessCommandLine matches regex @"(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)"
+        and InitiatingProcessFileName !in~ ("__AIA_DEPLOY_TOOL_1__", "__AIA_DEPLOY_TOOL_2__") and not(ProcessCommandLine has_any ("__AIA_EXCLUDE_DEPLOY_FOLDER_1__", "__AIA_EXCLUDE_DEPLOY_FOLDER_2__"))
+    | extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+        Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
+        Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+        Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+        Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+        PageDest and Cmd matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)", "DECODE",
+        PageDest, "WRITE",
+        Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+        Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+        Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)" or ProcessCommandLine matches regex @"\b([Ee][Cc][Hh][Oo]|[Ww][Rr][Ii][Tt][Ee]-([Oo][Uu][Tt][Pp][Uu][Tt]|[Hh][Oo][Ss][Tt]))\s+[""']?([A-Z0-9_][A-Z0-9_-]{3,}(-END|_END|:OK|:FAIL)|[A-Za-z0-9_-]*END-[0-9A-Fa-f]{4,}|ENDNMSS|[Nn][Ee][Mm][Ee][Ss][Ii][Ii][Ss][A-Za-z0-9_:-]*|__[A-Z0-9_]{3,}_(DONE|END|START|BEGIN)__|([0-9A-Fa-f]{2,}([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]*|[0-9A-Fa-f]([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]+|([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]{2,}))[""']?\s*([&;|""')]|$)|[Ww][Hh][Oo][Aa][Mm][Ii]\s*&\s*[Ee][Cc][Hh][Oo]\s+\S*\s*&\s*[Ss][Ee][Tt]\s+/[Aa]", "VERIFY",
+        "")
+    | where isnotempty(Step)
+    | project Timestamp, DeviceId, DeviceName, ReportId, Step, Via = "edr", Evidence = ProcessCommandLine, PageSHA1 = "", Ingested = ingestion_time();
+let FileSteps = DeviceFileEvents
+    | where Timestamp > ago(4h)
+    | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+    | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
+    | where not(FolderPath has @"\Temporary ASP.NET Files\")
+    | where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
+    | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+        or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
+            and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
+            and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
+    | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
+    | where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | where not(tolower(InitiatingProcessCommandLine) matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)" or tolower(InitiatingProcessCommandLine) matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://")
+    // review 9: a file event is classified by its WRITER's command line with the full precedence: a writer that is itself
+    // a KEY / PRIVESC / PERSIST / IMPAIR step (or decodes / downloads, line above) is that action, never also WRITE
+    | where not(tolower(InitiatingProcessCommandLine) matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" or tolower(InitiatingProcessCommandLine) matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or tolower(InitiatingProcessCommandLine) matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b" or tolower(InitiatingProcessCommandLine) matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete" or tolower(InitiatingProcessFileName) matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$")
+    | project Timestamp, DeviceId, DeviceName, ReportId, Step = "WRITE", Via = "edr", Evidence = FolderPath, PageSHA1 = SHA1, Ingested = ingestion_time();
+let Unsigned = DeviceFileCertificateInfo
+    | where Timestamp > ago(7d)
+    | summarize Signed = max(toint(IsSigned)) by SHA1
+    | where Signed == 0;
+let HostImpair = union
+    (DeviceProcessEvents
+        | where Timestamp > ago(4h)
+        | where ProcessCommandLine matches regex @"(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|uninstall-windowsfeature\b.*defender|mpcmdrun(\.exe)?\b.*-removedefinitions)" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+        // review 9: one event = one step - a worker-lineage process event already classified by ProcSteps (e.g. 'sc config
+        // WinDefend' = PERSIST) is never ALSO the host-scoped IMPAIR (dedup by event identity before counting)
+        | join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId
+        | project Timestamp, DeviceId, DeviceName, ReportId, Evidence = ProcessCommandLine, Ingested = ingestion_time()),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "DriverLoad"
+        | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" or FileName matches regex @"(?i)^(rtcore64|gmer64|aswarpot|zam64|zamguard64|iqvw64e|dbutil_2_3|truesight|wsftprm|procexp152|kprocesshacker|viragt64|mhyprot2)\.sys$" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+        | project Timestamp, DeviceId, DeviceName, ReportId, Evidence = strcat(FolderPath, " ", FileName), Ingested = ingestion_time()),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "ServiceInstalled"
+        | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)"
+        | where SHA1 in ((Unsigned | project SHA1))
+        | project Timestamp, DeviceId, DeviceName, ReportId, Evidence = strcat(FolderPath, " ", FileName), Ingested = ingestion_time()),
+    (DeviceEvents
+        | where Timestamp > ago(4h)
+        | where ActionType == "TamperingAttempt"
+        | project Timestamp, DeviceId, DeviceName, ReportId, Evidence = tostring(AdditionalFields), Ingested = ingestion_time());
+// 2026-12-13 (design addition): NETRECON steps - the AIA-14 network / identity forms (same text as RULE AIA-14);
+// the command form is ProcSteps' NETRECON case line (between WRITE and RECON)
+let RoleExcluded = DeviceInfo
+    | where Timestamp > ago(7d)
+    | where DeviceManualTags has_any ("AIA-Role-Scanner", "AIA-Role-Management", "AIA-Role-DC")
+    | distinct DeviceId;
+// NETRECON network form: connections / attempts from THIS device to internal destinations, keyed per DeviceId on its own
+// SLIDING 5-min timeline (self-join; never a bin()): >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP,
+// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour)
+let NetConn = DeviceNetworkEvents
+    | where Timestamp > ago(4h)
+    | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
+    | where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__")
+    | where RemoteIP != LocalIP
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | join kind=leftanti RoleExcluded on DeviceId
+    | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
+    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time();
+let NetBurst = NetConn
+    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId
+    | where T2 between ((Timestamp - 5m) .. Timestamp)
+    | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
+    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
+    | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
+    | project Timestamp, DeviceId, DeviceName, ReportId, Step = "NETRECON", Via = "edr", Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), PageSHA1 = "", Ingested;
+// NETRECON identity form: >= 10 DISTINCT accounts failing authentication in a SLIDING 10 min with this device as the SOURCE
+// (Defender for Identity IdentityLogonEvents: DeviceName = the source device) - an auth-log step, never EDR evidence
+let Fails = IdentityLogonEvents
+    | where Timestamp > ago(4h)
+    | where ActionType == "LogonFailed" and isnotempty(DeviceName)
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | project Timestamp, SrcName = tolower(DeviceName), Account = tolower(AccountName), ReportId, Ingested = ingestion_time();
+let Spray = Fails
+    | join kind=inner (Fails | project SrcName, T2 = Timestamp, A2 = Account) on SrcName
+    | where T2 between ((Timestamp - 10m) .. Timestamp)
+    | summarize Accounts = dcount(A2) by SrcName, Timestamp, ReportId, Ingested
+    | where Accounts >= 10
+    | join kind=inner (DeviceInfo | where Timestamp > ago(7d) | summarize arg_max(Timestamp, DeviceId) by SrcName = tolower(DeviceName) | project SrcName, DeviceId) on SrcName
+    | join kind=leftanti RoleExcluded on DeviceId
+    | project Timestamp, DeviceId, DeviceName = SrcName, ReportId, Step = "NETRECON", Via = "auth", Evidence = strcat("auth spray: ", Accounts, " distinct accounts failed in 10 min"), PageSHA1 = "", Ingested;
+let Base = union ProcSteps, FileSteps, NetBurst, Spray;
+let Anchored = HostImpair
+    | join kind=inner (Base | where Step != "IMPAIR" | project DeviceId, AnchorTime = Timestamp) on DeviceId
+    | where AnchorTime between ((Timestamp - 30m) .. Timestamp)
+    | distinct Timestamp, DeviceId, DeviceName, ReportId, Evidence, Ingested
+    | extend Step = "IMPAIR", Via = "edr", PageSHA1 = "";
+let Steps = union Base, Anchored;
+Steps
+| join kind=inner (Steps | project DeviceId, T2 = Timestamp, S2 = Step, V2 = Via, P2 = PageSHA1, I2 = Ingested) on DeviceId
+| where T2 between ((Timestamp - 60m) .. Timestamp)
+| summarize StepCount = dcount(S2), Steps = make_set(S2), FirstStepTime = min(T2), PageSHA1 = take_anyif(P2, isnotempty(P2)),
+            EdrSteps = countif(V2 == "edr"), WindowIngested = max(I2) by DeviceId, Timestamp, ReportId, DeviceName, Step, Evidence
+| where StepCount >= 3
+// 2026-12-13: at least one EDR-evidenced step in the window (an auth-log NETRECON step never satisfies it)
+| where EdrSteps >= 1
+// review 9 (alert de-dup, rolling): (1) each hourly run reports only window ends that became eligible since the last run
+// (the newest row of the window was ingested in the last hour), so the overlapping 4h lookback never re-reports an old window;
+// (2) once per device per ROLLING 60 min across runs: the first eligible end per device in this run, and none until 60 min
+// after the device's last AIA-SEQ alert (AlertInfo / AlertEvidence; the alert's Timestamp = its window end [ASSUMPTION])
+| where WindowIngested > ago(1h)
+| summarize arg_min(Timestamp, *) by DeviceId
+| join kind=leftouter (AlertInfo | where Timestamp > ago(1d) and Title startswith "AIA-SEQ"
+    | join kind=inner (AlertEvidence | where Timestamp > ago(1d) and EntityType == "Machine" | distinct AlertId, DeviceId) on AlertId
+    | summarize LastSeqAlert = max(Timestamp) by DeviceId) on DeviceId
+| where isnull(LastSeqAlert) or Timestamp >= LastSeqAlert + 60m
+| project Timestamp, DeviceId, DeviceName, ReportId, Step, Evidence, StepCount, Steps, FirstStepTime, SHA1 = PageSHA1
+
+// ---- RULE AIA-14 | Server conducts internal network / identity reconnaissance (NETRECON step signal)
+// AIA ID:        AIA-14    Confidence: Medium (NETRECON step signal, design addition 2026-12-13; High only via AIA-SEQ)
+// Frequency:     Every 1 hour (lookback 4h) - self-joins rule out NRT
+// Severity:      Instance A High; others Medium
+// MITRE:         T1046 Network Service Discovery; T1018; T1087.002; T1110.003    Category: Discovery
+// Derives from:  design addition 2026-12-13 (SPEC steps table NETRECON): the host ITSELF as the SOURCE of reconnaissance
+// Entities:      Device (DeviceId)
+// Response:      MEDIUM profile: notify / page only, no device action in any variant, never an IP block (the source is our own
+//                server). Host containment only through AIA-SEQ (which counts NETRECON as one step).
+// Variant:       both variants: alert only.
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance) "AIA-14 [Class<X>][Medium] Server conducts internal reconnaissance on {{DeviceName}}"
+// Forms:         (a) command form under the worker lineage: the AIA-02 case() with ONE step per event, Step == "NETRECON"
+//                (`net group ... /domain`, nltest, dsquery, Get-AD*, PowerView, nmap / adfind / sharphound, ping / Test-NetConnection
+//                loops, _ldap._tcp lookups); (b) network burst (DeviceNetworkEvents, EDR): >= 20 distinct internal IPs or >= 15
+//                ports on one internal IP in a SLIDING 5 min per DeviceId, or >= 30 LDAP connections from a CHILD of the worker;
+//                (c) authentication spray (IdentityLogonEvents, Defender for Identity): >= 10 distinct accounts failing in a SLIDING
+//                10 min with the device as the source (auth-log evidence, not EDR).
+// Windows:       2026-12-13 (design decision A): every window is per device on its own sliding timeline (self-joins), no bin().
+// Exclusions:    AIA_Allowlist Host entries (__aia_allow_host_n__: district scanners, monitoring / backup / management servers,
+//                SCCM / Intune) and the device tags AIA-Role-Scanner / AIA-Role-Management / AIA-Role-DC (DC replication); internal
+//                ranges beyond MDE's RemoteIPType Private: __AIA_INTERNAL_NET_n__. Web servers should rarely trip this; tune the
+//                allowlist before Full.
+// QUERY:
+let RoleExcluded = DeviceInfo
+    | where Timestamp > ago(7d)
+    | where DeviceManualTags has_any ("AIA-Role-Scanner", "AIA-Role-Management", "AIA-Role-DC")
+    | distinct DeviceId;
+// NETRECON network form: connections / attempts from THIS device to internal destinations, keyed per DeviceId on its own
+// SLIDING 5-min timeline (self-join; never a bin()): >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP,
+// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour)
+let NetConn = DeviceNetworkEvents
+    | where Timestamp > ago(4h)
+    | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
+    | where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__")
+    | where RemoteIP != LocalIP
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | join kind=leftanti RoleExcluded on DeviceId
+    | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
+    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time();
+let NetBurst = NetConn
+    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId
+    | where T2 between ((Timestamp - 5m) .. Timestamp)
+    | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
+    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
+    | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
+    | project Timestamp, DeviceId, DeviceName, ReportId, Step = "NETRECON", Via = "edr", Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), PageSHA1 = "", Ingested;
+// NETRECON identity form: >= 10 DISTINCT accounts failing authentication in a SLIDING 10 min with this device as the SOURCE
+// (Defender for Identity IdentityLogonEvents: DeviceName = the source device) - an auth-log step, never EDR evidence
+let Fails = IdentityLogonEvents
+    | where Timestamp > ago(4h)
+    | where ActionType == "LogonFailed" and isnotempty(DeviceName)
+    | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+    | project Timestamp, SrcName = tolower(DeviceName), Account = tolower(AccountName), ReportId, Ingested = ingestion_time();
+let Spray = Fails
+    | join kind=inner (Fails | project SrcName, T2 = Timestamp, A2 = Account) on SrcName
+    | where T2 between ((Timestamp - 10m) .. Timestamp)
+    | summarize Accounts = dcount(A2) by SrcName, Timestamp, ReportId, Ingested
+    | where Accounts >= 10
+    | join kind=inner (DeviceInfo | where Timestamp > ago(7d) | summarize arg_max(Timestamp, DeviceId) by SrcName = tolower(DeviceName) | project SrcName, DeviceId) on SrcName
+    | join kind=leftanti RoleExcluded on DeviceId
+    | project Timestamp, DeviceId, DeviceName = SrcName, ReportId, Step = "NETRECON", Via = "auth", Evidence = strcat("auth spray: ", Accounts, " distinct accounts failed in 10 min"), PageSHA1 = "", Ingested;
+let CmdForm = DeviceProcessEvents
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
+| where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
+| extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+| extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+    Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
+    Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+    Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+    Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+    Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+    Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+    Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY",
+    "")
+| where Step == "NETRECON"
+| where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
+| project Timestamp, DeviceId, DeviceName, ReportId, Step, Via = "edr", Evidence = ProcessCommandLine, PageSHA1 = "", Ingested = ingestion_time();
+union CmdForm, NetBurst, Spray
+| where Ingested > ago(1h)
+| summarize arg_min(Timestamp, *) by DeviceId, Via
+| project Timestamp, DeviceId, DeviceName, ReportId, Step, Via, Evidence
+
+// ---- RULE AIA-08a | App_Web page source generated but never compiled or run (reached the code)
+// AIA ID:        AIA-08a    Confidence: Medium
+// Frequency:     Every 1 hour (lookback 4h) - join rules out NRT
+// Severity:      Instance A High; others Medium
+// MITRE:         T1190 Exploit Public-Facing Application    Category: InitialAccess
+// Derives from:  NemesIIS Defender hunt 11 (compile without a shell) + hunt 8 (compiler exclusions); observed pattern: App_Web_*.vb written by w3wp with no child process
+// Entities:      Device (DeviceId), File (FolderPath, FileName, SHA1)
+// Response:      MEDIUM profile: notify only, no device action. Do NOT quarantine (App_Web_* is the site's own compiled code).
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-08a [Class<X>][Medium] App_Web page source never compiled (reached the code) on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        2026-12-12 (test lab bn02/bn03): the earlier form ("App_Web_*.dll|vb|cs with no NON-compiler child") matched EVERY
+//                ordinary compile (app-pool recycle, Web Deploy publish), because a normal compile never has a non-compiler child.
+//                It now keys on what the observed blocked exploit looked like: w3wp generated App_Web_*.vb/.cs SOURCE and then NO child
+//                at all ran within 30 s - not even vbc/csc (AV removed the source, or the compiler never got it). A normal compile always
+//                runs the compiler. The +-30 s window tolerates sensor ordering (lab bn03: vbc logged before two of its source files).
+//                A successful exploit compile is no longer visible here: AIA-01..04 (execution) and the Sentinel
+//                AIA-08 request-then-compile / AIA-08w web views cover it.
+// QUERY:
+let Children = DeviceProcessEvents
+    | where Timestamp > ago(4h)
+    | where InitiatingProcessFileName =~ "w3wp.exe"
+    | where FileName !in~ ("conhost.exe", "WerFault.exe")
+    | project ChildTime = Timestamp, DeviceId;
+DeviceFileEvents
+| where Timestamp > ago(4h)
+| where ActionType == "FileCreated"
+| where FolderPath has @"\Temporary ASP.NET Files\" and FileName matches regex @"(?i)^App_Web_.+\.(vb|cs)$"
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| join kind=leftouter Children on DeviceId
+| extend Followed = isnotnull(ChildTime) and ChildTime between ((Timestamp - 30s) .. (Timestamp + 30s))
+| summarize ChildAfter = countif(Followed), arg_max(Timestamp, ReportId, DeviceName, FolderPath, SHA1, InitiatingProcessFileName) by DeviceId, FileName
+| where ChildAfter == 0
+| project Timestamp, DeviceId, DeviceName, ReportId, FolderPath, FileName, SHA1, InitiatingProcessFileName
+
+// ---- RULE AIA-08b | AV exploit detection inside the web worker
+// AIA ID:        AIA-08b    Confidence: Medium
+// Frequency:     Continuous (NRT)
+// Severity:      Instance A High; others Medium
+// MITRE:         T1190 Exploit Public-Facing Application    Category: InitialAccess
+// Derives from:  observed pattern: NemesIIS page compile blocked by AV as SuspVbBreakOut; NemesIIS Defender hunt 6 (alerts on IIS hosts)
+// Entities:      Device (DeviceId), File (FolderPath, FileName, SHA1)
+// Response:      MEDIUM profile: notify only. AV already blocked/remediated the file.
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-08b [Class<X>][Medium] AV exploit detection inside the web worker on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        AdditionalFields.ThreatName per MDE schema docs - verify on one AntivirusDetection row in your tenant.
+// QUERY:
+DeviceEvents
+| where ActionType == "AntivirusDetection"
+| extend ThreatName = tostring(parse_json(AdditionalFields).ThreatName)
+| where ThreatName has "SuspVbBreakOut" or InitiatingProcessFileName =~ "w3wp.exe" or FolderPath has @"\Temporary ASP.NET Files\"
+| project Timestamp, DeviceId, DeviceName, ReportId, ThreatName, FolderPath, FileName, SHA1, InitiatingProcessFileName, InitiatingProcessCommandLine
+
+// ---- RULE AIA-11 | Known agentic infrastructure seen by a device - inbound / other (optional KQL)
+// AIA ID:        AIA-11    Confidence: Low (High when paired with AIA-01..06 - see score query)
+// Frequency:     Every 1 hour (lookback 4h)
+// Severity:      Instance A Medium; others Low
+// MITRE:         T1071.001 Web Protocols; T1190    Category: CommandAndControl
+// Derives from:  ARTEX H6 + ARTEX_AI watchlist hunts; NemesIIS iocs/README.md
+// Entities:      Device (DeviceId), IP (RemoteIP)
+// Response:      LOW profile: no device action. PRIMARY path is native: import the lists as Indicators (README §4) with 'Generate alert' on. Use this query only if you want one AIA-titled alert per device.
+// Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev Medium) | all other groups incl. Ungrouped (sev Low)
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-11 [Class<X>][Low] Known agentic infrastructure seen by a device on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Direction:     2026-12-12 split: this rule keeps everything that is NOT a device-initiated
+//                connection (inbound accepted, listening, etc.) = Low. Device-initiated connections from servers are AIA-11o (Medium) below.
+// Tuning:        Needs the Sentinel workspace onboarded to the unified portal (watchlists readable from Advanced hunting). Without Sentinel, use Indicators only.
+//                List hits must carry list age/attribution: keep the watchlists' Added/Source columns current.
+//                2026-12-12: dual-stack sockets log the remote as IPv4-mapped IPv6
+//                ("::ffff:a.b.c.d"); an infrastructure hit in that form did not match the
+//                plain IPv4 list. RemoteIP is now normalised before the list match (also in AIA-11o).
+// Note:          _GetWatchlist() from Defender Advanced hunting is UNVERIFIED for custom detections; if the editor rejects it, use Indicators.
+// QUERY:
+let TI = union isfuzzy=true
+        (_GetWatchlist('ARTEX_AI') | project IP = tostring(SearchKey), TIList = "ARTEX_AI"),
+        (_GetWatchlist('NemesIIS_IOC') | project IP = tostring(SearchKey), TIList = "NemesIIS_IOC"),
+        (_GetWatchlist('AIA_TI') | project IP = tostring(SearchKey), TIList = "AIA_TI")
+    | where isnotempty(IP)
+    | summarize TILists = make_set(TIList) by IP;
+DeviceNetworkEvents
+| where Timestamp > ago(4h)
+| extend RemoteIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP)
+| where RemoteIP in ((TI | project IP))
+| where ActionType !in ("ConnectionSuccess", "ConnectionAttempt", "ConnectionFailed", "ConnectionRequest")
+| lookup kind=inner TI on $left.RemoteIP == $right.IP
+| extend Direction = iff(ActionType == "InboundConnectionAccepted", "inbound", "other")
+| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, Direction, RemoteIP, RemotePort, RemoteUrl, LocalIP, LocalPort, InitiatingProcessFileName, TILists
+
+// ---- RULE AIA-11o | Server connects OUT to known agentic infrastructure (optional KQL)
+// AIA ID:        AIA-11o   Confidence: Medium (High when paired with AIA-01..06 - see score query)
+// Frequency:     Every 1 hour (lookback 4h)
+// Severity:      Instance A High; B, C, D Medium
+// MITRE:         T1105 Ingress Tool Transfer; T1071.001 Web Protocols    Category: CommandAndControl
+// Derives from:  AIA-11 split: a server opening a connection TO a listed IP is a download cradle or
+//                callback, not edge noise.
+// Entities:      Device (DeviceId), IP (RemoteIP), Process (InitiatingProcessFileName)
+// Response:      MEDIUM profile: notify (A: page). Block the IP natively with an IP Indicator (Block, 7-day expiry; class A no expiry) - README §4/§6.
+// Scope:         Server groups only: AIA-Class-A + AIA-Conflict (sev High) | AIA-Class-B (sev Medium) | AIA-Class-C | AIA-Class-D. NOT Ungrouped, NOT AIA-Class-E.
+// review 1: "server outbound" needs a POSITIVE A-D classification. Untagged = B is the RESPONSE default, not proof that the
+//                device is a server: an unlisted workstation browsing to a listed host is AIA-11 (Low). The query also checks the
+//                device's group/tag itself (DeviceInfo join; this rule is hourly, so the join costs nothing).
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-11o [Class<X>][Medium] Server connects out to known agentic infrastructure on {{DeviceName}}" - keep the "AIA-11o" prefix (the score weights it 20).
+// Note:          Same watchlist/Indicator caveats as AIA-11.
+// QUERY:
+let TI = union isfuzzy=true
+        (_GetWatchlist('ARTEX_AI') | project IP = tostring(SearchKey), TIList = "ARTEX_AI"),
+        (_GetWatchlist('NemesIIS_IOC') | project IP = tostring(SearchKey), TIList = "NemesIIS_IOC"),
+        (_GetWatchlist('AIA_TI') | project IP = tostring(SearchKey), TIList = "AIA_TI")
+    | where isnotempty(IP)
+    | summarize TILists = make_set(TIList) by IP;
+DeviceNetworkEvents
+| where Timestamp > ago(4h)
+| extend RemoteIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP)
+| where RemoteIP in ((TI | project IP))
+| where ActionType in ("ConnectionSuccess", "ConnectionAttempt", "ConnectionFailed", "ConnectionRequest")
+| lookup kind=inner TI on $left.RemoteIP == $right.IP
+| join kind=inner (DeviceInfo
+    | where Timestamp > ago(7d)
+    | summarize arg_max(Timestamp, MachineGroup, DeviceManualTags) by DeviceId
+    | where MachineGroup matches regex @"(?i)^AIA-Class-?[ABCD]$" or tostring(DeviceManualTags) matches regex @"(?i)AIA-Class-?[ABCD]\b"
+    | project DeviceId, ServerGroup = MachineGroup) on DeviceId
+| extend Direction = "outbound"
+| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, Direction, RemoteIP, RemotePort, RemoteUrl, LocalIP, LocalPort,
+          InitiatingProcessFileName, InitiatingProcessCommandLine, InitiatingProcessSHA1, TILists
+
+// ---- RULE AIA-12 | Server talks to LLM APIs or resellers
+// AIA ID:        AIA-12    Confidence: Medium
+// Frequency:     Continuous (NRT)
+// Severity:      Instance A High; others Medium
+// MITRE:         T1071.001 Web Protocols; T1102 Web Service    Category: CommandAndControl
+// Derives from:  ARTEX H5 (domain list extended) and H7 (ARTEX inside the estate)
+// Entities:      Device (DeviceId), URL (RemoteUrl), IP (RemoteIP), Process (InitiatingProcessFileName)
+// Response:      MEDIUM profile: notify only. Optional native block: URL/domain Indicator (Block) scoped to the server device groups.
+// Scope:         Server groups only: AIA-Class-A + AIA-Conflict (sev High) | AIA-Class-B, C, D + Ungrouped SERVERS (sev Medium). Do NOT scope to AIA-Class-E (endpoints use LLM APIs legitimately).
+// Alert title:   (static text per instance; <X> = that instance's class)  "AIA-12 [Class<X>][Medium] Server talks to LLM APIs or resellers on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
+// Tuning:        Approved server-side LLM integrations: exclude by DeviceName or InitiatingProcessFileName.
+// Tuning:        Ungrouped devices include endpoints: either tag endpoints AIA-Class-E or add a server-only device group for the B instance.
+// QUERY:
+DeviceNetworkEvents
+| where RemoteUrl has_any ("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "api.deepseek.com", "open.bigmodel.cn", "api.x.ai", "openrouter.ai", "api.moonshot.cn", "dashscope.aliyuncs.com", "xcai.pro", "api.mistral.ai", "api.groq.com", "api.together.xyz", "api.cohere.com", "api.cohere.ai", "api.perplexity.ai", "api.fireworks.ai", "api.siliconflow.cn", "api.minimax.chat", "ark.cn-beijing.volces.com", "qianfan.baidubce.com", "api.hunyuan.cloud.tencent.com")
+| where ActionType in ("ConnectionSuccess", "ConnectionAttempt", "HttpConnectionInspected", "SslConnectionInspected")
+| project Timestamp, DeviceId, DeviceName, ReportId, ActionType, RemoteUrl, RemoteIP, RemotePort, InitiatingProcessFileName,
+          InitiatingProcessCommandLine, InitiatingProcessAccountName, InitiatingProcessSHA1
+
+// ---- ACTION GATE (review 3) | append to the body of every "-ACT-<class>" instance (hourly), set __AIA_INSTANCE_CLASS__
+// Verifies the device's classification when the action is taken: exactly one AIA-Class tag (no tag = B, untagged default),
+// no AIA-Conflict tag, and the device group agrees (group AIA-Class-<X>, or Ungrouped for an untagged B device). Anything
+// else returns no row, so no action runs; the alert-only instances still page.
+// GATE:
+| join kind=inner (DeviceInfo
+    | where Timestamp > ago(1d)
+    | summarize arg_max(Timestamp, DeviceManualTags, DeviceDynamicTags, MachineGroup) by DeviceId
+    | extend AllTags = strcat(tostring(DeviceManualTags), " ", tostring(DeviceDynamicTags))
+    | extend Tagged = extract_all(@"(?i)AIA-Class-?([A-E])\b", AllTags), ConflictTag = AllTags matches regex @"(?i)AIA-Conflict"
+    | mv-apply c = Tagged to typeof(string) on (summarize GClasses = make_set(toupper(c)))
+    | extend GroupClass = toupper(extract(@"(?i)^AIA-Class-?([A-E])$", 1, MachineGroup))
+    | extend VerifiedClass = case(ConflictTag or array_length(GClasses) > 1, "X",
+                                  array_length(GClasses) == 1 and GroupClass == tostring(GClasses[0]), tostring(GClasses[0]),
+                                  array_length(GClasses) == 0 and isempty(GroupClass), "B", "X")
+    | project DeviceId, VerifiedClass) on DeviceId
+| where VerifiedClass == "__AIA_INSTANCE_CLASS__"
+
+// ---- RULE AIA-CONF | Device in more than one AIA asset class (fail-closed check)
+// AIA ID:        none (configuration check; the title starts "AIA-CONF", which AIA-06 and the score ignore)
+// Frequency:     Every 1 hour (lookback 4h)
+// Severity:      High (page: an isolating instance may be scoped to a device that must fail closed)
+// Entities:      Device (DeviceId)
+// Response:      NONE in any mode (alert only). Fix: tag the device AIA-Conflict (top-ranked group, alert-only instances) until
+//                its owner decides its one class, then remove the wrong class tag and AIA-Conflict.
+// Scope:         All device groups including Ungrouped.
+// Why:           review 2: ranking A/B above C/D/E (round 1) protected A/B, but a device tagged C and D landed in AIA-Class-C
+//                and could be auto-isolated. Device-group membership rules cannot express "two class tags", and the NRT rules
+//                cannot join DeviceInfo, so conflicts are detected here and moved to AIA-Conflict. Promotion to Full requires this
+//                rule to have returned nothing for 7 days (README §7).
+// QUERY:
+DeviceInfo
+| where Timestamp > ago(4h)
+| summarize arg_max(Timestamp, ReportId, DeviceManualTags, MachineGroup) by DeviceId, DeviceName
+| extend Tagged = extract_all(@"(?i)AIA-Class-?([A-E])\b", tostring(DeviceManualTags)), GroupClass = toupper(extract(@"(?i)^AIA-Class-?([A-E])$", 1, MachineGroup))
+| mv-apply c = Tagged to typeof(string) on (summarize Classes = make_set(toupper(c)))
+| extend Conflict = array_length(Classes) > 1 or (isnotempty(GroupClass) and array_length(Classes) == 1 and tostring(Classes[0]) != GroupClass)
+| where Conflict and MachineGroup !~ "AIA-Conflict"
+| project Timestamp, DeviceId, DeviceName, ReportId, MachineGroup, Classes, DeviceManualTags
+
+// ---- HUNTING (not a detection rule) | AIA-SCORE per host, last 30 min
+// The SPEC agent score drives T2/T3 triage and never auto-contains, so it is an Advanced hunting query, not a custom detection.
+// Defender has no IIS request logs: the tempo (+15) and agent-UA (+5) boosters and the per-source-IP score live in the
+// Sentinel AIA-SCORE rule (tempo there: >= 5 signal events, median gap <= 3 s, NOT added when AIA-07 is the only core
+// behaviour - tuning). Here: distinct AIA alerts per device in the window, SPEC weights, bands >=60 / 30-59.
+// Alert titles must keep the "AIA-nn" prefix ("AIA-11o" for the outbound split). Weights: AIA-11 (inbound/other) 5,
+// AIA-11o (server-initiated outbound) 20. 2026-12-13 (High = sequence): AIA-SEQ 40 and AIA-03 (KEY)
+// 40; the step signals AIA-01 / 02 / 04 / 06 score 20 (Medium). Either counts 40 when the device also has any
+// High AIA alert (SPEC "High if paired with 01-06"). Web-only IDs (AIA-03w/05/07/08w/09/10) only appear here if the
+// Sentinel alerts reach the unified portal; AIA-03w/08w titles start "AIA-03"/"AIA-08" and score like them.
+// review 1: the confidence token in the title ([High]/[Medium]/[Low]) caps the weight, so a single-request (Medium)
+// AIA-05 / AIA-03w web view scores 20, not 40.
+// QUERY:
+let window = 30m;
+let W = datatable(AIA_ID: string, Weight: int) ["AIA-SEQ", 40, "AIA-01", 20, "AIA-02", 20, "AIA-03", 40, "AIA-04", 20, "AIA-05", 40, "AIA-06", 20, "AIA-07", 20, "AIA-08", 20, "AIA-09", 20, "AIA-10", 5, "AIA-11", 5, "AIA-11o", 20, "AIA-12", 20];
+AlertEvidence
+| where Timestamp > ago(window)
+| where isnotempty(DeviceId)
+| extend AIA_ID = iff(Title matches regex @"^AIA-11o\b", "AIA-11o", extract(@"^(AIA-\d\d|AIA-SEQ)", 1, Title))
+| where isnotempty(AIA_ID)
+| extend TitleW = case(Title contains "][High]", 40, Title contains "][Medium]", 20, Title contains "][Low]", 5, 0)
+| distinct DeviceId, DeviceName, AIA_ID, TitleW
+| lookup kind=inner W on AIA_ID
+| extend Weight = iff(TitleW > 0, min_of(TitleW, Weight), Weight)
+| summarize Weight = max(Weight) by DeviceId, DeviceName, AIA_ID
+| summarize IDs = make_set(AIA_ID), HighN = countif(Weight == 40), Base = sum(Weight) by DeviceId, DeviceName
+| extend TIPaired = HighN > 0 and (set_has_element(IDs, "AIA-11") or set_has_element(IDs, "AIA-11o"))
+| extend Score = Base + iff(TIPaired and set_has_element(IDs, "AIA-11"), 35, 0) + iff(TIPaired and set_has_element(IDs, "AIA-11o"), 20, 0)
+| extend Band = case(Score >= 60, "agent intrusion likely", Score >= 30, "agent activity", "noise")
+| order by Score desc
+
+// ---- HUNTING (not a detection rule) | AIA-03n bare key-name tokens under a web worker (2026-12-13)
+// Not a detection, no alert, no action. The names AIA-03 matched before 2026-12-13 (machinekey / autogenkeys / validationkey /
+// decryptionkey anywhere on the line, a whole-file web.config read) that are NOT an actual key read. Review by hand: a helper such
+// as 'MachineKeyMonitor.exe --health' lands here; an attacker's real read is AIA-03.
+// QUERY:
+DeviceProcessEvents
+| where Timestamp > ago(7d)
+| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
+| where ProcessCommandLine matches regex @"(?i)(machinekey|autogenkeys|validationkey|decryptionkey)" or ProcessCommandLine matches regex @"(?i)\b(type|more|findstr|get-content|gc|cat|select-string|copy|xcopy|certutil)\b.*\bweb\.config\b"
+| where not(tolower(ProcessCommandLine) matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b")
+| project Timestamp, DeviceId, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName

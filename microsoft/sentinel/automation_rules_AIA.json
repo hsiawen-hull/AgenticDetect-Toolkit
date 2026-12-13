@@ -1,0 +1,1555 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "AIA pack - Microsoft Sentinel automation rules. TAG / ASSIGN / SET SEVERITY only (native). Matches the [ClassX][Confidence][Mode] tokens the AIA analytics rules put in the alert/incident title. The playbook rule is OPTIONAL, deployed only when playbookResourceId is given, and disabled unless enablePlaybookRule = true. Authored 2026-12-12; not deployed or tested in a tenant. review 2: class-conflict titles ([ClassX], a host in more than one class) get severity High/High/Medium, labels AIA-ClassConflict + AIA-Page + AIA-NoAutoAction, the on-call owner, and are excluded from the playbook rule (fail closed: notify only). review 3: the playbook rule also excludes inbound AIA-11 titles (\"AIA-11 \"; AIA-11o still qualifies) and AIA-SCORE explicitly; the playbook itself refuses class A quarantine (human-release hold or notify-only), stale evidence and run-time class conflicts."
+  },
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Log Analytics workspace that has Microsoft Sentinel."
+      }
+    },
+    "pageOwnerObjectId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Entra object id (user or group) that owns class A High/Medium incidents. Empty = no assignment rule."
+      }
+    },
+    "socOwnerObjectId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Entra object id that owns all other AIA incidents. Empty = no assignment rule."
+      }
+    },
+    "ownerType": {
+      "type": "string",
+      "defaultValue": "Group",
+      "allowedValues": [
+        "User",
+        "Group"
+      ]
+    },
+    "playbookResourceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional. Resource id of the AIA firewall-block Logic App (playbook_AIA_FirewallBlock_OPTIONAL.json). Empty = rule not deployed."
+      }
+    },
+    "enablePlaybookRule": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Leave false until the district reaches ContainLight and has reviewed the playbook."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "4a8d6058-9ceb-522e-b0a0-d777e084bde0",
+      "properties": {
+        "displayName": "AIA tag+severity: Class A x High",
+        "order": 1,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassA][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassA"
+                },
+                {
+                  "labelName": "AIA-Page"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "52249fbf-1f27-5831-895c-27fcaa26d06c",
+      "properties": {
+        "displayName": "AIA tag+severity: Class B x High",
+        "order": 2,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassB][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassB"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "a4ca8cf0-acf7-52b2-839f-51c082156c32",
+      "properties": {
+        "displayName": "AIA tag+severity: Class C x High",
+        "order": 3,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassC][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassC"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "08de5111-0bd0-5a8f-a974-8e7125d80af5",
+      "properties": {
+        "displayName": "AIA tag+severity: Class D x High",
+        "order": 4,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassD][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassD"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "75004d46-95ec-5a9b-87ed-f02b9da552d6",
+      "properties": {
+        "displayName": "AIA tag+severity: Class E x High",
+        "order": 5,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassE][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassE"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "84cbcbb8-8c8c-51ad-8102-92e930bebd92",
+      "properties": {
+        "displayName": "AIA tag+severity: Class A x Medium",
+        "order": 6,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassA][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassA"
+                },
+                {
+                  "labelName": "AIA-Page"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "c3d103da-69e1-5ee1-9db7-db9a3fe4f7dd",
+      "properties": {
+        "displayName": "AIA tag+severity: Class B x Medium",
+        "order": 7,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassB][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassB"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "aeb289f5-013b-5fe3-9dfe-1222e01c0988",
+      "properties": {
+        "displayName": "AIA tag+severity: Class C x Medium",
+        "order": 8,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassC][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassC"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "190aca48-060f-5a0c-9af6-93d792bf5216",
+      "properties": {
+        "displayName": "AIA tag+severity: Class D x Medium",
+        "order": 9,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassD][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassD"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "f993b3bf-4613-5487-863b-f27c0ec4a8b4",
+      "properties": {
+        "displayName": "AIA tag+severity: Class E x Medium",
+        "order": 10,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassE][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassE"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "f541fdb5-1189-5886-ac94-876887f90510",
+      "properties": {
+        "displayName": "AIA tag+severity: Class A x Low",
+        "order": 11,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassA][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassA"
+                },
+                {
+                  "labelName": "AIA-Notify"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "9b5edc48-2574-5008-9840-130b6f41b34c",
+      "properties": {
+        "displayName": "AIA tag+severity: Class B x Low",
+        "order": 12,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassB][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Low",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassB"
+                },
+                {
+                  "labelName": "AIA-Digest"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "ae8602a0-bb66-5ab9-b14b-b34cf0608968",
+      "properties": {
+        "displayName": "AIA tag+severity: Class C x Low",
+        "order": 13,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassC][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Low",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassC"
+                },
+                {
+                  "labelName": "AIA-Digest"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "38177afb-5586-588a-a5bc-961d26045951",
+      "properties": {
+        "displayName": "AIA tag+severity: Class D x Low",
+        "order": 14,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassD][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Low",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassD"
+                },
+                {
+                  "labelName": "AIA-Digest"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "dcb1317a-0d82-5e6a-b649-b19018300c4a",
+      "properties": {
+        "displayName": "AIA tag+severity: Class E x Low",
+        "order": 15,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassE][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Low",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassE"
+                },
+                {
+                  "labelName": "AIA-Digest"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "0515e092-1fd1-5238-a6ea-e3a75beba71f",
+      "properties": {
+        "displayName": "AIA tag+severity: Class X (class conflict) x High",
+        "order": 23,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassX][High]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-High"
+                },
+                {
+                  "labelName": "AIA-ClassConflict"
+                },
+                {
+                  "labelName": "AIA-Page"
+                },
+                {
+                  "labelName": "AIA-NoAutoAction"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "499874a7-4c61-51f4-bc17-b8045b70ffaa",
+      "properties": {
+        "displayName": "AIA tag+severity: Class X (class conflict) x Medium",
+        "order": 24,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassX][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "High",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Medium"
+                },
+                {
+                  "labelName": "AIA-ClassConflict"
+                },
+                {
+                  "labelName": "AIA-Page"
+                },
+                {
+                  "labelName": "AIA-NoAutoAction"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "c2f0e0f8-cf75-50d0-bb5d-5ae727da18f8",
+      "properties": {
+        "displayName": "AIA tag+severity: Class X (class conflict) x Low",
+        "order": 25,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassX][Low]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "severity": "Medium",
+              "labels": [
+                {
+                  "labelName": "AIA"
+                },
+                {
+                  "labelName": "AIA-Low"
+                },
+                {
+                  "labelName": "AIA-ClassConflict"
+                },
+                {
+                  "labelName": "AIA-Page"
+                },
+                {
+                  "labelName": "AIA-NoAutoAction"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "609a7755-de32-5d63-8eca-daa42e2019a3",
+      "properties": {
+        "displayName": "AIA tag: rollout mode Audit",
+        "order": 16,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[Audit]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "labels": [
+                {
+                  "labelName": "AIA-Mode-Audit"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "f30af252-5cac-5718-9623-c7784db3e8b7",
+      "properties": {
+        "displayName": "AIA tag: rollout mode ContainLight",
+        "order": 17,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ContainLight]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "labels": [
+                {
+                  "labelName": "AIA-Mode-ContainLight"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "4439b370-9f88-551f-be38-b311391efd1b",
+      "properties": {
+        "displayName": "AIA tag: rollout mode Full",
+        "order": 18,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[Full]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "labels": [
+                {
+                  "labelName": "AIA-Mode-Full"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "779c5623-631c-5743-bc82-a0d832fd8b6c",
+      "properties": {
+        "displayName": "AIA tag: agent score incident",
+        "order": 19,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-SCORE"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "labels": [
+                {
+                  "labelName": "AIA-Score"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "eb1f520b-205a-5079-959e-934b1ebd4114",
+      "properties": {
+        "displayName": "AIA assign: class A or class-conflict High/Medium to the on-call owner",
+        "order": 20,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "Contains",
+                "propertyValues": [
+                  "[[ClassA][High]",
+                  "[[ClassA][Medium]",
+                  "[[ClassX][High]",
+                  "[[ClassX][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "owner": {
+                "objectId": "[parameters('pageOwnerObjectId')]",
+                "ownerType": "[parameters('ownerType')]"
+              }
+            }
+          }
+        ]
+      },
+      "condition": "[not(empty(parameters('pageOwnerObjectId')))]"
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "4235d7fb-a56f-5f97-8831-8963762d7f58",
+      "properties": {
+        "displayName": "AIA assign: everything else to the SOC owner",
+        "order": 21,
+        "triggeringLogic": {
+          "isEnabled": true,
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassA][High]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassA][Medium]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassX][High]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassX][Medium]"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "ModifyProperties",
+            "actionConfiguration": {
+              "owner": {
+                "objectId": "[parameters('socOwnerObjectId')]",
+                "ownerType": "[parameters('ownerType')]"
+              }
+            }
+          }
+        ]
+      },
+      "condition": "[not(empty(parameters('socOwnerObjectId')))]"
+    },
+    {
+      "type": "Microsoft.SecurityInsights/automationRules",
+      "apiVersion": "2023-02-01",
+      "scope": "[concat('Microsoft.OperationalInsights/workspaces/', parameters('workspaceName'))]",
+      "name": "9a9d24ac-94cb-5de0-a03a-215b726bcdc0",
+      "properties": {
+        "displayName": "AIA OPTIONAL: run firewall-block playbook (ContainLight/Full; A-D; High/Medium; never AIA-SCORE, never inbound AIA-11, never a class conflict)",
+        "order": 22,
+        "triggeringLogic": {
+          "isEnabled": "[parameters('enablePlaybookRule')]",
+          "triggersOn": "Incidents",
+          "triggersWhen": "Created",
+          "conditions": [
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "StartsWith",
+                "propertyValues": [
+                  "AIA-0",
+                  "AIA-1"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassE]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[Low]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[Audit]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotContains",
+                "propertyValues": [
+                  "[[ClassX]"
+                ]
+              }
+            },
+            {
+              "conditionType": "Property",
+              "conditionProperties": {
+                "propertyName": "IncidentTitle",
+                "operator": "NotStartsWith",
+                "propertyValues": [
+                  "AIA-11 ",
+                  "AIA-SCORE"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "order": 1,
+            "actionType": "RunPlaybook",
+            "actionConfiguration": {
+              "logicAppResourceId": "[parameters('playbookResourceId')]",
+              "tenantId": "[subscription().tenantId]"
+            }
+          }
+        ]
+      },
+      "condition": "[not(empty(parameters('playbookResourceId')))]"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+Value,Type,Owner,Reason,Expires
+203.0.113.0/28,CIDR,Security (placeholder),Contracted external scanner / ASM vendor egress - EXAMPLE ROW: replace,2027-06-30
+192.0.2.10,IP,Security (placeholder),Your own vulnerability scanner - EXAMPLE ROW,
+example-cms01,Host,Web team (placeholder),CMS that writes .aspx/.php pages through its worker (suppresses all AIA host rules for it - prefer a folder exclusion),2027-01-31
+example-llm01,LLMHost,Research computing (placeholder),Really serves /v1/chat/completions (AIA-10 only),
+198.51.100.5,Proxy,Web team (placeholder),Load balancer / reverse proxy / NAT egress in front of the web servers: alerts still fire but the playbook never blocks it (review 2) - EXAMPLE ROW,
+198.51.100.0/27,OwnNet,Network team (placeholder),District's own public range: never blocked by the playbook (review 2) - EXAMPLE ROW,
