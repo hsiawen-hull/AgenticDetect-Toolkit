@@ -9,4 +9,5 @@ shorter guides into it.
 | [KILL-CHAIN.md](KILL-CHAIN.md) | The host kill-chain step model and when a chain is treated as high confidence |
 | [RESPONSE-MATRIX.md](RESPONSE-MATRIX.md) | Asset class × confidence → response, and what each platform can and can't do natively |
 | [DEPLOY.md](DEPLOY.md) | Deployment guide for defenders: classification, rollout modes, promotion checklists, first 15 minutes |
+| [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md) | Testing without a test environment: offline test lab, historical searches, a watch-only production pilot and staged promotion |
 | [TUNING-WITH-AN-AGENT.md](TUNING-WITH-AN-AGENT.md) | How an AI coding agent can help tune detections for your own web applications, safely: proving normal behaviour from the app's code, narrow exclusions, test-lab proof, human approval |

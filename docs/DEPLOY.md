@@ -4,6 +4,14 @@
 **From:** CCC Security Center.
 **Status:** first test release (v0.1.0-test). Every rule ships in **Audit** mode and acts on nothing until you promote it.
 
+> **Production safety: new controls only.** Every rollout step in this guide adds **new** AIA rules and controls. Where a
+> step says to put a control in Audit, Detect, Monitor, Pass or Simulation, it means the new AIA control, never your
+> existing protection. **Never** weaken existing prevention (AV, ASR, IOAs, IPS sensors, EDR policies or playbooks),
+> and don't move production servers or collectors into new groups (device groups, host groups, FortiEDR Collector
+> Groups, SentinelOne groups) unless the effect on their existing policies, playbooks, collection and notification
+> routing has been reviewed and approved independently. Without a test environment, follow
+> [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md).
+
 ## 1. What this is and why it exists
 
 Attackers now drive intrusions with AI agents. An agent fires an exploit, checks that it worked, drops a web shell,

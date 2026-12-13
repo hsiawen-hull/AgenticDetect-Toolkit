@@ -6,7 +6,8 @@ legwork: it reads the alert, reads the application's code, decides whether the a
 normally does, and proposes the narrowest possible exclusion. **A person approves every change**, the test lab
 shows the change still catches the attacks it tests, and the real platform confirms it before promotion.
 
-> **Move into testing before going live.** Tune in a lab or non-production copy of the rules first. Nothing in this
+> **Move into testing before going live.** Tune in a lab, a non-production copy of the rules, or the watch-only production pilot described in
+> [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md) first. Nothing in this
 > guide changes a production console; the agent proposes changes and a person applies them.
 
 ## When an alert is likely to be normal application behaviour
@@ -105,11 +106,18 @@ and a tuning question second, and conclude theft only from evidence of extractio
      adversarial one, still fires** with its expected severity, and the mutation self-test reports 0 survivors. If an
      attack scenario stops firing, the exclusion is too broad: narrow it or drop it.
    - A pass is evidence for the cases the lab tests, **not proof** that real attacks stay visible. The lab emulates the
-     rules; confirm the exclusion on the real platform in a non-production tenant, as in the next step.
+     rules; confirm the exclusion on the real platform in a non-production tenant, or in the watch-only production pilot
+     against the benign behaviour only, as in the next step.
 5. **Independent human review.** Someone other than whoever ran the agent reviews the code citation and data-flow
    evidence, **both** the rule change and the emulation change (an agent that edits both can make them agree on an
    unsafe rule), the adversarial scenario and the lab result. They then apply the exclusion in a non-production
-   tenant, replay the benign behaviour and the adversarial case there, watch it in Audit mode, and only then promote
+   tenant or the watch-only production pilot. In production, put the exclusion only in the **pilot rule's own**
+   exclusion list or watchlist, after verifying that no existing detection or prevention control reads it; never edit
+   a shared exclusion, watchlist or allowlist. Any intentional replay, of the benign behaviour **and** of the adversarial case,
+   runs only on an isolated test host after the control, notification and impact review in
+   [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md) step 4. Otherwise rely on naturally occurring history and the test lab, and
+   record the replay as outstanding (for the adversarial check: **an exclusion with an outstanding adversarial check stays in the watch-only pilot and is not
+   promoted** until that check passes). Watch it in Audit mode, and only then promote
    it.
 6. **Record it.** Keep a short tuning log: alert, code evidence, exclusion, lab result, reviewer and date. Revisit
    exclusions when the application changes.
