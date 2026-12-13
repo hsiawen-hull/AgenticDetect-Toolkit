@@ -1,33 +1,101 @@
 # Microsoft: Defender XDR and Sentinel
 
-This folder will show how the toolkit uses **Microsoft Defender XDR** and **Microsoft Sentinel** to detect and respond
-to AI-agent-driven intrusions against Windows Server / IIS / ASP.NET web servers, the stack where the intrusions behind
-this work took place.
+Detection and response for AI-agent-driven intrusions against Windows Server / IIS / ASP.NET web servers, built on
+**Microsoft Defender XDR** and **Microsoft Sentinel**.
 
-| Product | Planned role in this toolkit | Native capabilities it is designed around |
-|---|---|---|
-| **[Defender XDR](defender/)** | Sees what happens **on the web server** and can contain it: commands from the IIS worker process, pages written into the web root, key extraction, persistence and defence tampering. | **Advanced hunting** custom detection rules (continuous and scheduled); **device groups and tags** for asset classes; native **response actions** (isolate device, collect investigation package, quarantine file) after validation; built-in **email notifications** |
-| **[Sentinel](sentinel/)** | **Connects endpoint and web evidence into one host kill chain**, joining Defender device data with IIS W3C logs and firewall logs, and routes incidents by asset class. | **Analytics rules** (NRT and scheduled); **watchlists** for asset classes, allowlists and rollout mode; **automation rules** to tag and route; an optional **playbook** for firewall blocking, disabled by default |
+## The effective workflow
 
-> **Move into testing before going live.** Nothing is published here yet. When content lands, run it in a lab or
-> non-production environment first, with automated responses off. Production use waits for the reviewed release. Each sub-folder's **How to
+**Sentinel is the focal point.** Endpoint and web-server evidence flow into it, because a host kill chain is only
+fully visible when the two are joined; firewall logs add the edge and east-west view. Defender XDR keeps its own, faster path for endpoint containment.
+
+1. **Onboard the telemetry.**
+   - Onboard every web server to **Defender for Endpoint**.
+   - Connect **Defender XDR to Sentinel** with the Microsoft Defender XDR connector: incidents and alerts, plus the
+     Device* tables.
+   - Send **IIS W3C logs** from every internet-facing server to Sentinel through the **Azure Monitor Agent**.
+   - Send **firewall / WAF** logs (CEF) and **Windows logon-failure events** from servers and domain controllers.
+2. **Tag your assets once, in both places.** Use the same classes A–E for Defender device tags or groups and the
+   Sentinel `AIA_AssetClass` watchlist. Untagged servers are treated as class B (critical, a person decides).
+3. **Defender XDR watches the server.** Its custom detections flag each risky step on the web server (commands from
+   the IIS worker, pages written into the web root, key extraction, persistence, defence tampering). After validation,
+   it can act on lower-impact servers directly, without waiting for the SIEM.
+4. **Sentinel connects the steps into one kill chain per host.**
+   - IIS logs add what the EDR can't see: targeted probing of the host, and suspicious requests that may have
+     reached code inside the web server process without starting a new one (request evidence, not proof of
+     execution).
+   - Firewall logs add the edge and east-west view.
+   - One or two steps raise a Medium incident.
+   - Three distinct steps on the same host within an hour (one seen by Defender; a targeted fingerprint of the host
+     may come up to 24 hours earlier), or key extraction on its own, are intended to raise a High incident.
+5. **The Sentinel incident is where the analyst works.** Automation rules tag, assign and route it by asset class and
+   confidence. Notifications use the built-in **Defender XDR incident email notification rules**, which include
+   Sentinel incidents once the workspace is onboarded to the unified portal; no Logic App is needed. In the unified Microsoft Defender portal,
+   Sentinel and Defender XDR incidents appear together.
+6. **Response follows the asset class.**
+   - Lower-impact servers can be contained automatically once validated.
+   - Identity and critical servers are never isolated or contained automatically; a person decides (narrower actions such as a
+     process kill or file quarantine may still apply, per the [response matrix](../docs/RESPONSE-MATRIX.md)).
+   - The optional firewall-block playbook ships disabled.
+   - The analyst follows the "first 15 minutes" steps in [docs/DEPLOY.md](../docs/DEPLOY.md).
+
+```mermaid
+flowchart LR
+  subgraph WebServer["Web server"]
+    MDE[Defender for Endpoint sensor]
+    IIS[IIS W3C logs]
+    WEL[Windows Security events]
+  end
+  FW[FortiGate / firewall / WAF]
+  MDE --> DXDR[Defender XDR<br/>custom detections]
+  DXDR -- "device actions<br/>(isolate, collect, quarantine)" --> MDE
+  DXDR -- "alerts + Device* tables<br/>(Defender XDR connector)" --> SEN[Microsoft Sentinel<br/>analytics rules, AIA-SEQ]
+  IIS -- "Azure Monitor Agent (DCR)<br/>W3CIISLog" --> SEN
+  WEL -- "Azure Monitor Agent<br/>SecurityEvent" --> SEN
+  FW -- "CEF via AMA<br/>CommonSecurityLog" --> SEN
+  SEN --> INC[Incidents<br/>automation rules route by asset class]
+  INC --> NOTE[Defender XDR incident<br/>email notification rules]
+  INC -. "optional playbook, disabled by default" .-> FW
+```
+
+> **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
+> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
+> kill, quarantine or isolation, only after you have validated it in your own environment. Each sub-folder's **How to
 > integrate** section explains how.
 
-## How the pieces are designed to fit together
+## Telemetry and data flow
 
-1. **Defender XDR** is intended to report each risky step on the web server, subject to its telemetry and
-   configuration: verification, recon, page writes, decoding, downloads,
-   privilege escalation, key extraction, persistence, defence tampering.
-2. **Sentinel** adds the IIS request view: request evidence of fingerprinting against the host, and requests that may
-   indicate activity inside the web server process that starts no new processes. It correlates per host:
-   - three distinct steps on the same host, including one seen by Defender, are intended to become a high-confidence incident;
-   - key extraction is intended to be high-confidence on its own.
-   - All thresholds are pending validation.
-3. **Response follows the asset class.** After validation, Defender can isolate lower-impact servers. Identity and
-   critical servers always go to a person.
+### What to onboard
 
-Defender will ship in two response variants, a strict default and an optional near-real-time variant. Sentinel and
-Defender share the same asset classes, so both platforms respond consistently.
+| Source | How it is onboarded | Lands in | What it enables | Priority |
+|---|---|---|---|---|
+| Defender for Endpoint on every web server | Onboard the servers to Defender for Endpoint | Defender XDR advanced hunting (Device* tables) | Every endpoint step, key extraction, the Defender custom detections and device response actions | **Required** |
+| Defender XDR → Sentinel | **Microsoft Defender XDR** data connector: incidents and alerts, plus the Device* tables (DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceNetworkEvents, DeviceInfo) | SecurityAlert, Device* tables | Endpoint steps inside the Sentinel host sequence, and one incident queue | **Required** for the host sequence in Sentinel. Streaming Device* tables costs ingestion; without them, keep the endpoint rules in Defender and the web and firewall rules in Sentinel |
+| IIS W3C logs from every internet-facing server | **Windows IIS logs via AMA** (data collection rule). Log the default fields plus `cs-host`, `cs(User-Agent)`, `cs-uri-query`, `sc-substatus`, `time-taken` | W3CIISLog | Targeted fingerprinting, web shells, exploit shapes, requests that may have reached code without starting a process (request evidence, not proof of execution). Without them, chains that run inside the web server process are only partly visible | **Strongly recommended**; required for fingerprinting and the web steps |
+| Windows Security events on servers and domain controllers | AMA data collection rule (logon failures 4625 / 4771) | SecurityEvent | Password spraying from a compromised server (network recon step) | Recommended |
+| Firewall / WAF (FortiGate, Palo Alto or other) | **CEF via AMA**, or the vendor connector. URL fields need inbound SSL inspection | CommonSecurityLog | Exploit shapes at the edge, known agentic infrastructure, server-to-LLM traffic, east-west scans | Recommended |
+
+Logs reach Sentinel after an ingestion delay that varies by source and environment (IIS logs are commonly several
+minutes behind), so Sentinel rules use lookbacks sized to absorb it. Measure the delay in your workspace during
+testing. Defender's own detections don't depend on it.
+
+### Where alerts appear and who acts
+
+| Path | Fires in | Timing | Can act |
+|---|---|---|---|
+| Endpoint step and key-extraction detections | Defender XDR | the rule's frequency (continuous or scheduled) | Device actions on validated asset classes (isolate lower-impact servers; never identity or critical servers automatically) |
+| Host kill chain (AIA-SEQ), web and firewall rules | Sentinel | one rule period plus ingestion delay | Automation rules tag, assign and route by asset class; the optional firewall-block playbook ships disabled |
+| Analyst view | Sentinel incidents (or the unified Microsoft Defender portal) | | People decide on anything beyond the automated tier |
+
+## Product roles
+
+| Product | Role in this toolkit | Native capabilities it is designed around |
+|---|---|---|
+| **[Defender XDR](defender/)** | Sees what happens **on the web server** and can contain it. | **Advanced hunting** custom detection rules (continuous and scheduled); **device groups and tags** for asset classes; native **response actions** (isolate device, collect investigation package, quarantine file) after validation; built-in **email notifications** |
+| **[Sentinel](sentinel/)** | **Connects endpoint, web and firewall evidence into one host kill chain** and routes incidents by asset class. | **Analytics rules** (NRT and scheduled); **watchlists** for asset classes, allowlists and rollout mode; **automation rules** to tag and route; an optional **playbook** for firewall blocking, disabled by default |
+
+Defender ships in two response variants, a strict default and an optional near-real-time variant. Sentinel and
+Defender share the same asset classes, so both platforms respond consistently. All thresholds still need validation
+in your own environment.
 
 Product names are trademarks of their owners. This is independent community work; it is not affiliated with or
 endorsed by Microsoft. Feature names and behaviour should be checked against your product version.
