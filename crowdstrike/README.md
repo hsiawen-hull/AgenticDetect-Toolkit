@@ -67,6 +67,18 @@ flowchart LR
 > quarantine or isolation only after you have validated it in your own environment. See **How to integrate**
 > below.
 
+> **Linux web servers: keep them out of automated response for now.** This test release is built for Windows/IIS; on
+> Linux web servers (PHP-FPM, Tomcat) some rules also fire on normal WordPress updates, template caches and CI tools.
+> Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains Linux hosts**, and treat
+> their AIA alerts as watch-only. Do this by leaving AIA actions off for those scopes, never by moving hosts or
+> changing their existing policies, and check that existing automation can't act on those alerts. In Contain-light and Full mode, `AIA-04d`'s page-write **Block** could block a
+> WordPress plugin update. **How:** on any prevention policy that applies to Linux hosts, attach only the AIA
+> **Detect-only** rule group; if an AIA Block or Kill group is already attached there, detach or disable that AIA group.
+> That changes only the AIA rule group's attachment; leave every other prevention setting as it is, and never move
+> Linux hosts to another prevention policy (a host gets one policy, and moving it changes all its protection). Keep
+> Fusion AIA workflows from containing Linux hosts (exclude them in the workflow's host conditions, or keep the
+> workflow notification-only).
+
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../docs/DEPLOY.md) for rollout, and
 [docs/RESPONSE-MATRIX.md](../docs/RESPONSE-MATRIX.md) for what this platform can and can't do natively.
 
