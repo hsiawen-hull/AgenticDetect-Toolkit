@@ -79,8 +79,9 @@ Product names are trademarks of their owners. This is independent community work
 endorsed by SentinelOne. Feature names and behaviour should be checked against your product version.
 
 > **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
-> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
-> kill, quarantine or isolation, only after you have validated it in your own environment. See **How to integrate**
+> lab, a non-production environment, or a **production pilot in Audit mode** (watch-only, a small pilot group,
+> every automated action off: see [PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md)). Turn on blocking, kill,
+> quarantine or isolation only after you have validated it in your own environment. See **How to integrate**
 > below.
 
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../docs/DEPLOY.md) for rollout, and
@@ -88,24 +89,32 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../docs/DEPLOY.m
 
 ## How to integrate
 
-> Integrate the rules first in a lab or non-production environment, with
-> **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
+> Integrate the rules first in a lab, a non-production environment, or a production pilot in Audit mode
+> ([PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md)), with **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
 > rule files on your platform version. Production use, and turning on blocking, killing, quarantine or isolation,
 > come only after testing shows the rules behave in your environment, following the rollout in `docs/DEPLOY.md`.
 >
 > **Before testing, check your existing automation.** Rules from this pack create alerts named `AIA-…`. Make sure no
 > automation already in your environment will act on them: automated investigation and remediation, SOAR playbooks,
-> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Exclude `AIA-`
-> alerts from that automation, or test in an isolated environment. If you can't confirm this, don't test there.
+> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Keep the shipped
+> rule names (the correlations depend on them). A production pilot is for a tenant where none of this pack's rules run
+> yet; if some already run, change them through DEPLOY's process instead. Verify the `AIA-` exclusion matches no
+> unrelated alert and apply it at alert or rule level, never to a whole incident; otherwise keep the rules as searches. If you can't confirm this, don't test there.
 
 1. **STAR custom rules** (single-event and correlation): create each one with the query language set **explicitly**
    to S1QL 2.0. **Scheduled sequence detections** are separate: they are PowerQuery scheduled queries in the Data Lake,
    created where your console manages scheduled detections. The rule file says which type each rule is.
-2. Scope each rule to a **test group** only.
+2. **In a lab**, scope each rule to a **test group** only. **In a production pilot**, don't create or move servers
+   into groups (that can change their policies and routing): scope rules in the query (for example by endpoint name)
+   if the rule type allows it, otherwise keep them as searches.
 3. Keep **Treat as Threat** off and **Network Quarantine** off.
 4. Leave new rules in **Draft**, use **Simulate** where available to estimate volume, then enable them alert-only.
 5. Allow about an hour for a new rule to activate. Events before activation aren't evaluated.
-6. Set **site notifications** (email or syslog) to a test recipient.
+6. Notifications: **don't change existing site or account notification settings** (they carry your production
+   alerts). In a lab, set them to a test recipient. In a production pilot, first verify that **every existing notification route
+   excludes the AIA alerts** (otherwise they could page on-call); if you can't verify that, keep the rules as searches.
+   Then add a separate pilot-only route if your console supports one without altering existing recipients, or read
+   pilot alerts in the console.
 7. Review alerts and record false positives per rule.
 
 ## Contents
