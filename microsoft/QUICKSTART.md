@@ -16,7 +16,7 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
 2. Get the IIS logs into Sentinel, starting with a few pilot servers.
 3. Add the watchlists.
 4. Run the rules as searches first.
-5. Turn on five Sentinel rules, watch-only, one at a time.
+5. Turn on four Sentinel rules, watch-only, one at a time (the attack-chain rule runs as a search for now).
 6. Optional: Defender detections, watch-only.
 7. Tune for a few weeks, then decide about automated response.
 
@@ -25,8 +25,35 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
 - **Licences:** Defender for Endpoint P2 (or Defender for Servers P2) on the IIS servers, and a Sentinel workspace.
   Sentinel onboarded to the unified Microsoft Defender portal makes notifications simpler.
 - **Pilot servers:** pick two or three internet-facing IIS servers that are **not** critical (class C or D in
-  step 3).
+  step 3). **Not Exchange servers:** Exchange runs on IIS and normally starts many programs from the web server, so
+  it is noisy for these rules.
+- **Reverse proxy or load balancer in front?** Ask the server or network owner whether anything in front of the IIS
+  servers (proxy, load balancer, firewall VIP, CDN) rewrites the client address, and list every such address. If your IIS servers are published through a proxy, load balancer or
+  firewall VIP that replaces the client address, the web rules see that device's address instead of the attacker's,
+  and the rules that work per source (`AIA-05`, `AIA-07`, `AIA-09` and the web steps of `AIA-SEQ`) can't tell clients
+  apart. List **every** address the owner confirms as rewriting (internal or public) in `AIA_Allowlist` with `Type`
+  `Proxy` (step 3), whatever the query below shows, and treat those per-source rules as limited for that server. The
+  query (read-only, once the IIS logs arrive in step 2) only helps discover or corroborate a proxy: one address making
+  up most of a server's requests is a strong hint. Logging the original client address elsewhere (for example in `X-Forwarded-For`) doesn't fix
+  this by itself: the rules read `c-ip` (`cIP`), so the limit stays until the real client address reaches that field
+  or the queries are adapted and tested to use a trusted original-client field:
+
+  ```kusto
+  W3CIISLog
+  | where TimeGenerated > ago(1d)
+  | where tolower(Computer) in ("web-pilot01.corp.example", "web-pilot02.corp.example")   // exactly as Computer shows them
+  | summarize Requests = count() by Computer, cIP
+  | summarize Total = sum(Requests), arg_max(Requests, cIP) by Computer
+  | extend TopSharePercent = round(100.0 * Requests / Total, 1)
+  ```
+
+  No rows means the names didn't match or no logs arrived: the check is inconclusive, not clear. A high share is a
+  strong hint of a proxy, but a low share doesn't clear one (there may be several proxy addresses, or a public one),
+  so the owner's answer decides.
 - **Your scanners:** note the IP addresses of your vulnerability scanners and any contracted scanning vendor.
+- **Agree a capacity budget first.** Before running **any** query in the workspace (including the checks in this
+  guide), agree with the workspace owner how much searching is acceptable, and keep every check to the pilot servers
+  and a short time range.
 - **What already acts on alerts or pages people.** Ask the owner of each to confirm, in writing, that it **cannot act
   on or page for** new alerts and incidents from this pack. Check broad conditions too: rules that match on severity,
   on any new incident, or on all alerts, not only names starting with `AIA-`. Look at:
@@ -73,19 +100,33 @@ requests that may have reached code inside the web server without starting a pro
    `DeviceFileCertificateInfo`, so the main pilot rules need them streamed too. `AIA-SEQ` can also use `SecurityEvent`
    (logon failures) and `CommonSecurityLog` (firewall), and reads `SecurityAlert`: **all three tables must exist in the
    workspace**, or its query fails,
-   so if either is missing leave `AIA-SEQ` as a search. **If the
-   `Device*` tables aren't streamed, skip the Sentinel rules that read them** (`AIA-03a`, `AIA-03e`, `AIA-04a` and
-   `AIA-SEQ` in step 5) and use the Defender detections in step 6 instead. Of the five starter rules, only `AIA-05` then stays in
-   step 5; apply the same rule when choosing which searches to run in step 4. That costs ingestion; if it isn't in the budget, the endpoint rules can
+   so if any of them is missing, skip `AIA-SEQ` entirely (its search fails too) until they exist. **If the
+   `Device*` tables aren't streamed, skip the Sentinel rules that read them** (`AIA-03a`, `AIA-03e` and `AIA-04a` in
+   step 5, and the `AIA-SEQ` search) and use the Defender detections in step 6 instead. Of the four starter rules, only
+   `AIA-05` then stays in step 5; apply the same rule when choosing which searches to run in step 4. That costs ingestion; if it isn't in the budget, the endpoint rules can
    run in Defender instead (step 6).
-6. **Check data is arriving** (Sentinel → Logs). Every table the rules you choose read should have rows:
+6. **Check the tables exist and data is arriving.** First, without running any query, open the workspace's
+   **Tables** list (Log Analytics workspace → Tables) and confirm each table the chosen rules read is there:
+   `W3CIISLog`, `DeviceProcessEvents`, `DeviceFileEvents`, `DeviceEvents`, `DeviceNetworkEvents`, `DeviceInfo`,
+   `DeviceFileCertificateInfo`, `SecurityAlert`, and for `AIA-SEQ` also `SecurityEvent` and `CommonSecurityLog`. Then
+   check fresh data **for the pilot servers only**, within the agreed budget:
 
    ```kusto
-   union withsource=T isfuzzy=true W3CIISLog, DeviceProcessEvents, DeviceFileEvents, DeviceEvents,
-       DeviceNetworkEvents, DeviceInfo, DeviceFileCertificateInfo, SecurityAlert, SecurityEvent, CommonSecurityLog
+   W3CIISLog
    | where TimeGenerated > ago(1h)
-   | summarize count() by T
+   | where tolower(Computer) in ("web-pilot01.corp.example", "web-pilot02.corp.example")
+   | summarize Rows = count(), Latest = max(TimeGenerated) by Computer
    ```
+
+   ```kusto
+   DeviceProcessEvents
+   | where TimeGenerated > ago(1h)
+   | where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")
+   | summarize Rows = count(), Latest = max(TimeGenerated) by DeviceName
+   ```
+
+   No rows means the names didn't match or the data isn't arriving: check with the server or connector owner. Quiet
+   tables (certificate info, logon failures, firewall) don't need recent rows; they only need to exist.
 
 ## Step 3: Add the watchlists
 
@@ -154,7 +195,7 @@ Value,Type,Owner,Reason,Expires
 
 4. **Review + create.**
 
-**Check each one** in Sentinel → Logs, running each query on its own:
+**Check each one** in the workspace's Logs (see step 4), running each query on its own:
 
 ```kusto
 _GetWatchlist('AIA_Config')
@@ -182,14 +223,16 @@ current row, not just the new ones, or classes and scanner entries disappear. Ch
 ## Step 4: Run the rules as searches first
 
 **Add the same final pilot filter you'll use in step 5** (inputs stay unfiltered), so the results show the pilot
-rule's likely volume. `AIA-SEQ` also uses ingestion-time and earlier-alert checks, so an empty search doesn't
-prove it will stay quiet: watch its real alert volume once enabled. **Fill in the placeholders first** (see "Placeholders first" in step 5), with the same values you'll use in the
+rule's likely volume. For `AIA-SEQ`, which runs only as a search for now, review the results of each search run by
+hand (see step 5). **Fill in the placeholders first** (see "Placeholders first" in step 5), with the same values you'll use in the
 enabled rule, so the search tests the same thing. Only search with rules whose prerequisites you have: their tables (step 2) and their watchlists (step 3; for
 example `AIA-11` also needs `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`). Each Sentinel rule file in
 [sentinel/rules/](sentinel/rules/) is YAML with a `query: |-` line. The KQL is the **indented block below that line**:
 copy every indented line, without `query: |-` itself, and stop at the next line that isn't indented (the next
-setting, such as `entityMappings:`). Paste it into
-**Sentinel → Logs** (not Defender Advanced hunting: the two use different tables and functions) and run it.
+setting, such as `entityMappings:`). Run it in the workspace's **Logs**: in the Azure portal, open your **Log
+Analytics workspace → Logs** (this works whether or not Sentinel is onboarded to the unified Defender portal, where the
+Sentinel menu has no Logs page). Prefer this over Defender **Advanced hunting**: there, Defender tables use `Timestamp`
+instead of `TimeGenerated`, and a blank line ends the query, so a copied query can silently run only in part.
 
 - **Before the first search,** get the workspace owner's agreement on a capacity budget
   ([PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md) step 2). Run one query at a time, at a quiet time, and note how
@@ -202,9 +245,15 @@ setting, such as `entityMappings:`). Paste it into
   guide) and **don't enable that rule** until it runs.
 - The results show how noisy the rule would be.
 
-## Step 5: Turn on five Sentinel rules, watch-only, one at a time
+## Step 5: Turn on four Sentinel rules, watch-only, one at a time
 
-Start with the five that matter most and are quietest:
+> **Known limit in v0.1.0-test: Sentinel's 10,000-character query limit.** Sentinel analytics rules accept at most
+> 10,000 characters of query. `AIA-SEQ` (the attack-chain rule) and `AIA-14` are longer than that **even without their
+> comments**, so they **can't be created as analytics rules yet**: run them only as searches (step 4) until a fix
+> release splits them. `AIA-05`, `AIA-03b` and `AIA-07` fit only once you **delete the lines that start with `//`**
+> (comment lines) from the copied query; deleting comment lines doesn't change what the rule does.
+
+Start with the four that matter most and are quietest:
 
 | Rule | Rule kind | What it catches |
 |---|---|---|
@@ -212,7 +261,13 @@ Start with the five that matter most and are quietest:
 | `AIA-03e_MachineKeyExpression_Process` | NRT | Possible key theft through PowerShell (alert only) |
 | `AIA-04a_WebWorkerWritesScriptPage` | NRT | The web server writing a new page into the site |
 | `AIA-05_HeaderOrParamWebShell` | Scheduled (every 10 min, 1-day lookback) | Web-shell commands passed in the URL (commands hidden in request headers need a log source that records headers, such as a WAF) |
-| `AIA-SEQ_HostSequence` | Scheduled (every 15 min, 26-hour lookback) | The attack chain: three different attack steps on one server within an hour |
+
+The attack-chain rule `AIA-SEQ_HostSequence` (three different attack steps on one server within an hour) is the
+pack's most important rule, but see the known limit above: **v0.1.0-test has no supported way to run it
+continuously in Sentinel.** As a search, its query only reports chains whose evidence arrived in roughly the last 15
+minutes (it was written to run every 15 minutes), so an occasional search is a spot check, not coverage. Treat the
+attack chain as a **known gap** in this pilot until the fix release. (Defender's endpoint-only `AIA-SEQ` is outside
+this quickstart.)
 
 How:
 - **NRT rules:** Analytics → Create → **NRT query rule**.
@@ -228,13 +283,15 @@ How:
   expression. So a CMS folder `D:\Sites\Portal\uploads\` becomes `D:\\Sites\\Portal\\uploads\\` there. The rule uses KQL `has_any`, which matches whole terms
   rather than a literal piece of text, so test it both ways with a search: it must match files in the intended folder,
   and must **not** match a neighbouring folder (for example `uploads2` or `uploads-old`). If you can't get both
-  results, leave the exclusion out and accept the alerts. For a web root, the regular expression uses the same
-  doubling: a site root `D:\Sites\Portal\` becomes
+  results, leave the exclusion out and accept the alerts. For a web root, the regular expression also needs every
+  **regex special character** in the path escaped with a backslash (`.` `(` `)` `[` `]` `+` `$` `^` and so on), on top
+  of the doubled backslashes, and it must be tested against the intended folder and a neighbouring one. A site root `D:\Sites\Portal\` becomes
   `D:\\Sites\\Portal\\` in place of `__AIA_WEBROOT_1__`. Check it with a search before enabling the rule:
 
   ```kusto
   DeviceFileEvents
   | where TimeGenerated > ago(1d)
+  | where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")   // pilot servers
   | where FolderPath matches regex @"(?i)D:\\Sites\\Portal\\"
   | take 10
   ```
@@ -266,16 +323,20 @@ Keep it bounded:
   detections: confirm each pilot server appears under exactly that name in the table the rule reads, for example
 
   ```kusto
-  DeviceInfo | where TimeGenerated > ago(1d) | distinct DeviceName
+  DeviceInfo | where TimeGenerated > ago(1h)
+  | where tolower(tostring(split(DeviceName, ".")[0])) in ("web-pilot01", "web-pilot02")   // pilot short names
+  | distinct DeviceName
   ```
 
   ```kusto
-  W3CIISLog | where TimeGenerated > ago(1d) | distinct Computer
+  W3CIISLog | where TimeGenerated > ago(1h)
+  | where tolower(tostring(split(Computer, ".")[0])) in ("web-pilot01", "web-pilot02")   // pilot short names
+  | distinct Computer
   ```
 
   (`AIA-05` compares the short name, the part before the first dot). If a pilot server doesn't appear, or appears
   under an unexpected name, fix the filter or leave the rule as a search.
-- **Check `AIA-SEQ` can tie each pilot server's IIS logs to its endpoint data** before enabling it. It does this by
+- **Check `AIA-SEQ` can tie each pilot server's IIS logs to its endpoint data** before trusting its search results. It does this by
   full name; an IIS log that only carries a short name resolves only when exactly one known full name has that short
   name. This read-only check shows how each server's IIS logs will resolve:
 
@@ -287,6 +348,7 @@ Keep it bounded:
     | summarize Candidates = make_set(Name) by Short;
   W3CIISLog
   | where TimeGenerated > ago(1d)
+  | where tolower(tostring(split(Computer, ".")[0])) in ("web-pilot01", "web-pilot02")   // pilot servers' short names
   | distinct Computer
   | extend Name = tolower(Computer), Short = tolower(tostring(split(Computer, ".")[0]))
   | join kind=leftouter Known on Short
@@ -295,15 +357,15 @@ Keep it bounded:
   | project Computer, ResolvesTo, Candidates
   ```
 
-  It uses 26 hours of `DeviceInfo` because that's all a scheduled rule with a 26-hour lookback can see, even though
+  The `DeviceInfo` part reads all devices (to find any other full name sharing a pilot server's short name), so count
+  it in the budget. It uses 26 hours of `DeviceInfo` because that's all a scheduled rule with a 26-hour lookback can see, even though
   the rule's query asks for more. Every pilot server must show `ResolvesTo` = its full name (the same name as `DeviceName` in Defender). If one shows
   `UNRESOLVED` or a different name, fix its full name in `AIA_AssetClass` or leave `AIA-SEQ` disabled.
 - **Agree a combined budget.** The pilot filter only limits which alerts come out; every rule still reads all the data
   it needs on every run. Before enabling each rule, the workspace owner should approve the **combined** recurring
   load of all enabled rules and keep an eye on it. If the budget would be exceeded, leave the rule as a search.
-- **Enable one rule at a time** and watch its run time before adding the next. **Enable `AIA-SEQ` last**: it is the
-  heaviest (it reads up to eight tables over 26 hours every 15 minutes). If its search in step 4 was slow, leave it
-  as a search until the workspace owner agrees the load.
+- **Enable one rule at a time** and watch its run time before adding the next. (`AIA-SEQ`, the heaviest, stays a
+  search for now; see the known limit above.)
 - **No automation rules and no playbook** yet. **Don't change existing notification rules.** Review the pilot's alerts
   in the portal: the **alerts** queue by alert name (starting `AIA-`), and each alert's incident, since an alert can be
   correlated into an incident with a different title, or use a notification route that step 1
