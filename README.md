@@ -13,6 +13,14 @@ to what the server is.
 > you have validated it in your own environment. Testing feedback is welcome
 > ([how to help](#testing-feedback)).
 
+
+> **Linux web servers: keep them out of automated response for now.** v0.1.0-test is built for Windows/IIS. On Linux
+> web servers (PHP-FPM, Tomcat) some rules also fire on normal activity: WordPress plugin and theme updates, template
+> caches and CI tools such as Jenkins. In Contain-light and Full mode, CrowdStrike's `AIA-04d` page-write **Block** could block a
+> WordPress update. Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains
+> Linux hosts**, and treat AIA alerts on them as watch-only. Do this by leaving the AIA actions off for those scopes,
+> never by moving hosts or changing their existing policies; and check that existing automation can't act on those
+> alerts. The vendor folders say how for each platform.
 ## Platforms
 
 | Vendor | Products | Folder |
