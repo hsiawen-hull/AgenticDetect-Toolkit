@@ -1,0 +1,4 @@
+cidr,reason
+192.0.2.10/32,example reverse proxy / load balancer (replace)
+198.51.100.0/28,example own public server range (replace)
+203.0.113.200/32,example authorized vulnerability scanner (replace)

@@ -1,0 +1,3 @@
+host,reason
+example-monitor01,monitoring poller (NETRECON source exclusion, 2026-12-13)
+192.0.2.61,district vulnerability scanner

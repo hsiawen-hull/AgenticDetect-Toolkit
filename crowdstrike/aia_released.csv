@@ -1,0 +1,2 @@
+ip,watermark_ms,released_by,why
+0.0.0.0,0,MARKER ROW - keep,proves the file exists; every AIA block fails closed without it. One row per released IP: watermark_ms = later of the release time and the released block's newest supporting event (epoch ms)

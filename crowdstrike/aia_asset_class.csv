@@ -1,0 +1,8 @@
+host,class,ip,role
+example-dc01,A,192.0.2.10,dc
+example-sis01,B,192.0.2.20,
+example-web-pool02,C,192.0.2.30,
+example-file01,D,192.0.2.40,
+example-ws0001,E,,
+example-backup01,D,192.0.2.50,management
+example-scan01,D,192.0.2.60,scanner
