@@ -27,8 +27,8 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
   and a short time range.
 - **Licences:** Defender for Endpoint P2 (or Defender for Servers P2) on the IIS servers, and a Sentinel workspace.
   Sentinel onboarded to the unified Microsoft Defender portal makes notifications simpler.
-- **Pilot servers:** pick two or three internet-facing IIS servers that are **not** critical (class C or D in
-  step 3). To list the IIS servers Defender sees (optional; the server owners' own list is fine), run this read-only search in
+- **Pilot servers:** pick two or three internet-facing IIS servers that are **not** critical: **class C** (redundant or low-impact
+  internet-facing; step 3). Class D means internal non-critical servers, so use it only for an internal IIS server. To list the IIS servers Defender sees (optional; the server owners' own list is fine), run this read-only search in
   Defender **Advanced hunting**, with a short window and only once the capacity budget above is agreed (it may also list developer PCs running IIS: those are never pilot hosts,
   and the pilot filter in step 5 keeps them out):
 

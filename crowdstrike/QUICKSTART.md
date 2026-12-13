@@ -35,7 +35,8 @@ What this quickstart deliberately leaves out, because each one changes productio
   searchable. Falcon telemetry is native in Next-Gen SIEM; if you use LogScale, check how your subscription makes it
   searchable there.
 - **Pilot servers:** pick two or three internet-facing **Windows IIS** servers that already run the Falcon sensor and
-  are **not** critical (class C or D: redundant or low-impact internet-facing, or internal non-critical). If a server
+  are **not** critical: **class C** for internet-facing ones (redundant or low-impact), class D only for an internal
+  non-critical IIS server. If a server
   has no sensor, pick another: installing the sensor is a separate change, because it brings a prevention policy with
   it.
 - **No Linux web servers.** This release is built for Windows/IIS. Keep Linux web servers out of the pilot, and out of
