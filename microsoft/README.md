@@ -58,8 +58,9 @@ flowchart LR
 ```
 
 > **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
-> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
-> kill, quarantine or isolation, only after you have validated it in your own environment. Each sub-folder's **How to
+> lab, a non-production environment, or a **production pilot in Audit mode** (watch-only, a small pilot group,
+> every automated action off: see [PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md)). Turn on blocking, kill,
+> quarantine or isolation only after you have validated it in your own environment. Each sub-folder's **How to
 > integrate** section explains how.
 
 ## Telemetry and data flow

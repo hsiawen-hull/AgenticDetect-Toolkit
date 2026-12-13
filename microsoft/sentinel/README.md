@@ -5,8 +5,9 @@
 **Prerequisites:** Defender XDR connector; IIS W3C logs via the Azure Monitor Agent; firewall logs via CEF/Syslog where available.
 
 > **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
-> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
-> kill, quarantine or isolation, only after you have validated it in your own environment. See **How to integrate**
+> lab, a non-production environment, or a **production pilot in Audit mode** (watch-only, a small pilot group,
+> every automated action off: see [PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md)). Turn on blocking, kill,
+> quarantine or isolation only after you have validated it in your own environment. See **How to integrate**
 > below.
 
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLOY.md) for rollout, and
@@ -14,23 +15,32 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLO
 
 ## How to integrate
 
-> Integrate the rules first in a lab or non-production environment, with
-> **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
+> Integrate the rules first in a lab, a non-production environment, or a production pilot in Audit mode
+> ([PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md)), with **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
 > rule files on your platform version. Production use, and turning on blocking, killing, quarantine or isolation,
 > come only after testing shows the rules behave in your environment, following the rollout in `docs/DEPLOY.md`.
 >
 > **Before testing, check your existing automation.** Rules from this pack create alerts named `AIA-…`. Make sure no
 > automation already in your environment will act on them: automated investigation and remediation, SOAR playbooks,
-> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Exclude `AIA-`
-> alerts from that automation, or test in an isolated environment. If you can't confirm this, don't test there.
+> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Keep the shipped
+> rule names (the correlations depend on them). A production pilot is for a tenant where none of this pack's rules run
+> yet; if some already run, change them through DEPLOY's process instead. Verify the `AIA-` exclusion matches no
+> unrelated alert and apply it at alert or rule level, never to a whole incident; otherwise keep the rules as searches. If you can't confirm this, don't test there.
 
-1. Use a **test workspace** (or a non-production Sentinel instance) with the Defender XDR connector and IIS W3C logs
+1. Use a **test workspace** (or a non-production Sentinel instance, or your production workspace as a watch-only pilot:
+   see [PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md)) with the Defender XDR connector and IIS W3C logs
    (Azure Monitor Agent) connected.
-2. Upload the watchlists from the CSV templates. Put **test hosts only** in the asset-class list, and keep the rollout
-   mode set to **Audit**.
+2. Upload the watchlists from the CSV templates and keep the rollout mode set to **Audit**. **In a lab**, put test hosts
+   in the asset-class list. **In a production pilot**, fill it with your real asset classes and roles (unlisted hosts
+   are treated as class B, and scanner or management roles feed the exclusions), and restrict which hosts may raise
+   alerts separately. **In a production workspace**, first check whether `AIA_*` watchlists or `AIA-` rules already
+   exist. If they do, **don't pilot**: change the existing deployment through DEPLOY's process. Keep the shipped rule
+   and watchlist names in a pilot (the rules depend on them), and never edit watchlists other rules read.
 3. Import each analytics rule. Either convert the YAML into an ARM template and deploy it, or create the rule under
    **Analytics → Create → Scheduled / NRT query rule** with the query, schedule and entity mapping from the file.
-4. Create the automation rules with **tag / assign / severity actions only**.
+4. Create the automation rules with **tag / assign / severity actions only**. **In a production pilot, don't deploy the
+   shipped automation rules** (their template uses fixed resource IDs and matches `AIA-` titles, so it could overwrite
+   or change existing ones); review pilot incidents by hand.
 5. **Don't deploy the optional playbook** during testing. It ships disabled; leave it that way.
 6. Review incidents daily and record false positives per rule.
 
