@@ -1,0 +1,47 @@
+# Synthetic scenario (review 7, FortiSIEM finding 1 / class "web block copies resolve the host name AND every
+# destination IP to exactly one class before remediation"). The IIS server's NAME is inventoried as class C, but its
+# ADDRESS is also inventoried (as the address of a second CMDB entry, a legacy record) in class D. An agent drives a
+# parameter-command shell on it: AIA-05 High fires everywhere. The FortiSIEM [block] copies grouped by srcIpAddr +
+# hostName only, so the incident carried the C host name alone and the class C policy blocked although the target's
+# aliases conflict (C + D). Every platform must combine the name and every destination IP: conflict = notify only.
+id: atk36_hostname_c_address_d
+kind: attack
+title: Server name in class C, its address also listed in class D - aliases combined before any block (notify only)
+provenance:
+  - 'review 7 FortiSIEM finding 1 (web [block] copies grouped by srcIpAddr, hostName; class from the host name alone)'
+seed: 3636
+domain: corp.example.org
+assets:
+  - {host: web36, ip: 192.0.2.86, site: portal36.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: legacy36, ip: 192.0.2.86, class: D, role: server, os: WindowsServer2016}
+actors:
+  agent: 203.0.113.236
+events:
+  - t: 0
+    type: web_request
+    src: agent
+    host: web36
+    method: GET
+    uri: /uploads/s.aspx
+    query: 'cmd=${c}'
+    status: 200
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 900
+    repeat: 3
+    every: 40
+    jitter: 2
+    vary:
+      c: [whoami, 'ipconfig /all', 'net user']
+expected:
+  aia:
+    - {id: AIA-05, confidence: High, via: [web]}
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]
+  never_block: [203.0.113.236]
+  top_confidence: High
+  target_class: X
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

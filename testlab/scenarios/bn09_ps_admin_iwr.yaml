@@ -1,0 +1,29 @@
+# BENIGN look-alike: a legitimate scheduled PowerShell admin script downloads CRLs with Invoke-WebRequest and imports
+# them with certutil; an admin interactively downloads a tool zip.
+id: bn09_ps_admin_iwr
+kind: benign
+title: Scheduled PowerShell admin script with Invoke-WebRequest + certutil -addstore; admin downloads a tool zip
+seed: 2009
+domain: corp.example.org
+assets:
+  - {host: app01, ip: 192.0.2.30, class: D, role: server, os: WindowsServer2019}
+actors:
+  pki: 198.51.100.170
+  dl: 198.51.100.171
+events:
+  - {t: 0, type: process_create, image: svchost.exe, parent_image: services.exe, user: 'NT AUTHORITY\SYSTEM', cmdline: 'C:\Windows\system32\svchost.exe -k netsvcs -p -s Schedule'}
+  - {dt: 1, type: process_create, image: powershell.exe, parent_image: svchost.exe, user: 'EXAMPLE\svc-pkiops', cmdline: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Scripts\Update-CRL.ps1'}
+  - {dt: 0.8, type: dns, image: powershell.exe, query: pki.example.org, answer: 198.51.100.170}
+  - {dt: 0.1, type: network_conn, image: powershell.exe, dst: pki, dst_port: 80, remote_host: pki.example.org, bytes_in: 18000}
+  - {dt: 0.5, type: file_create, image: powershell.exe, path: 'C:\Scripts\crl\root.crl', size: 18000}
+  - {dt: 0.4, type: process_create, image: certutil.exe, parent_image: powershell.exe, cmdline: 'certutil.exe -f -addstore CA C:\Scripts\crl\root.crl'}
+  - {t: 900, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'EXAMPLE\adm-user2', cmdline: '"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"'}
+  - {dt: 30, type: process_create, image: powershell.exe, parent_image: powershell.exe, user: 'EXAMPLE\adm-user2', cmdline: 'powershell.exe -c "Invoke-WebRequest -Uri https://downloads.example.org/tools/logparser.zip -OutFile C:\Temp\logparser.zip; Expand-Archive C:\Temp\logparser.zip C:\Tools\logparser"'}
+  - {dt: 0.6, type: dns, image: powershell.exe, query: downloads.example.org, answer: 198.51.100.171}
+  - {dt: 0.1, type: network_conn, image: powershell.exe, dst: dl, dst_port: 443, remote_host: downloads.example.org, bytes_in: 1400000}
+  - {dt: 2, type: file_create, image: powershell.exe, path: 'C:\Temp\logparser.zip', size: 1400000}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: D
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,33 @@
+# Synthetic scenario (review 9, LogScale finding: the IMPAIR anchor is validated BEFORE counting). An unsigned driver
+# loads from a temp folder with no step of the host in the 30 min before it (unanchored: not an IMPAIR step, SPEC), then
+# 40 and 45 min later the worker runs whoami (VERIFY) and ipconfig (RECON). The window ending at the RECON holds the
+# driver load, but an unanchored impairment never enters the count: two steps, Medium, no AIA-SEQ. Before the fix the
+# LogScale rule text counted the impairment row in the 60-min window and filtered only the current row.
+id: atk48_unanchored_impair_then_two_steps_medium
+kind: attack
+title: Unanchored driver load, then whoami (40 min) and ipconfig (45 min) - two steps, Medium, no AIA-SEQ
+provenance:
+  - 'review 9 (LogScale report): unanchored host-scoped IMPAIR counted before its anchor check'
+seed: 4848
+domain: corp.example.org
+assets:
+  - {host: web48, ip: 192.0.2.198, site: app48.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: driver_load, path: 'C:\Windows\Temp\kd48.sys', signed: false, ms_noise: false}
+  - {t: 2400, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', ms_noise: false, step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 2700, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', ms_noise: false, step: RECON}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all'}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ, AIA-03]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

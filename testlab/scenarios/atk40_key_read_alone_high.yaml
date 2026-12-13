@@ -1,0 +1,33 @@
+# Synthetic scenario (design decision 2026-12-13, SPEC "High = sequence"). A machineKey read under the worker
+# (MachineKeySection reflection) is High on its own (AIA-03), without any other step, and the response note says rotate
+# the machineKey and the connection strings. review 11 (design decision 2026-12-13): the reflection form is KEY
+# EXPRESSION (a PowerShell command line a regex cannot prove ran) - High PAGE and a KEY step, NO automated action anywhere
+# (was: class C isolation in Full on Defender / Falcon / LogScale / S1, Falcon Kill).
+id: atk40_key_read_alone_high
+kind: attack
+title: machineKey read alone (MachineKeySection reflection under w3wp) - AIA-03 High page (KEY EXPRESSION), no action without a sequence
+provenance:
+  - 'public: Talos NemesIIS reporting (MachineKeySection reflection); design decision 2026-12-13 (KEY stays High alone)'
+seed: 4040
+domain: corp.example.org
+assets:
+  - {host: web40, ip: 192.0.2.140, site: apps40.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, cmdline: 'powershell.exe -nop -c "$t=[System.Web.Configuration.MachineKeySection]; $f=[Reflection.BindingFlags]''NonPublic,Static,Instance''; $t.GetProperty(''ValidationKeyInternal'',$f)"', step: KEY}
+expected:
+  aia:
+    - {id: AIA-03, confidence: High, via: [edr], strict: true}
+  accepted:
+    - {detector: 'emu:fortiedr', id: AIA-03, reason: 'review 10: FortiEDR Lucene cannot prove an executable read for the reflection form (no regex, no boundary); it is the AIA-03s wildcard approximation, Suspicious (Medium), notify only. Malicious / isolation on FortiEDR only for the aspnet_regiis image form (atk61); the FortiSIEM AIA-SEQ still carries the High when the chain has three steps.'}
+  not_expected: [AIA-SEQ]
+  # review 11 (design decision 2026-12-13): a PowerShell key expression is KEY EXPRESSION - High page and a KEY step, but
+  # never an automated action on its own (was: isolate / kill / Network Quarantine / Fusion containment on class C)
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

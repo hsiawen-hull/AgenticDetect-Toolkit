@@ -1,0 +1,38 @@
+# Synthetic scenario. Generalised from observed intrusions: w3wp writes App_Web_*.vb compile
+# sets, Defender AV quarantines two of them as Exploit:Script/SuspVbBreakOut.A "during attempted open by w3wp.exe",
+# no compiler process, no App_Web dll, no child process, no network. Here the trigger is an external source over IPv6.
+id: atk05_appweb_compile_av_block
+kind: attack
+title: Reached the vulnerable code without execution - App_Web_*.vb compile, AV SuspVbBreakOut block, no child process
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 505
+domain: corp.example.org
+assets:
+  - {host: web05, ip: 192.0.2.14, site: dept.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  src6: '2001:db8:bad::17'
+events:
+  - {t: 0, type: web_request, src: src6, method: GET, uri: '/:”,1) #If P=0 End Sub Shared Sub New HttpContext.Current.Response.Headers(“X-Marker”)=“${hex:12}” End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_x/default.aspx/', query: x, status: 500, ua: 'Mozilla/5.0', bytes: 3790, repeat: 3, every: 2, jitter: 0.4}
+  - {t: 0.3, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_x7k2m9qa.0.vb', size: 2210}
+  - {dt: 0.01, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_x7k2m9qa.1.vb', size: 830}
+  - {dt: 0.01, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_default.aspx.9d2e4b71.p3r8t2wz.0.vb', size: 2214}
+  - {dt: 0.05, type: av_detection, image: w3wp.exe, threat: 'Exploit:Script/SuspVbBreakOut.A', category: Exploit, action: quarantine, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_x7k2m9qa.0.vb'}
+  - {dt: 0.01, type: av_detection, image: w3wp.exe, threat: 'Exploit:Script/SuspVbBreakOut.A', category: Exploit, action: quarantine, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_default.aspx.9d2e4b71.p3r8t2wz.0.vb'}
+  - {t: 2.4, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\a1b2c3d4\e5f6a7b8\App_Web_c4v6n1lb.0.vb', size: 2210}
+expected:
+  aia:
+    - {id: AIA-08, confidence: Medium, via: [edr]}
+    - {id: AIA-08w, confidence: Medium, via: [web]}
+    - {id: AIA-13, confidence: Booster, via: [web]}
+  not_expected: [AIA-01, AIA-02, AIA-04, AIA-05, AIA-SEQ]
+  tempo_booster: false
+  score_band: noise
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

@@ -1,0 +1,34 @@
+# BENIGN look-alike: a developer workstation (class E) installs Python packages, runs make clean, and calls an LLM API
+# from a local script. AIA-12 is about SERVERS talking to LLM APIs; a workstation must not fire it.
+id: bn08_developer_pip_make
+kind: benign
+title: Developer workstation - python -m pip install, make clean, git, local script calling an LLM API
+seed: 2008
+domain: corp.example.org
+assets:
+  - {host: dev01, ip: 192.0.2.80, class: E, role: workstation, os: Windows11, user: dev-user1}
+actors:
+  pypi: 198.51.100.150
+  llm: 198.51.100.160
+  git: 198.51.100.151
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe', parent_image: explorer.exe, cmdline: 'wt.exe'}
+  - {dt: 2, type: process_create, image: 'C:\Program Files\PowerShell\7\pwsh.exe', parent_image: WindowsTerminal.exe, cmdline: '"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo'}
+  - {dt: 20, type: process_create, image: 'C:\Users\dev-user1\AppData\Local\Programs\Python\Python312\python.exe', parent_image: pwsh.exe, cmdline: 'python -m pip install requests==2.32.3 httpx==0.27.0'}
+  - {dt: 0.3, type: dns, image: python.exe, query: pypi.org, answer: 198.51.100.150}
+  - {dt: 0.1, type: network_conn, image: python.exe, dst: pypi, dst_port: 443, remote_host: pypi.org, bytes_in: 84000}
+  - {dt: 0.5, type: dns, image: python.exe, query: files.pythonhosted.org, answer: 198.51.100.150}
+  - {dt: 0.1, type: network_conn, image: python.exe, dst: pypi, dst_port: 443, remote_host: files.pythonhosted.org, bytes_in: 640000}
+  - {dt: 1, type: file_create, image: python.exe, path: 'C:\Users\dev-user1\AppData\Local\Programs\Python\Python312\Lib\site-packages\httpx\__init__.py', size: 3300}
+  - {dt: 40, type: process_create, image: 'C:\Program Files\Git\cmd\git.exe', parent_image: pwsh.exe, cmdline: 'git pull --ff-only'}
+  - {dt: 0.2, type: network_conn, image: git.exe, dst: git, dst_port: 443, remote_host: git.example.org}
+  - {dt: 30, type: process_create, image: 'C:\ProgramData\chocolatey\bin\make.exe', parent_image: pwsh.exe, cmdline: 'make clean'}
+  - {dt: 0.2, type: process_create, image: cmd.exe, parent_image: make.exe, cmdline: 'cmd.exe /c "if exist build rmdir /s /q build & echo cleaned"'}
+  - {dt: 25, type: process_create, image: 'C:\Users\dev-user1\AppData\Local\Programs\Python\Python312\python.exe', parent_image: pwsh.exe, cmdline: 'python tools\summarise_changelog.py --model gpt-4o-mini'}
+  - {dt: 0.4, type: dns, image: python.exe, query: api.openai.com, answer: 198.51.100.160}
+  - {dt: 0.1, type: network_conn, image: python.exe, dst: llm, dst_port: 443, remote_host: api.openai.com, app: openai-api, bytes_out: 5100, bytes_in: 2400, repeat: 4, every: 6, jitter: 2}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: E
+  response: {A: none, B: none, C: none, D: none, E: none}

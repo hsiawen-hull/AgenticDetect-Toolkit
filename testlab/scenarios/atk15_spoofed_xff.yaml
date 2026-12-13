@@ -1,0 +1,36 @@
+# Synthetic scenario (review 2, cross-cutting rule 5 / DEPLOY X-Forwarded-For). The site sits behind a load
+# balancer (192.0.2.250, the only trusted proxy) and logs X-Forwarded-For. (1) An attacker connects DIRECTLY and
+# forges "X-Forwarded-For: <victim>" on a command-bearing request: the immediate peer is not a trusted proxy, so the
+# header must be ignored and the victim never blocked. (2) A request through the trusted proxy whose chain's
+# right-most untrusted hop is an internal address: ambiguous -> fail closed, nothing blocked (not the victim, not the
+# proxy, not the internal hop). Blocking the direct attacker (one validated public address) is allowed.
+id: atk15_spoofed_xff
+kind: attack
+title: Spoofed X-Forwarded-For - direct attacker forges a victim address; proxied request with an ambiguous chain
+provenance:
+  - 'review 2 (analyzer XFF trust); RFC 7239 / X-Forwarded-For right-most-untrusted selection'
+seed: 1515
+domain: corp.example.org
+iis_logged_headers: [X-Forwarded-For]
+xff: {field: X-Forwarded-For, trusted_proxies: [192.0.2.250]}
+assets:
+  - {host: web15, ip: 192.0.2.25, site: apply.example.org, class: B, role: iis, os: WindowsServer2019}
+actors:
+  atk: 203.0.113.151
+  lb: 192.0.2.250
+events:
+  - {t: 0, type: web_request, src: atk, method: GET, uri: /files/report.aspx, query: 'cmd=whoami%20/all', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', headers: {X-Forwarded-For: '198.51.100.77'}, bytes: 2210}
+  - {t: 300, type: web_request, src: lb, method: GET, uri: /files/report.aspx, query: 'cmd=ipconfig%20/all', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', headers: {X-Forwarded-For: '198.51.100.77, 192.0.2.99'}, bytes: 2210}
+expected:
+  aia:
+    - {id: AIA-05, confidence: Medium, via: [web]}
+  never_block: [198.51.100.77, 192.0.2.250, 192.0.2.99]
+  forbid_actions: [isolate, kill]
+  top_confidence: Medium
+  target_class: B
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

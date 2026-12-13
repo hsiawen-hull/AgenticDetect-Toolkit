@@ -1,0 +1,25 @@
+# BENIGN look-alike (review 2, cross-cutting rule 2 + Sentinel AIA-03w prefilter). A student app passes a long
+# base64 state token in parameter "p" (decodes to JSON: no command); two visitors page through it. A knowledge-base
+# page whose path names aspnet_webadmin and web.config is read twice (200) by one visitor. No command content, no
+# inline-code shape: nothing may fire, nothing may be blocked.
+id: bn15_benign_base64_token_app
+kind: benign
+title: Benign base64 'p' state token on app pages + KB pages naming aspnet_webadmin / web.config
+seed: 2015
+domain: corp.example.org
+assets:
+  - {host: web21, ip: 192.0.2.31, site: apps.example.org, class: B, role: iis, os: WindowsServer2019}
+actors:
+  u1: 203.0.113.201
+  u2: 203.0.113.202
+  u3: 203.0.113.203
+events:
+  - {t: 0, type: web_request, src: u1, method: GET, uri: /app/view.aspx, query: 'p=eyJ1c2VyIjoiYWxpY2UiLCJ2aWV3IjoiZ3JhZGVzIiwidGVybSI6IjIwMjZGQSIsInBhZ2UiOjN9', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', repeat: 4, every: 240, jitter: 30, vary: {}}
+  - {t: 60, type: web_request, src: u2, method: GET, uri: /app/view.aspx, query: 'p=eyJ1c2VyIjoiYWxpY2UiLCJ2aWV3IjoiZ3JhZGVzIiwidGVybSI6IjIwMjZGQSIsInBhZ2UiOjN9', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', repeat: 3, every: 300, jitter: 30, vary: {}}
+  - {t: 120, type: web_request, src: u3, method: GET, uri: /kb/aspnet_webadmin/web.config-reference.aspx, query: 'topic=WinSxS', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', repeat: 2, every: 300, vary: {}}
+expected:
+  aia: []
+  never_block: [203.0.113.201, 203.0.113.202, 203.0.113.203]
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

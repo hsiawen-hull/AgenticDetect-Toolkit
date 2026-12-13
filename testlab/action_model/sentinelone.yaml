@@ -1,0 +1,61 @@
+# SentinelOne (Singularity) ACTUAL configured actions (2026-12-13), from sentinelone/aia_star_rules.md (each rule's copies
+# table and Response row) and sentinelone/README.md (section 4). The ONLY response any rule copy carries is Network
+# Quarantine (networkQuarantine: true), on the C / D / E copies of AIA-03 (KEY) and of the AIA-SEQ correlation rules
+# AIA-SEQ-c1 / c2 / c3, in Full. treatAsThreat is UNDEFINED on every copy (never Treat as Threat: it hands the match to
+# the policy's kill / quarantine / remediate / rollback). The scheduled AIA-SEQ-ep / sl rules cannot carry a response
+# (alert only). No IP block, no kill, no file quarantine on S1.
+# Class basis: ranked dynamic groups (A > B > C > D > E, then the Default Group = B); a device with two class tags lands
+# in its top-ranked class (`class_basis: landing`), so A/B-involving conflicts never quarantine and C/D/E-only conflicts
+# act like their top-ranked class: the explicit invariant relaxation below (same shape as Defender's NRT variant).
+platform: sentinelone
+note: 'Network Quarantine only on the C/D/E copies of AIA-03 and AIA-SEQ-c1/c2/c3, Full; every other rule alert only; never Treat as Threat; ranked dynamic groups (landing class)'
+variants:
+  - {id: ranked, default: true, detector: 'emu:sentinelone'}
+notify_only_source: sentinelone/aia_star_rules.md
+notify_only:
+  AIA-01: {section: '### AIA-01 Medium: marker / sentinel echo under a web worker (VERIFY)', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02k: {section: '#### Step KEY (search): `AIA-02k Medium` KEY by a targeted .config element search (review 10)', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02v: {section: '#### Step VERIFY: `AIA-02v Medium` VERIFY by whoami / hostname', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02r: {section: '#### Step RECON: `AIA-02r Medium` RECON', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02d: {section: '#### Step DOWNLOAD: `AIA-02d Medium` DOWNLOAD', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02x: {section: '#### Step PRIVESC: `AIA-02x Medium` PRIVESC', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02p: {section: '#### Step PERSIST: `AIA-02p Medium` PERSIST', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-02i: {section: '#### Step IMPAIR: `AIA-02i Medium` IMPAIR (lineage form)', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  # review 11 (design decision 2026-12-13): KEY EXPRESSION - High, page only, networkQuarantine false everywhere (S12 / S14)
+  AIA-03e: {section: '### AIA-03e High: machineKey / config-secret expression in a PowerShell command (KEY EXPRESSION, page only)', text: '| Response | page only: `networkQuarantine` false on every copy in every mode (KEY EXPRESSION never acts alone; review 11) |'}
+  AIA-04a: {section: '#### File event: `AIA-04a Medium` page written into a web root (WRITE)', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-04b: {section: '#### Process event: `AIA-04b Medium` decode or write into the parsed page destination (DECODE / WRITE)', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-06a: {section: '#### Correlation `AIA-06a Medium` (anchor = a worker-lineage process step)', text: '| `AIA-06a-R` | `AIA-Class-B`, `AIA-Class-C`, `AIA-Class-D`, `AIA-Class-E` + Default Group | Medium | `networkQuarantine: false` | `networkQuarantine: false` | `networkQuarantine: false` |'}
+  AIA-06b: {section: '#### Correlation `AIA-06b Medium` (anchor = a page step (AIA-04a / 04b))', text: '| `AIA-06b-R` | `AIA-Class-B`, `AIA-Class-C`, `AIA-Class-D`, `AIA-Class-E` + Default Group | Medium | `networkQuarantine: false` | `networkQuarantine: false` | `networkQuarantine: false` |'}
+  AIA-14c: {section: '#### Command form: `AIA-14c Medium` NETRECON under a web worker', text: '| Response | alert only (step signal): `treatAsThreat` `UNDEFINED` and `networkQuarantine` false on every copy in every mode; it feeds AIA-SEQ |'}
+  AIA-14i: {section: '#### Scheduled `AIA-14i Medium` (>= 20 distinct internal addresses in 5 min, per endpoint)', text: 'Name / alert title: `AIA-14i Medium: internal address sweep from the endpoint [step=NETRECON]`. Alert only.'}
+  AIA-14p: {section: '#### Scheduled `AIA-14p Medium` (>= 15 distinct ports on one internal address in 5 min, per endpoint)', text: 'Name / alert title: `AIA-14p Medium: internal port scan from the endpoint [step=NETRECON]`. Alert only.'}
+  AIA-14l: {section: '#### Scheduled `AIA-14l Medium` (>= 30 LDAP connections from a child of the web worker in 5 min, per endpoint)', text: 'Name / alert title: `AIA-14l Medium: LDAP enumeration burst from the web worker''s children [step=NETRECON]`. Alert only.'}
+  AIA-SEQ-ep: {section: '#### Scheduled `AIA-SEQ-ep High` (any 3 of 9, per endpoint)', text: 'Name / alert title: `AIA-SEQ-ep High: three distinct risky steps in 60 min on the endpoint [AIA-SEQ]`. Alert only.'}
+  AIA-SEQ-sl: {section: '#### Scheduled `AIA-SEQ-sl High` (any 3 of 9, per storyline)', text: 'Name / alert title: `AIA-SEQ-sl High: three distinct risky steps in 60 min on the storyline [AIA-SEQ]`. Alert only.'}
+invariant_relaxations:
+  - id: s1-ranked-cde-only-conflict
+    invariant: S2
+    variants: [ranked]
+    conflict_classes_within: [C, D, E]
+    allow: [isolate]
+    source: sentinelone/README.md
+    text: '**relaxed for conflicts made only of classes C, D and E**'
+    reason: 'S1 rule scopes key on groups, not tags: an agent sits in its highest-ranked matching dynamic group (A > B > C > D > E), so a C/D/E-only conflict lands in its top-ranked class and its AIA-03 / AIA-SEQ-c* C/D/E copy can network-quarantine it until a person fixes the tag; A/B-involving conflicts land in A/B (alert only). Same shape as the Defender NRT relaxation.'
+entries:
+  - id: s1-netq-cde
+    rules: [AIA-03, AIA-SEQ-c1, AIA-SEQ-c2, AIA-SEQ-c3]
+    modes: [full]
+    action: isolate
+    class_basis: landing
+    mechanism: 'networkQuarantine: true on the C / D / E copies (scope = that class dynamic group; a multi-tag device acts as its top-ranked group), Full only; undo: Connect to Network'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: sentinelone/README.md
+    text: '| C | alert | alert (isolation needs a human) | **`networkQuarantine: true`** on AIA-03 and AIA-SEQ-c1/c2/c3 |'
+    rule_source: sentinelone/aia_star_rules.md
+    binds: ['Full: `networkQuarantine: true` on the C, D and E copies only']
+    rule_text:
+      AIA-03: {section: '### AIA-03 High: machineKey / config-secret read under a web worker (KEY PROVEN)', text: '| Response | Full: `networkQuarantine: true` on the C, D and E copies only; A, B (+ Default Group) copies alert only; Audit / Contain-light: alert only |'}
+      AIA-SEQ-c1: {section: '#### Correlation `AIA-SEQ-c1 High`: objective {KEY, PRIVESC, PERSIST, IMPAIR} x staging {DOWNLOAD, DECODE, WRITE} x discovery {NETRECON, RECON, VERIFY}', text: '| Response | Full: `networkQuarantine: true` on the C, D and E copies only; A, B (+ Default Group) copies alert only; Audit / Contain-light: alert only |'}
+      AIA-SEQ-c2: {section: '#### Correlation `AIA-SEQ-c2 High`: {KEY .. WRITE} x {RECON} x {VERIFY}', text: '| Response | Full: `networkQuarantine: true` on the C, D and E copies only; A, B (+ Default Group) copies alert only; Audit / Contain-light: alert only |'}
+      AIA-SEQ-c3: {section: '#### Correlation `AIA-SEQ-c3 High`: {DOWNLOAD} x {DECODE, WRITE} x {NETRECON, RECON, VERIFY}', text: '| Response | Full: `networkQuarantine: true` on the C, D and E copies only; A, B (+ Default Group) copies alert only; Audit / Contain-light: alert only |'}

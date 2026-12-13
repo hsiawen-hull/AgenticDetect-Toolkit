@@ -1,0 +1,36 @@
+# Synthetic scenario (review 9, FortiSIEM finding: FortiEDR steps anchor the host-scoped IMPAIR). The worker runs
+# whoami (VERIFY), 10 min later an unsigned driver loads from a temp folder (anchored by the VERIFY in AIA-06's 30-min
+# window: IMPAIR), 20 min after the start the worker runs ipconfig (RECON): three distinct steps in 60 min, AIA-SEQ High
+# at the RECON. Before the fix the FortiSIEM AIA-06 anchor ignored the FortiEDR step incidents (AIA-SEQ-e*), so a
+# FortiEDR district stayed at two counted steps.
+id: atk49_step_then_anchored_impair_high
+kind: attack
+title: whoami, anchored temp-folder driver load (10 min), ipconfig (20 min) - VERIFY + IMPAIR + RECON, AIA-SEQ High
+provenance:
+  - 'review 9 (FortiSIEM report): FortiEDR feeder incidents as AIA-06 anchors'
+seed: 4949
+domain: corp.example.org
+assets:
+  - {host: web49, ip: 192.0.2.199, site: app49.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', ms_noise: false, step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 600, type: driver_load, path: 'C:\Windows\Temp\kd49.sys', signed: false, ms_noise: false, step: IMPAIR}
+  - {t: 1200, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', ms_noise: false, step: RECON}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all'}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr], strict: true}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  accepted:
+    - {detector: sigma, id: AIA-SEQ, reason: 'SPEC / sigma README: the host-scoped IMPAIR (an impairment anchored by another step in the 30 min before it) is not expressible in a Sigma correlation; Sigma counts lineage IMPAIR only, so this chain is two Sigma steps (Medium).'}
+    - {detector: 'emu:sentinelone', id: AIA-SEQ, reason: 'SPEC 2026-12-13 (SentinelOne): host-scoped IMPAIR is not a sequence step on S1 (its anchor is not expressible in a STAR rule); the driver load stays the AIA-06 Medium.'}
+  seq_high: {host: web49, at: 1200, tolerance: 1, via: [edr]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

@@ -1,0 +1,22 @@
+# BENIGN look-alike (review 6, LogScale finding 1 / class "anchors reused for AIA-06 = the full production
+# predicate incl. every exclusion"). The Tomcat service image (tomcat9.exe, a native worker) caches a compiled JSP under
+# work\Catalina inside a web-root path; ten minutes later an administrator turns real-time monitoring off for an
+# install. The AIA-04a alerts exclude Tomcat's compile output (LogScale, Falcon, Sigma did; Defender / Sentinel / FortiSIEM
+# now do too), but the LogScale AIA-06 anchor reproduced 04a without that exclusion, so the pair made AIA-06 High and
+# could contain the class C host. Nothing may fire anywhere.
+id: bn27_tomcat_compile_output_then_admin_tamper
+kind: benign
+title: Tomcat service writes a JSP into work\Catalina under a web root, admin disables real-time monitoring 10 min later
+seed: 2727
+domain: corp.example.org
+assets:
+  - {host: tc27, ip: 192.0.2.97, site: portal27.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\www\tomcat9\bin\tomcat9.exe', parent_image: services.exe, user: 'NT AUTHORITY\LOCAL SERVICE', cmdline: '"C:\www\tomcat9\bin\tomcat9.exe" //RS//Tomcat9'}
+  - {dt: 30, type: file_create, image: 'C:\www\tomcat9\bin\tomcat9.exe', path: 'C:\www\tomcat9\work\Catalina\localhost\portal\WEB-INF\tags\cache\header.jsp', size: 4096}
+  - {dt: 600, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'CORP\srvadmin', cmdline: 'powershell.exe -NoProfile -Command "Set-MpPreference -DisableRealtimeMonitoring $true"'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

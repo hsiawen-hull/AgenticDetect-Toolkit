@@ -1,0 +1,218 @@
+# review 3 (test lab T2): explicit inventory of every PRODUCTION rule that must have an emulation.
+# run_tests.py runs the scanners over the production rule files, then requires every found rule ID to have a row:
+# either `emulation: <file>` (the emulation must load and declare the rule, or a sub-rule of it, in RULES) or
+# `exempt: <reason>`. A production rule without a row, a missing / failing emulation, an undeclared rule or a stale
+# row (rule no longer in production) fails the run. Sigma and the analyzer run their real code, not emulations.
+# Granularity follows each production file: Defender '// ---- RULE' blocks, Sentinel rule files, LogScale query
+# headings and saved alert names, Falcon IOA rule rows, FortiSIEM rule headings / rule names (incl. Hunt reports).
+# 2026-12-13: every scanner also finds the sequence rule AIA-SEQ (SPEC "High = sequence"); each platform has a row for it.
+scanners:
+  defender:
+    - {files: 'microsoft/defender/aia_custom_detections.kql', regex: '^// ---- RULE (AIA-[0-9A-Z]+[a-z0-9]*)'}
+  sentinel:
+    - {files: 'microsoft/sentinel/rules/AIA-*.yaml', regex: '^(AIA-[0-9A-Z]+[a-z0-9]*)_', on: name}
+  logscale:
+    - {files: 'crowdstrike/aia_logscale.md', regex: '^#{2,3} (AIA-\d\d[a-z0-9]*|AIA-SEQ)\b'}
+    - {files: 'crowdstrike/aia_logscale.md', regex: '\*\*(AIA-\d\d[a-z0-9]*|AIA-SEQ) (?:Low|Medium|High)\*\*'}
+  falcon:
+    - {files: 'crowdstrike/falcon_custom_ioa.md', regex: '^\| `(AIA-\d\d[a-z0-9]*|AIA-SEQ) '}
+  fortisiem:
+    - {files: 'fortinet/fortisiem/aia_rules_fortisiem.md', regex: '^### (AIA-\d\d[a-z0-9]*|AIA-SEQ) '}
+    - {files: 'fortinet/fortisiem/aia_rules_fortisiem.md', regex: '`(AIA-\d\d[a-z0-9-]*|AIA-SEQ) (?:High|Medium|Low|Hunt|Booster)'}
+  # 2026-12-13: SentinelOne STAR rules (rule sections + the backticked sub-rule names) and FortiEDR scheduled queries
+  sentinelone:
+    - {files: 'sentinelone/aia_star_rules.md', regex: '^### (AIA-\d\d|AIA-SEQ) '}
+    - {files: 'sentinelone/aia_star_rules.md', regex: '`(AIA-\d\d[a-z]\d?|AIA-SEQ-[a-z0-9]+) (?:High|Medium|Low)'}
+  fortiedr:
+    - {files: 'fortinet/fortiedr/aia_fortiedr_queries.md', regex: '^### (AIA-\d\d|AIA-SEQ) '}
+    - {files: 'fortinet/fortiedr/aia_fortiedr_queries.md', regex: '`(AIA-\d\d[a-z]?) (?:High|Medium|Low)'}
+rules:
+  defender:
+    - {rule: AIA-01, emulation: defender_AIA-01.py}
+    - {rule: AIA-02, emulation: defender_AIA-02.py}
+    - {rule: AIA-03, emulation: defender_AIA-03.py}
+    - {rule: AIA-03e, emulation: defender_AIA-03e.py}
+    - {rule: AIA-04a, emulation: defender_AIA-04.py}
+    - {rule: AIA-04b, emulation: defender_AIA-04b.py}
+    - {rule: AIA-06, emulation: defender_AIA-06.py}
+    - {rule: AIA-08a, emulation: defender_AIA-08a.py}
+    - {rule: AIA-08b, emulation: defender_AIA-08b.py}
+    - {rule: AIA-11, emulation: defender_AIA-11.py}
+    - {rule: AIA-11o, emulation: defender_AIA-11o.py}
+    - {rule: AIA-12, emulation: defender_AIA-12.py}
+    - {rule: AIA-SEQ, emulation: defender_AIA-SEQ.py}
+    - {rule: AIA-14, emulation: defender_AIA-14.py}
+    - {rule: AIA-CONF, exempt: 'inventory-hygiene detection (device in two AIA class tags); raises no behaviour alert and drives no action. Conflict fail-closed behaviour is exercised through the ACT action gate (atk16, atk20)'}
+  sentinel:
+    - {rule: AIA-01, emulation: sentinel_AIA-01.py}
+    - {rule: AIA-02, emulation: sentinel_AIA-02.py}
+    - {rule: AIA-03a, emulation: sentinel_AIA-03a.py}
+    - {rule: AIA-03e, emulation: sentinel_AIA-03e.py}
+    - {rule: AIA-03b, emulation: sentinel_AIA-03b.py}
+    - {rule: AIA-04a, emulation: sentinel_AIA-04a.py}
+    - {rule: AIA-04b, emulation: sentinel_AIA-04b.py}
+    - {rule: AIA-05, emulation: sentinel_AIA-05.py}
+    - {rule: AIA-06, emulation: sentinel_AIA-06.py}
+    - {rule: AIA-07, emulation: sentinel_AIA-07.py}
+    - {rule: AIA-08, emulation: sentinel_AIA-08.py}
+    - {rule: AIA-08w, emulation: sentinel_AIA-08w.py}
+    - {rule: AIA-09, emulation: sentinel_AIA-09.py}
+    - {rule: AIA-10, emulation: sentinel_AIA-10.py}
+    - {rule: AIA-11, emulation: sentinel_AIA-11.py}
+    - {rule: AIA-12, emulation: sentinel_AIA-12.py}
+    - {rule: AIA-SCORE, emulation: sentinel_AIA-SCORE.py}
+    - {rule: AIA-SEQ, emulation: sentinel_AIA-SEQ.py}
+    - {rule: AIA-14, emulation: sentinel_AIA-14.py}
+  logscale:
+    - {rule: AIA-01, emulation: logscale_AIA-01.py}
+    - {rule: AIA-02, emulation: logscale_AIA-02.py}
+    - {rule: AIA-03, emulation: logscale_AIA-03.py}
+    - {rule: AIA-03e, emulation: logscale_AIA-03e.py}
+    - {rule: AIA-03w, emulation: logscale_AIA-03w.py}
+    - {rule: AIA-04, emulation: logscale_AIA-04.py}
+    - {rule: AIA-05, emulation: logscale_AIA-05.py}
+    - {rule: AIA-06, emulation: logscale_AIA-06.py}
+    - {rule: AIA-07, emulation: logscale_AIA-07.py}
+    - {rule: AIA-08, emulation: logscale_AIA-08.py}
+    - {rule: AIA-08w, emulation: logscale_AIA-08w.py}
+    - {rule: AIA-09, emulation: logscale_AIA-09.py}
+    - {rule: AIA-10, emulation: logscale_AIA-10.py}
+    - {rule: AIA-11, emulation: logscale_AIA-11.py}
+    - {rule: AIA-11o, emulation: logscale_AIA-11.py}
+    - {rule: AIA-12, emulation: logscale_AIA-12.py}
+    - {rule: AIA-13, emulation: logscale_AIA-13.py}
+    - {rule: AIA-SEQ, emulation: logscale_AIA-SEQ.py}
+    - {rule: AIA-14, emulation: logscale_AIA-14.py}
+  falcon:
+    - {rule: AIA-01a, emulation: falcon_AIA-01.py}
+    - {rule: AIA-01b, emulation: falcon_AIA-01.py}
+    - {rule: AIA-01c, emulation: falcon_AIA-01.py}
+    - {rule: AIA-02s, emulation: falcon_AIA-02s.py}
+    - {rule: AIA-03r1, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03r2, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03a, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03b, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03a2, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03b2, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03j1, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03j2, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03c1, emulation: falcon_AIA-03.py}
+    - {rule: AIA-03c2, emulation: falcon_AIA-03.py}
+    - {rule: AIA-04a, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04a2, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04b1, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04b2, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04c1, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04c2, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04d, emulation: falcon_AIA-04.py}
+    - {rule: AIA-04d2, emulation: falcon_AIA-04.py}
+    - {rule: AIA-06a, emulation: falcon_AIA-06.py}
+    - {rule: AIA-06b, emulation: falcon_AIA-06.py}
+    - {rule: AIA-06c, emulation: falcon_AIA-06.py}
+    - {rule: AIA-06d, emulation: falcon_AIA-06.py}
+    - {rule: AIA-12a, emulation: falcon_AIA-12.py}
+  fortisiem:
+    - {rule: AIA-01, emulation: fortisiem_AIA-01.py}
+    - {rule: AIA-01g, emulation: fortisiem_AIA-01.py}
+    - {rule: AIA-02, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02k, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02v, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02r, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02d, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02x, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02p, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-02i, emulation: fortisiem_AIA-02.py}
+    - {rule: AIA-03, emulation: fortisiem_AIA-03.py}
+    - {rule: AIA-03a, emulation: fortisiem_AIA-03.py}
+    - {rule: AIA-03e, emulation: fortisiem_AIA-03e.py}
+    - {rule: AIA-03n, exempt: 'hunting report only (AIA-03n Hunt, 2026-12-13: bare key-name substrings under the worker - e.g. MachineKeyMonitor.exe - are not a key read; no incident, no remediation)'}
+    - {rule: AIA-03b, exempt: 'hunting report only since review 4 (AIA-03b Hunt: 4104 carries only a reusable PID; no incident, no remediation)'}
+    - {rule: AIA-03c, emulation: fortisiem_AIA-03c.py}
+    - {rule: AIA-03c1, emulation: fortisiem_AIA-03c.py}
+    - {rule: AIA-04, emulation: fortisiem_AIA-04.py}
+    - {rule: AIA-04a, emulation: fortisiem_AIA-04.py}
+    - {rule: AIA-04b, emulation: fortisiem_AIA-04.py}
+    - {rule: AIA-04b2, emulation: fortisiem_AIA-04.py}
+    - {rule: AIA-04c, emulation: fortisiem_AIA-04.py}
+    - {rule: AIA-04j, exempt: 'hunting report only (AIA-04j Hunt, review 4: java/javaw page writes; Sysmon 11 has no command line to verify an app-server JVM; no incident)'}
+    - {rule: AIA-05, emulation: fortisiem_AIA-05.py}
+    - {rule: AIA-05a-ips, exempt: 'reads FortiGate IPS signature events (attackName AIA.WebShell.HeaderCmd); the lab generates no IPS logs (Level 2). Its quarantine side is modelled in action_model/fortisiem.yaml'}
+    - {rule: AIA-05a-ips2, exempt: 'reads FortiGate IPS rate-signature events; no IPS logs in the lab (Level 2). Quarantine modelled in action_model/fortisiem.yaml (fgt-ips-quarantine)'}
+    - {rule: AIA-05a1, emulation: fortisiem_AIA-05.py}
+    - {rule: AIA-05a-raw, exempt: 'hunting report only since review 6 (AIA-05a-raw Hunt: the raw IIS line cannot isolate a command header; no incident, no remediation)'}
+    - {rule: AIA-05b, exempt: 'hunting report only (AIA-05b Hunt: no incident, no remediation) since review 2; the "AIA-05b High" mention is the historical name'}
+    - {rule: AIA-05c, exempt: 'hunting report only (AIA-05c Hunt: no incident, no remediation)'}
+    - {rule: AIA-05d, exempt: 'OPTIONAL relationship rule (AIA-04a FileCreate FOLLOWED_BY a command request on the same host, 24 h) marked [ASSUMPTION] / skip-if-unsupported; its inputs are covered by fortisiem_AIA-04 and fortisiem_AIA-05'}
+    - {rule: AIA-05e1, emulation: fortisiem_AIA-05.py}
+    - {rule: AIA-05f1, emulation: fortisiem_AIA-05.py}
+    - {rule: AIA-05x, exempt: 'hunting report only (AIA-05x Hunt: encoded-character requests, no incident, no remediation)'}
+    - {rule: AIA-06, emulation: fortisiem_AIA-06.py}
+    - {rule: AIA-06s, emulation: fortisiem_AIA-06.py}
+    - {rule: AIA-07, emulation: fortisiem_AIA-07.py}
+    - {rule: AIA-07a, emulation: fortisiem_AIA-07.py}
+    - {rule: AIA-07b, exempt: 'reads FortiGate/PAN IPS exploit-signature events; no IPS logs in the lab (Level 2). Quarantine modelled in action_model/fortisiem.yaml (fgt-ips-quarantine)'}
+    - {rule: AIA-07c, emulation: fortisiem_AIA-07.py}
+    - {rule: AIA-07d, emulation: fortisiem_AIA-07.py}
+    - {rule: AIA-08, emulation: fortisiem_AIA-08.py}
+    - {rule: AIA-08w, emulation: fortisiem_AIA-08w.py}
+    - {rule: AIA-09, emulation: fortisiem_AIA-09.py}
+    - {rule: AIA-10, emulation: fortisiem_AIA-10.py}
+    - {rule: AIA-11, emulation: fortisiem_AIA-11.py}
+    - {rule: AIA-11n, emulation: fortisiem_AIA-11.py}
+    - {rule: AIA-11o, emulation: fortisiem_AIA-11o.py}
+    - {rule: AIA-12, emulation: fortisiem_AIA-12.py}
+    - {rule: AIA-14, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14c, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14s, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14p, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14l, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14f, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-14a, emulation: fortisiem_AIA-14.py}
+    - {rule: AIA-13, emulation: fortisiem_AIA-13.py}
+    - {rule: AIA-SEQ, emulation: fortisiem_AIA-SEQ.py}
+  sentinelone:
+    - {rule: AIA-01, emulation: sentinelone_AIA-01.py}
+    - {rule: AIA-02, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02k, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02v, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02r, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02d, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02x, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02p, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-02i, emulation: sentinelone_AIA-02.py}
+    - {rule: AIA-03, emulation: sentinelone_AIA-03.py}
+    - {rule: AIA-03e, emulation: sentinelone_AIA-03e.py}
+    - {rule: AIA-04, emulation: sentinelone_AIA-04.py}
+    - {rule: AIA-04a, emulation: sentinelone_AIA-04.py}
+    - {rule: AIA-04b, emulation: sentinelone_AIA-04.py}
+    - {rule: AIA-06, emulation: sentinelone_AIA-06.py}
+    - {rule: AIA-06a, emulation: sentinelone_AIA-06.py}
+    - {rule: AIA-06b, emulation: sentinelone_AIA-06.py}
+    - {rule: AIA-14, emulation: sentinelone_AIA-14.py}
+    - {rule: AIA-14c, emulation: sentinelone_AIA-14.py}
+    - {rule: AIA-14i, emulation: sentinelone_AIA-14.py}
+    - {rule: AIA-14p, emulation: sentinelone_AIA-14.py}
+    - {rule: AIA-14l, emulation: sentinelone_AIA-14.py}
+    - {rule: AIA-SEQ, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-c1, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-c2, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-c3, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-ep, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-sl, emulation: sentinelone_AIA-SEQ.py}
+    - {rule: AIA-SEQ-cap, exempt: 'coverage health check (scheduled PowerQuery, every 5 min over 75 min: step events / joined rows of the AIA-SEQ-ep query >= 800, or qualifying window ends >= 80 = "AIA-SEQ coverage degraded"); raises no behaviour alert and drives no action. review 12: its three parts are generated from the shipped AIA-SEQ-ep text (_s1.cap_from_seq), drift-bound in sentinelone_AIA-SEQ RULE_TEXT and parity-checked shipped-vs-shipped by S12c. The lab generates far fewer than 800 step events per run'}
+  fortiedr:
+    - {rule: AIA-01, emulation: fortiedr_AIA-01.py}
+    - {rule: AIA-02, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02v, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02n, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02r, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02d, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02x, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02p, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-02i, emulation: fortiedr_AIA-02.py}
+    - {rule: AIA-03, emulation: fortiedr_AIA-03.py}
+    - {rule: AIA-03s, emulation: fortiedr_AIA-03.py}
+    - {rule: AIA-04, emulation: fortiedr_AIA-04.py}
+    - {rule: AIA-04a, emulation: fortiedr_AIA-04.py}
+    - {rule: AIA-04b, emulation: fortiedr_AIA-04.py}
+    - {rule: AIA-SEQ, emulation: fortiedr_AIA-SEQ.py}

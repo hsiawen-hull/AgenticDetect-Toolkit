@@ -1,0 +1,35 @@
+# Synthetic scenario (design decision 2026-12-13, SPEC "High = sequence"). Observed-order in-process NemesIIS chain: the
+# marker probe answers 200 (VERIFY), MapPath runs inside w3wp (RECON) and WriteAllBytes writes a page (WRITE). The first two
+# leave no process at all - only the web log sees them; the page write is also an EDR file event. The sequence completes on
+# the THIRD distinct step (the EDR-evidenced page write), on the platforms that hold both the web log and the EDR rows
+# (Sentinel, LogScale, FortiSIEM). EDR-only platforms see one step (Medium).
+id: atk37_inprocess_marker_mappath_write
+kind: attack
+title: in-process (case-ordered) in-process sequence - marker 200 -> MapPath -> WriteAllBytes page; AIA-SEQ High on the third step (web + EDR)
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 3737
+domain: corp.example.org
+assets:
+  - {host: web37, ip: 192.0.2.137, site: print37.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  agent: 203.0.113.137
+events:
+  - {t: 0, type: web_request, src: agent, method: GET, uri: '/:”,1) #If P=0 End Sub Shared Sub New HttpContext.Current.Response.Headers(“X-Marker”)=“NEMESIIS-END” End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_x/default.aspx/', query: x, status: 200, ua: 'NemesIIS-Killworld-G1', bytes: 394, ms_noise: false, step: VERIFY}
+  - {t: 40, type: web_request, src: agent, method: GET, uri: '/:”,1) #If P=0 End Sub Shared Sub New HttpContext.Current.Response.Write(HttpContext.Current.Server.MapPath(“~”)) End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_x/default.aspx/', query: x, status: 200, ua: 'NemesIIS-Killworld-G1', bytes: 412, ms_noise: false, step: RECON}
+  - {t: 80, type: web_request, src: agent, method: GET, uri: '/:”,1) #If P=0 End Sub Shared Sub New System.IO.File.WriteAllBytes(HttpContext.Current.Server.MapPath(“~/k_37ab.aspx”), Convert.FromBase64String(HttpContext.Current.Request.Headers(“b”))) End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_x/default.aspx/', query: x, status: 200, ua: 'NemesIIS-Killworld-G1', bytes: 388, ms_noise: false, step: WRITE}
+  - {t: 80.3, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\k_37ab.aspx', size: 1668, ms_noise: false, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [web], strict: true}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+    - {id: AIA-05, confidence: High, via: [web]}
+  seq_high: {host: web37, at: 80.3, tolerance: 1, via: [web]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

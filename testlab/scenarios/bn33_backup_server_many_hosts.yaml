@@ -1,0 +1,38 @@
+# Synthetic benign scenario (design addition 2026-12-13: NETRECON exclusions). The backup server (inventory role
+# management, allowlisted) connects to 40 internal hosts on 445 within 3 minutes, and the monitoring poller checks 20
+# ports on one host. Allowlisted / scanner / management sources never produce a NETRECON step: nothing fires.
+id: bn33_backup_server_many_hosts
+kind: benign
+title: 'Backup server (management role, allowlisted) connects to 40 hosts on 445 in 3 min - no NETRECON, nothing fires'
+provenance:
+  - 'synthetic (design addition 2026-12-13: allowlist district scanners / monitoring / backup / management servers)'
+seed: 3333
+domain: corp.example.org
+assets:
+  - {host: bak33, ip: 192.0.2.233, class: D, role: server, os: WindowsServer2022, inventory_role: management}
+allowlist: [192.0.2.233]
+events:
+  - t: 0
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: '192.0.2.1${n}'
+    dst_port: 445
+    app: ms-ds-smb
+    bytes_out: 5242880
+    bytes_in: 40960
+    repeat: 40
+    every: 4
+    jitter: 1
+  - t: 20
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: 192.0.2.60
+    dst_port: '${p}'
+    repeat: 20
+    every: 2
+    vary:
+      p: [135, 139, 445, 3389, 5985, 5986, 22, 1433, 389, 636, 88, 53, 80, 443, 8080, 9392, 9401, 10005, 10006, 6160]
+expected:
+  aia: []
+  not_expected: [AIA-14, AIA-SEQ]
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]

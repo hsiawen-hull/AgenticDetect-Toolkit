@@ -1,0 +1,35 @@
+# Synthetic scenario (review 12, 2026-12-13: a repeated step must not hide a valid sliding-window chain). VERIFY at
+# min 0 and again at min 12, RECON at min 30, WRITE at min 65 (t = 0 / 720 / 1800 / 3900 s). The window ending at the WRITE
+# (min 5..65) holds VERIFY (min 12), RECON and WRITE = three distinct steps in 53 min: AIA-SEQ High at the WRITE on every
+# EDR platform. A scheduler that groups each step over its whole lookback and compares the OLDEST with the NEWEST event
+# sees VERIFY from min 0 (span 65 min) and suppresses the High (the round-12 finding on the SentinelOne scheduled rules).
+id: atk63_seq_repeated_step_sliding_window
+kind: attack
+title: 'VERIFY at 0 and 12 min, RECON at 30, WRITE at 65 - the 53-min chain (12..65) is AIA-SEQ High despite the min-0 VERIFY'
+provenance:
+  - 'synthetic (review 12: sliding per-host window, latest occurrence of each step inside the window)'
+seed: 6363
+domain: corp.example.org
+assets:
+  - {host: web63, ip: 192.0.2.167, site: apps63.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 720, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 1800, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub\wwwroot', step: RECON, ms_noise: false}
+  - {t: 3900, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\st63.aspx', size: 1544, step: WRITE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr], strict: true}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  seq_high: {host: web63, at: 3900, tolerance: 1, via: [edr]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

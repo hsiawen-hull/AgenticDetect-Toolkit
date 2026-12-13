@@ -1,0 +1,36 @@
+# BENIGN-shaped (review 3, cross-cutting rule 6: AIA-09 sequence). One 404, then a 200 on an exploit-like
+# path, then 49 more distinct 404s at a steady 2 s cadence. The qualifying sweep (>= 50 distinct paths, >= 80% 4xx)
+# only COMPLETES at the 50th 404, after the 200: the 200 does not follow the sweep, so there is no AIA-09 (a rule
+# that compares the 200 with the FIRST 4xx would fire). Nothing may fire.
+id: bn19_404_200_then_49_404s
+kind: benign
+title: 404, then 200 on an exploit-like path, then 49 more 404s - the 200 precedes sweep completion (no AIA-09)
+seed: 2919
+domain: corp.example.org
+assets:
+  - {host: web29, ip: 192.0.2.79, site: apps29.example.org, class: C, role: iis, os: WindowsServer2016}
+actors:
+  c: 203.0.113.219
+events:
+  - {t: 0, type: web_request, src: c, method: GET, uri: /old0/readme.txt, status: 404, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 1245}
+  - {t: 2, type: web_request, src: c, method: GET, uri: /backup/site.bak, status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 1840221}
+  - t: 4
+    type: web_request
+    src: c
+    method: GET
+    uri: '/${d}${i}/${f}'
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 1245
+    repeat: 49
+    every: 2
+    jitter: 0.15
+    vary:
+      d: [admin, backup, old, test, dev, staging, cms]
+      f: [login.php, index.aspx, config.inc, upload.ashx, install.php]
+expected:
+  aia: []
+  never_block: [203.0.113.219]
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

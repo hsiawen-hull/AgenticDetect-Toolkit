@@ -1,0 +1,22 @@
+# BENIGN look-alike: a developer publishes the site with Web Deploy. The Web Management Service (WMSvc) writes .aspx,
+# web.config and bin\*.dll into the web root; the app domain restarts and recompiles.
+id: bn02_webdeploy_publish
+kind: benign
+title: Web Deploy (msdeploy / WMSvc) publishes .aspx and web.config into the web root
+seed: 2002
+domain: corp.example.org
+assets:
+  - {host: web02, ip: 192.0.2.11, site: apps.example.org, class: C, role: iis, os: WindowsServer2016}
+actors:
+  devbox: 198.51.100.40
+events:
+  - {t: 0, type: web_request, src: devbox, method: POST, uri: /msdeploy.axd, query: 'site=Default+Web+Site', dst_port: 8172, status: 200, ua: 'Microsoft WebDeploy/3.6', username: 'EXAMPLE\deploy-svc', bytes: 820, repeat: 4, every: 3, jitter: 1}
+  - {t: 1, type: process_create, image: WMSvc.exe, parent_image: services.exe, user: 'NT SERVICE\WMSvc', cmdline: 'C:\Windows\system32\inetsrv\WMSvc.exe'}
+  - {dt: 2, type: file_create, image: WMSvc.exe, path: 'C:\inetpub\wwwroot\${f}', size: 4096, repeat: 6, every: 0.2, vary: {f: [Default.aspx, Login.aspx, Account\Manage.aspx, Handlers\Upload.ashx, web.config, bin\ExampleApp.dll]}}
+  - {dt: 2, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\3c4d5e6f\7a8b9c0d\App_Web_${hex:8}.dll', size: 24576}
+  - {dt: 0.5, type: web_request, src: devbox, method: GET, uri: /Default.aspx, status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 18000}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

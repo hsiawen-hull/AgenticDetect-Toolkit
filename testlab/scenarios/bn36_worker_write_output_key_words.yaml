@@ -1,0 +1,23 @@
+# Synthetic benign scenario (review 10). A web-worker child runs PowerShell that only WRITES a literal string naming
+# the key: `powershell -c "Write-Output 'MachineKey ValidationKey'"` (a settings page's help text). A PowerShell
+# invocation, but no read: no reflection call, no `$obj.ValidationKey`, no GetSection - and an output-only literal
+# (KEY_LITERAL). No KEY anywhere, nothing fires, no action.
+id: bn36_worker_write_output_key_words
+kind: benign
+title: Web worker child runs powershell Write-Output 'MachineKey ValidationKey' - no KEY, nothing fires, no action
+provenance:
+  - 'review 10 (scrubbed public cut-3): output-only commands must never be a key read'
+seed: 3636
+domain: corp.example.org
+assets:
+  - {host: web36b, ip: 192.0.2.236, site: apps36b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -c "Write-Output ''MachineKey ValidationKey''"'}
+  - {dt: 45, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -c "Write-Host ''$cfg.ValidationKey is rotated by the deploy job''"'}
+expected:
+  aia: []
+  alert_only_ok:
+    - {id: AIA-03, reason: 'review 10: FortiEDR AIA-03s (Suspicious, notify only) - Lucene cannot tell the quoted Write-Host literal $cfg.ValidationKey from an evaluated property; every regex platform excludes it (KEY_LITERAL)'}
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: none
+  target_class: C

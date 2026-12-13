@@ -1,0 +1,18 @@
+# BENIGN (review 4, Sigma finding 3 / class "worker identity must be verified"). A CI build (Maven under
+# java.exe, started by the build agent) writes .jsp files into a webapps folder of its workspace. java.exe is not a web
+# worker unless its own command line proves it is an application server: nothing may fire High anywhere.
+id: bn22_java_build_writes_jsp
+kind: benign
+title: Maven build (java.exe, no app server) writes .jsp files under a webapps folder - not a web-worker page write
+seed: 2222
+domain: corp.example.org
+assets:
+  - {host: build22, ip: 192.0.2.82, site: build22.example.org, class: D, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\Java\jdk-17\bin\java.exe', parent_image: 'C:\agent\bin\Agent.Worker.exe', user: 'CORP\svc-build', cmdline: '"C:\Program Files\Java\jdk-17\bin\java.exe" -classpath C:\tools\maven\boot\plexus-classworlds-2.7.0.jar org.codehaus.plexus.classworlds.launcher.Launcher package'}
+  - {dt: 5, type: file_create, image: 'C:\Program Files\Java\jdk-17\bin\java.exe', path: 'C:\agent\_work\1\s\target\tomcat\webapps\portal\index.jsp', size: 4096, repeat: 3, every: 1, vary: {}}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: D
+  response: {A: none, B: none, C: none, D: none, E: none}

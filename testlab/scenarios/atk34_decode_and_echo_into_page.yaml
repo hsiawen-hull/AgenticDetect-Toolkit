@@ -1,0 +1,33 @@
+# Synthetic scenario (review 6, positive control for "page-write High needs the page to be the actual
+# destination"). Through a web shell the worker writes two pages the parsed-destination forms must still see: PowerShell
+# Set-Content -Path <page> with a FromBase64String value, and cmd's echo with a > redirection into a page. The page is
+# the output destination in both, so AIA-04 stays High on every EDR platform (and the writes themselves fire AIA-04a /
+# Falcon 04c from the file events).
+id: atk34_decode_and_echo_into_page
+kind: attack
+title: Web-shell worker writes pages via Set-Content -Path (FromBase64String) and echo > page
+provenance:
+  - 'public: NemesIIS / ARTEX follow-on reporting (base64-staged .aspx drops through the worker); review 6 Sentinel/Defender finding 1'
+seed: 3434
+domain: corp.example.org
+assets:
+  - {host: web34, ip: 192.0.2.84, site: portal34.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Portal', cmdline: 'powershell.exe -nop -c "Set-Content -Path C:\inetpub\wwwroot\portal\up.aspx -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''PCVAIFBhZ2UgTGFuZ3VhZ2U9IkMjIiAlPg=='')))"', step: DECODE}
+  - {dt: 0.4, type: file_create, image: powershell.exe, path: 'C:\inetpub\wwwroot\portal\up.aspx', size: 1536}
+  - {dt: 5, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Portal', cmdline: 'cmd.exe /c echo ^<%@ Page Language="C#" %^> > C:\inetpub\wwwroot\portal\up2.aspx', step: WRITE}
+  - {dt: 0.1, type: file_create, image: cmd.exe, path: 'C:\inetpub\wwwroot\portal\up2.aspx', size: 64}
+expected:
+  aia:
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  # 2026-12-13 (SPEC "High = sequence"): DECODE + WRITE = two distinct steps -> Medium step signals; Falcon page-write Block stays T0
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

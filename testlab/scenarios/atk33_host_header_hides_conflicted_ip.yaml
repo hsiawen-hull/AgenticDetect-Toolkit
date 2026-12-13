@@ -1,0 +1,48 @@
+# Synthetic scenario (review 5, alias resolution). The server's ADDRESS is listed in two classes (C and D); the
+# attacker sends an unknown Host header (not in the inventory) with every request. A target resolved from the Host
+# header alone looks untagged (= B) and the source could be blocked; resolving the host name AND the server IP together
+# (s-ip; memberships combined) gives a conflict: detections fire, no block / quarantine anywhere (notify only).
+id: atk33_host_header_hides_conflicted_ip
+kind: attack
+title: Unknown Host header in front of a C+D server address - aliases combined, conflict, no automated action
+provenance:
+  - 'review 5 (analyzer IIS parser kept cs-host OR s-ip: the Host header hid the conflicted address)'
+seed: 3333
+domain: corp.example.org
+assets:
+  - host: app33
+    ip: 192.0.2.83
+    class: [C, D]
+    role: iis
+    os: WindowsServer2019
+actors:
+  agent: 203.0.113.233
+events:
+  - t: 0
+    type: web_request
+    src: agent
+    method: GET
+    uri: /uploads/u.aspx
+    query: 'cmd=${c}'
+    host_header: unknown33.example.net
+    status: 200
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 980
+    repeat: 3
+    every: 40
+    jitter: 2
+    vary:
+      c: [whoami, 'ipconfig /all', 'net user']
+expected:
+  aia:
+    - {id: AIA-05, confidence: High, via: [web]}
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]
+  never_block: [203.0.113.233]
+  top_confidence: High
+  target_class: X
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

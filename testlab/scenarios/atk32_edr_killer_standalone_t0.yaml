@@ -1,0 +1,38 @@
+# Synthetic scenario (review 4, test lab finding 1 / design decision 2026-12-12). A known EDR-killer tool runs
+# on a class E workstation and on a class B server with NO prior AIA-01..05 detection. Falcon IOA AIA-06c is Medium and
+# KILLS the tool (approved T0 prevention, incl. class E in Full) - the action model must now see that kill
+# (exact subrule ID AIA-06c) and the invariants must accept it only as T0; nothing may isolate, quarantine or block
+# (no anchor = never containment). The anchored AIA-06 rules (Defender, Sentinel, LogScale) have no anchor and stay
+# silent by design (accepted); FortiSIEM 06s is the Medium standalone form.
+id: atk32_edr_killer_standalone_t0
+kind: attack
+title: EDR-killer tool on a class E workstation and a class B server, no anchor - Falcon Medium kill (T0) only, no containment
+provenance:
+  - 'public: EDRKillShifter / AuKill reporting (known EDR-killer names); review 4 test lab finding 1'
+seed: 3232
+domain: corp.example.org
+assets:
+  - {host: ws32, ip: 192.0.2.92, class: E, role: workstation, os: Windows11}
+  - {host: app32, ip: 192.0.2.93, site: app32.example.org, class: B, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, host: ws32, type: process_create, image: 'C:\Users\Public\EDRKillShifter.exe', parent_image: explorer.exe, user: 'CORP\jdoe', cmdline: 'C:\Users\Public\EDRKillShifter.exe -k', step: IMPAIR}
+  - {t: 30, host: app32, type: process_create, image: 'C:\ProgramData\EDRKillShifter.exe', parent_image: services.exe, cmdline: 'C:\ProgramData\EDRKillShifter.exe', step: IMPAIR}
+expected:
+  aia:
+    - {id: AIA-06, confidence: Medium, via: [edr], strict: true}
+  accepted:
+    - {detector: 'emu:sentinelone', id: AIA-06, reason: '2026-12-13: SentinelOne AIA-06a/06b are correlation rules that need a step of the endpoint before the impairment (SPEC AIA-06 anchor) - a standalone EDR-killer has none: silent by design, like Defender / Sentinel / LogScale.'}
+    - {detector: 'emu:defender', id: AIA-06, reason: 'review 4: Defender AIA-06 needs an actual High endpoint anchor on the host (SPEC AIA-06); a standalone EDR-killer has none - silent by design. 2026-12-12.'}
+    - {detector: 'emu:def-nrt', id: AIA-06, reason: 'review 4: Defender AIA-06 needs an actual High endpoint anchor on the host (SPEC AIA-06); a standalone EDR-killer has none - silent by design. 2026-12-12.'}
+    - {detector: 'emu:sentinel', id: AIA-06, reason: 'review 4: Sentinel AIA-06 needs an anchor (SPEC AIA-06) - silent by design. 2026-12-12.'}
+    - {detector: 'emu:logscale', id: AIA-06, reason: 'review 4: LogScale AIA-06 needs an anchor (SPEC AIA-06) - silent by design. 2026-12-12.'}
+    - {detector: 'sigma', id: AIA-06, reason: 'review 4: no Sigma AIA-06 rule for a standalone EDR-killer - silent by design. 2026-12-12.'}
+  forbid_actions: [isolate, quarantine, block, block-hold]
+  top_confidence: Medium
+  target_class: E
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

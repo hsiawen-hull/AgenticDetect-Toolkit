@@ -1,0 +1,32 @@
+# BENIGN look-alike (review 1): a NEW health page deployed by Web Deploy and polled by the load balancer every
+# 2 s (empty UA) and an uptime monitor every 30 s - new page + machine tempo, but no command content - plus single,
+# ordinary browser requests to application pages that live in upload-/media-like folders (/files/report.aspx,
+# /Uploads/Viewer.aspx, /media/gallery.aspx). None of this may fire High anywhere; a path-only or new-page-at-tempo
+# signal is not execution evidence (and must not block the load balancer or a visitor).
+id: bn12_new_health_page_and_app_pages
+kind: benign
+title: New health page polled every 2 s after a deploy + single visits to app pages under files/Uploads/media
+seed: 2012
+domain: corp.example.org
+assets:
+  - {host: web06, ip: 192.0.2.40, site: status.example.org, class: B, role: iis, os: WindowsServer2022}
+actors:
+  lb: 192.0.2.2
+  monitor: 198.51.100.21
+  devbox: 198.51.100.40
+  visitor: 198.51.100.55
+events:
+  - {t: 0, type: process_create, image: WMSvc.exe, parent_image: services.exe, user: 'NT SERVICE\WMSvc', cmdline: 'C:\Windows\system32\inetsrv\WMSvc.exe'}
+  - {dt: 1, type: web_request, src: devbox, method: POST, uri: /msdeploy.axd, query: 'site=Default+Web+Site', dst_port: 8172, status: 200, ua: 'Microsoft WebDeploy/3.6', username: 'EXAMPLE\deploy-svc', bytes: 820}
+  - {dt: 1, type: file_create, image: WMSvc.exe, path: 'C:\inetpub\wwwroot\status\health.aspx', size: 2048}
+  - {dt: 2, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\App_Web_${hex:8}.dll', size: 12288}
+  - {t: 5, type: web_request, src: lb, method: GET, uri: /status/health.aspx, query: 'probe=lb', status: 200, ua: '', bytes: 64, dst_port: 80, repeat: 400, every: 2, jitter: 0.05}
+  - {t: 7, type: web_request, src: monitor, method: GET, uri: /status/health.aspx, status: 200, ua: 'ExampleUptime/2.1 (+https://status.example.com/bot)', bytes: 120, repeat: 25, every: 30, jitter: 0.5}
+  - {t: 60, type: web_request, src: visitor, method: GET, uri: /files/report.aspx, query: 'id=42', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 18200}
+  - {dt: 25, type: web_request, src: visitor, method: GET, uri: /Uploads/Viewer.aspx, query: 'doc=minutes-2026-11', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 9100}
+  - {dt: 30, type: web_request, src: visitor, method: GET, uri: /media/gallery.aspx, status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 22400}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

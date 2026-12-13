@@ -1,0 +1,23 @@
+# BENIGN look-alike: the nightly backup agent copies the web root (incl. web.config and .aspx) to the backup volume and
+# exports the IIS configuration with a PowerShell script that reads web.config.
+id: bn04_backup_agent_webconfig
+kind: benign
+title: Backup agent reads/copies web.config and .aspx files; config-export script mentions machineKey
+seed: 2004
+domain: corp.example.org
+assets:
+  - {host: web03, ip: 192.0.2.12, site: portal.example.org, class: B, role: iis, os: WindowsServer2022}
+  - {host: bkp01, ip: 192.0.2.60, class: D, role: server, os: WindowsServer2022}
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\ExampleBackup\bkagent.exe', parent_image: services.exe, user: 'NT AUTHORITY\SYSTEM', cmdline: '"C:\Program Files\ExampleBackup\bkagent.exe" --job nightly-web'}
+  - {dt: 3, type: process_create, image: robocopy.exe, parent_image: bkagent.exe, cmdline: 'robocopy.exe C:\inetpub\wwwroot \\bkp01\web$\portal *.* /MIR /R:1 /W:1 /NP /LOG:C:\ProgramData\ExampleBackup\logs\web.log'}
+  - {dt: 0.5, type: network_conn, image: robocopy.exe, dst: 192.0.2.60, dst_port: 445, app: ms-ds-smb, remote_ip_type: Private, bytes_out: 5242880, bytes_in: 40960}
+  - {dt: 2, type: file_create, image: robocopy.exe, path: 'D:\Staging\wwwroot\${f}', size: 4096, repeat: 4, every: 0.1, vary: {f: [web.config, Default.aspx, Login.aspx, bin\Portal.dll]}}
+  - {dt: 5, type: process_create, image: powershell.exe, parent_image: bkagent.exe, cmdline: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\ExampleBackup\scripts\Export-IisConfig.ps1" -Include web.config,applicationHost.config -Out D:\Staging\iisconfig -MaskKeys machineKey,connectionStrings'}
+  - {dt: 2, type: process_create, image: appcmd.exe, parent_image: powershell.exe, cmdline: 'C:\Windows\system32\inetsrv\appcmd.exe list config "Default Web Site" -section:system.web/machineKey /xml'}
+  - {dt: 1, type: file_create, image: powershell.exe, path: 'D:\Staging\iisconfig\web.config.xml', size: 12288}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

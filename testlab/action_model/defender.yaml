@@ -1,0 +1,117 @@
+# Defender XDR ACTUAL configured actions (review 3, test lab T1; response variants 2026-12-12), from
+# microsoft/defender/README.md §3 / §3a and the ACTION GATE + RESPONSE VARIANTS header of microsoft/defender/aia_custom_detections.kql.
+# Defender ships Audit and Full only: no entry lists audit or contain-light (a district in Contain-light elsewhere keeps
+# its Defender instances alert-only). Medium / Low rules (AIA-01/02/04a/04b/06 step signals, AIA-08a/08b/11/11o/12) carry no device action. Defender has
+# no automated IP block (indicators are set by hand, README §4) and no kill action.
+#
+# Two response variants (design decision 2026-12-12; the district chooses, DEFAULT = strict). run_tests.py evaluates each
+# variant as its own detector (--defender-variant strict|nrt|both, default both):
+#   strict  every device action on an hourly "<rule>-ACT-<class>" instance whose query ends with the ACTION GATE
+#           (exactly one class tag, no AIA-Conflict tag, device group agrees): class X (conflict) never matches.
+#   nrt     the Continuous instances of AIA-03 (KEY) act for classes C/D/E with NO gate: the device-group ranking
+#           (AIA-Conflict > A > B > C > D > E) puts a multi-tag device in its SAFEST class. Entries with
+#           `class_basis: landing` match on that landing class (the lab models the worst case: the window before the
+#           device is tagged AIA-Conflict). AIA-SEQ (hourly) stays gated in nrt too.
+# 2026-12-13 (SPEC "High = sequence"): device actions ONLY on AIA-SEQ (>= 3 distinct steps / 60 min; gated, both variants;
+# quarantine FILE-SAFE rows only) and AIA-03 (KEY). AIA-01/02/04a/04b/06 are Medium step signals: notify_only.
+# Design decisions (2026-12-12, confirmed after review 4 - decided, not open): quarantine on class C/D High
+# (and A/B High through the gate); in the NRT variant A/B quarantine stays on the hourly gated -ACT- instances.
+# review 4: every entry is bound to EACH rule's own header in the KQL file (rule_text: Response / Variant line).
+# `variants` on an entry = the variants it applies to. The one relaxation of a fixed safety invariant is listed under
+# `invariant_relaxations` (run_tests.py refuses any relaxation that names class A or B, or any action other than
+# isolate / quarantine).
+platform: defender
+note: 'strict (default): every device action behind the hourly action gate; nrt: C/D/E Continuous instances act on the landing class (ranked groups); no block, no kill'
+variants:
+  - {id: strict, default: true, detector: 'emu:defender'}
+  - {id: nrt, default: false, detector: 'emu:def-nrt'}
+notify_only_source: microsoft/defender/aia_custom_detections.kql
+notify_only:
+  AIA-01: {section: '// ---- RULE AIA-01 | Marker-token command under a web worker', text: 'MEDIUM profile (VERIFY step signal, 2026-12-13): notify only, no device action in any variant.', until: '// QUERY:'}
+  AIA-02: {section: '// ---- RULE AIA-02 | Risky step under a web worker (step signal)', text: 'MEDIUM profile (step signal, 2026-12-13): notify only, no device action in any variant.', until: '// QUERY:'}
+  # review 11 (design decision 2026-12-13): KEY EXPRESSION (PowerShell key expression) = High, page only, never an action (S14)
+  AIA-03e: {section: '// ---- RULE AIA-03e | machineKey / secret expression in a PowerShell command (KEY EXPRESSION, page only)', text: 'HIGH severity, PAGE ONLY: no device action in any variant (KEY EXPRESSION never acts alone, review 11).', until: '// QUERY:'}
+  AIA-04a: {section: '// ---- RULE AIA-04a | Web worker wrote a script page', text: 'MEDIUM profile (WRITE step signal, 2026-12-13): notify only, no device action in any variant.', until: '// QUERY:'}
+  AIA-04b: {section: '// ---- RULE AIA-04b | certutil/base64 decode or echo into a script page', text: 'MEDIUM profile (DECODE / WRITE step signal, 2026-12-13): notify only, no device action in any variant.', until: '// QUERY:'}
+  AIA-06: {section: '// ---- RULE AIA-06 | Defence impairment within 30 min of a step signal (IMPAIR step)', text: 'MEDIUM profile (IMPAIR step signal, 2026-12-13): notify only, no device action in any variant.', until: '// QUERY:'}
+  AIA-08a: {section: '// ---- RULE AIA-08a | App_Web page source generated but never compiled or run (reached the code)', text: 'MEDIUM profile: notify only, no device action.', until: '// QUERY:'}
+  AIA-08b: {section: '// ---- RULE AIA-08b | AV exploit detection inside the web worker', text: 'MEDIUM profile: notify only.', until: '// QUERY:'}
+  AIA-11: {section: '// ---- RULE AIA-11 | Known agentic infrastructure seen by a device - inbound / other (optional KQL)', text: 'LOW profile: no device action.', until: '// QUERY:'}
+  AIA-11o: {section: '// ---- RULE AIA-11o | Server connects OUT to known agentic infrastructure (optional KQL)', text: 'MEDIUM profile: notify (A: page).', until: '// QUERY:'}
+  AIA-12: {section: '// ---- RULE AIA-12 | Server talks to LLM APIs or resellers', text: 'MEDIUM profile: notify only.', until: '// QUERY:'}
+  AIA-14: {section: '// ---- RULE AIA-14 | Server conducts internal network / identity reconnaissance (NETRECON step signal)', text: 'MEDIUM profile: notify / page only, no device action in any variant', until: '// QUERY:'}
+  AIA-CONF: {section: '// ---- RULE AIA-CONF | Device in more than one AIA asset class (fail-closed check)', text: 'NONE in any mode (alert only).', until: '// QUERY:'}
+invariant_relaxations:
+  - id: nrt-cde-only-conflict
+    invariant: S2
+    variants: [nrt]
+    conflict_classes_within: [C, D, E]
+    allow: [isolate]
+    source: microsoft/defender/README.md
+    text: '**relaxed for conflicts made only of classes C, D and E**'
+    reason: 'NRT rules cannot join DeviceInfo; a C/D/E-only conflict lands in its top-ranked class instance of AIA-03 (KEY, the only Continuous rule with a device action since 2026-12-13) and is isolated until tagged AIA-Conflict (design decision 2026-12-12). A/B-involving conflicts stay notify only; AIA-SEQ is hourly and always gated.'
+entries:
+  # ---- strict (default): AIA-03 Continuous rule, actions on its gated -ACT- copies ---------------------------------
+  - id: def-isolate-cde-03
+    rules: [AIA-03]
+    variants: [strict]
+    modes: [full]
+    action: isolate
+    mechanism: 'AIA-03-ACT-<C|D|E> instance: Isolate device (C: + collect investigation package), behind the ACTION GATE'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: microsoft/defender/README.md
+    text: '**Isolate device** (and Collect package for C) on the **C, D and E** instances only. Never on A or B (Ungrouped = B).'
+    rule_source: microsoft/defender/aia_custom_detections.kql
+    binds: ['STRICT (default): actions only on -ACT-<class> (hourly, ACTION GATE).']
+    rule_text:
+      AIA-03: {section: '// ---- RULE AIA-03 | machineKey / secret extraction', text: 'STRICT (default): actions only on -ACT-<class> (hourly, ACTION GATE).', until: '// QUERY:'}
+  # ---- both variants: AIA-SEQ is hourly and keeps the gate -----------------------------------------------------------
+  - id: def-isolate-cde-seq
+    rules: [AIA-SEQ]
+    variants: [strict, nrt]
+    modes: [full]
+    action: isolate
+    mechanism: 'AIA-SEQ-ACT-<C|D|E> instance (hourly rule): Isolate device (C: + collect package), behind the ACTION GATE in both variants'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: microsoft/defender/aia_custom_detections.kql
+    text: '// Variant:       both variants: actions only on -ACT-<class> (hourly rule, ACTION GATE kept in NRT too; README §3a).'
+    rule_source: microsoft/defender/aia_custom_detections.kql
+    binds: ['both variants: actions only on -ACT-<class> (hourly rule, ACTION GATE kept in NRT too; README §3a).']
+    rule_text:
+      AIA-SEQ: {section: '// ---- RULE AIA-SEQ | Three or more distinct risky steps on one device within 60 min (High = sequence)', text: 'both variants: actions only on -ACT-<class> (hourly rule, ACTION GATE kept in NRT too; README §3a).', until: '// QUERY:'}
+  - id: def-quarantine-seq-filesafe
+    rules: [AIA-SEQ]
+    variants: [strict, nrt]
+    modes: [full]
+    action: quarantine
+    mechanism: 'AIA-SEQ-ACT-<A|B|C|D> instance with | where isnotempty(SHA1) after the gate: Quarantine file (the page a WRITE / DECODE step of the sequence wrote)'
+    when: {confidence: [High], via: [edr], class: [A, B, C, D], file_safe: [true]}
+    source: microsoft/defender/README.md
+    text: '**Quarantine file** only on the AIA-SEQ FILE-SAFE rows (non-empty `SHA1` = the page the sequence wrote) on the **A, B, C and D** `-ACT-` instances'
+    rule_source: microsoft/defender/aia_custom_detections.kql
+    binds: ['FILE-SAFE']
+    rule_text:
+      AIA-SEQ: {section: '// ---- RULE AIA-SEQ | Three or more distinct risky steps on one device within 60 min (High = sequence)', text: 'HIGH profile, FILE-SAFE only on rows with a non-empty SHA1', until: '// QUERY:'}
+  - id: def-action-gate
+    rules: []
+    variants: [strict, nrt]
+    modes: [full]
+    action: notify
+    mechanism: 'documentation entry: the ACTION GATE that every gated action depends on (matches no alert)'
+    source: microsoft/defender/aia_custom_detections.kql
+    text: '| where VerifiedClass == "__AIA_INSTANCE_CLASS__"'
+  # ---- nrt (ranked groups): only AIA-03 Continuous C/D/E acts ungated -------------------------------------------------
+  - id: def-nrt-isolate-cde-03
+    rules: [AIA-03]
+    variants: [nrt]
+    class_basis: landing
+    modes: [full]
+    action: isolate
+    mechanism: 'Continuous AIA-03-<C|D|E> instance, no gate: Isolate device (C: + collect package); a multi-tag device acts as its top-ranked (landing) class'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: microsoft/defender/aia_custom_detections.kql
+    text: '//   NRT (ranked groups) device actions on the Continuous (NRT) instances of AIA-03 (KEY PROVEN) for classes C, D and E'
+    rule_source: microsoft/defender/aia_custom_detections.kql
+    binds: ['NRT: actions on the C/D/E instances of this']
+    rule_text:
+      AIA-03: {section: '// ---- RULE AIA-03 | machineKey / secret extraction', text: 'NRT: actions on the C/D/E instances of this', until: '// QUERY:'}

@@ -1,0 +1,45 @@
+# Synthetic scenario (design decision 2026-12-13 A). A systematic sweep of 60 distinct paths (all 404, 2 s apart)
+# from t = 240 s to t = 358 s straddles the 5-min clock boundary at 300 s, then a 200 on an exploit-like path. A fixed
+# 5-min bucket splits the sweep 30 / 30 (< 50 paths each): no AIA-09. The sliding 5-min window (keyed on the source AND
+# the server that logged it) holds all 60: AIA-09 Medium. The probes are FINGERPRINT activity against this host.
+id: atk51_sweep_straddles_5min_bucket
+kind: attack
+title: 'Sweep of 60 paths straddling a 5-min clock boundary, then an exploit-like 200 - AIA-09 on a sliding per-host window'
+provenance:
+  - 'synthetic (design decision 2026-12-13: per-host sliding windows; S13 behavioural check)'
+seed: 5151
+domain: corp.example.org
+assets:
+  - {host: web51, ip: 192.0.2.151, site: athletics51.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  sweeper: 203.0.113.151
+events:
+  - t: 240
+    type: web_request
+    step: FINGERPRINT
+    src: sweeper
+    method: GET
+    uri: '/${d}${i}/${f}'
+    status: 404
+    ua: 'Go-http-client/1.1'
+    bytes: 1245
+    repeat: 60
+    every: 2
+    jitter: 0.15
+    vary:
+      d: [admin, backup, old, test, dev, staging, cms]
+      f: [login.php, index.aspx, config.inc, upload.ashx, install.php]
+  - {dt: 3, type: web_request, src: sweeper, method: GET, uri: /backup/site.bak, status: 200, ua: 'Go-http-client/1.1', bytes: 1840221, step: FINGERPRINT}
+expected:
+  aia:
+    - {id: AIA-09, confidence: Medium, via: [web]}
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, kill, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

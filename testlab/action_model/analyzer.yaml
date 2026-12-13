@@ -1,0 +1,40 @@
+# Action model: analyzer (analyzer/aia_analyze.py). review 3: what the analyzer ACTUALLY does, read from its
+# code and README, not the intended matrix. The analyzer acts only through the EDL it regenerates from its block state
+# (contain-light / full); it never kills, quarantines or isolates (web / firewall evidence only). The block decision is
+# its own (sources[].response.block): the runner passes it as the alert's block_ok. Class A entries never expire and
+# leave only through `release` (tombstone): block-hold. Class E: the analyzer's MATRIX has no block for E (High =
+# isolate, Medium = notify), so no entry lists E for block (model corrected 2026-12-12; the code already matched).
+platform: analyzer
+# review 4: generic model - one decision applied to every rule (no per-rule actions exist to bind).
+generic: true
+note: 'EDL-only actions from the analyzer''s own per-source decision; host actions are never automated'
+entries:
+  - id: analyzer-notify
+    rules: ['*']
+    modes: [audit, contain-light, full]
+    action: notify
+    mechanism: 'JSON / Markdown report (audit: all-comment _AUDIT_block_candidates.txt, never loadable)'
+    when: {confidence: [High, Medium, Low]}
+    t0: false
+    source: analyzer/README.md
+    text: 'a labelled report of what contain-light / full'
+  - id: analyzer-edl-block
+    rules: ['*']
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'aia_edl_plain.txt regenerated from the block state, 7-day expiry from the newest supporting event'
+    when: {confidence: [High, Medium], via: [web, fw], class: [B, C, D], block_ok: true, released: [false]}
+    t0: false
+    source: analyzer/README.md
+    text: 'Expiry is 7 days after the source''s newest event that independently supports the'
+    release_text: 'only strictly newer qualifying evidence re-blocks'
+  - id: analyzer-edl-hold-class-a
+    rules: ['*']
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'EDL entry with expiry "never" until `release` (tombstone; only newer evidence re-blocks)'
+    when: {confidence: [High, Medium], via: [web, fw], class: [A], block_ok: true, released: [false]}
+    t0: false
+    source: analyzer/README.md
+    text: 'Class A entries never expire and leave only through `release`.'
+    release_text: 'only strictly newer qualifying evidence re-blocks'

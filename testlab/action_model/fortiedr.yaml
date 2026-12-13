@@ -1,0 +1,60 @@
+# FortiEDR ACTUAL configured actions (2026-12-13), from fortinet/fortiedr/README.md (section 4 playbook table, section 5) and
+# fortinet/fortiedr/aia_fortiedr_queries.md (each query's settings). Playbooks trigger on classification: every AIA query is
+# Suspicious (notify) except AIA-03 (KEY, Malicious). Class = the Collector Group (one per device); a device the CMDB
+# lists in two classes sits in AIA-Conflict (notify-only playbook, Simulation) - the lab's class X, so no entry lists X.
+# Modelled worst case (like the optional Sentinel playbook): the OPTIONAL AIA-03 Terminate Process (Target Process) and
+# the OPTIONAL FortiSIEM isolate remediation from AIA-SEQ are modelled as enabled.
+# Never configured on any group / query (config invariant S12): Delete file, Block address on Firewall, Clean persistent
+# data, Community Query. FortiEDR makes no IP block here (IP blocks = FortiGate / FortiSIEM, action_model/fortisiem.yaml).
+platform: fortiedr
+note: 'isolate C/D/E on AIA-03 (Malicious playbook) and on the FortiSIEM AIA-SEQ (optional remediation), Full; optional AIA-03 Terminate (Target Process) Contain-light/Full; step signals notify; never delete / firewall block'
+notify_only_source: fortinet/fortiedr/aia_fortiedr_queries.md
+notify_only:
+  AIA-01: {section: '### AIA-01 Medium: marker-family echo under a web worker (VERIFY)', text: '| Classification | **Suspicious** |'}
+  AIA-02v: {section: '#### Step VERIFY: `AIA-02v Medium` whoami / hostname', text: '| Classification | **Suspicious** |'}
+  AIA-02n: {section: '#### Step NETRECON: `AIA-02n Medium` network / AD reconnaissance (2026-12-13)', text: '| Classification | **Suspicious** |'}
+  AIA-02r: {section: '#### Step RECON: `AIA-02r Medium` recon', text: '| Classification | **Suspicious** |'}
+  AIA-02d: {section: '#### Step DOWNLOAD: `AIA-02d Medium` download cradle', text: '| Classification | **Suspicious** |'}
+  AIA-02x: {section: '#### Step PRIVESC: `AIA-02x Medium` privilege / credential tool', text: '| Classification | **Suspicious** |'}
+  AIA-02p: {section: '#### Step PERSIST: `AIA-02p Medium` persistence', text: '| Classification | **Suspicious** |'}
+  AIA-02i: {section: '#### Step IMPAIR: `AIA-02i Medium` defence impairment (lineage form)', text: '| Classification | **Suspicious** |'}
+  AIA-03s: {section: '#### KEY candidates: `AIA-03s Medium` wildcard approximation of a key / config-secret read (review 10)', text: '| Classification | **Suspicious** |'}
+  AIA-04a: {section: '#### Step WRITE: `AIA-04a Medium` page created in a web root', text: '| Classification | **Suspicious** |'}
+  AIA-04b: {section: '#### Step DECODE: `AIA-04b Medium` page decoded into a web root', text: '| Classification | **Suspicious** |'}
+entries:
+  - id: fedr-isolate-cde-03
+    rules: [AIA-03]
+    modes: [full]
+    action: isolate
+    mechanism: 'Malicious column of the AIA-PB-C / -D / -E playbooks: Isolate device with Collector (Full only); undo Remove isolation'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: fortinet/fortiedr/README.md
+    text: '| `AIA-PB-C` | Email (SOC) + Send Syslog | **Full only** | never | never | never | same |'
+    rule_source: fortinet/fortiedr/aia_fortiedr_queries.md
+    binds: ['**Malicious**']
+    rule_text:
+      AIA-03: {section: '### AIA-03 High: machineKey / config-secret read under a web worker (KEY)', text: '| Classification | **Malicious** |'}
+  - id: fedr-terminate-03-target
+    rules: [AIA-03]
+    modes: [contain-light, full]
+    action: kill
+    mechanism: 'optional query option Terminate Process = Target Process (the key-reading process, never the worker); runs only on Collectors in Prevention mode, i.e. not in AIA-Conflict (Simulation)'
+    when: {confidence: [High], via: [edr], class: [A, B, C, D, E]}
+    source: fortinet/fortiedr/README.md
+    text: '- **AIA-03 Terminate Process** (on the query, not the playbook; optional; Contain-light and Full; unticked in Audit):'
+    rule_source: fortinet/fortiedr/aia_fortiedr_queries.md
+    binds: ['**Target Process** only', 'never in Audit']
+    rule_text:
+      AIA-03: {section: '### AIA-03 High: machineKey / config-secret read under a web worker (KEY)', text: '| Terminate Process | optional (Contain-light / Full): **Target Process** only; never in Audit |'}
+  - id: fedr-isolate-cde-seq-fsm
+    rules: [AIA-SEQ]
+    modes: [full]
+    action: isolate
+    mechanism: 'OPTIONAL FortiSIEM remediation from the AIA-SEQ incident via the FortiEDR API [ASSUMPTION], only for a host resolving to exactly one CMDB class C/D/E (<ONECLASS>), Full; default = a person isolates'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: fortinet/fortiedr/README.md
+    text: 'it runs **only** from the `AIA-SEQ` incident, **only** in Full, **only** when the incident''s host resolves to'
+    rule_source: fortinet/fortiedr/aia_fortiedr_queries.md
+    binds: ['isolation by a person in FortiEDR, or the optional FortiSIEM remediation']
+    rule_text:
+      AIA-SEQ: {section: '### AIA-SEQ High: 3 distinct steps on one endpoint in 60 min (in FortiSIEM)', text: '| Response | notify (FortiSIEM `AIA-High-Endpoint`); isolation by a person in FortiEDR, or the optional FortiSIEM remediation (`README.md` § 5) |'}

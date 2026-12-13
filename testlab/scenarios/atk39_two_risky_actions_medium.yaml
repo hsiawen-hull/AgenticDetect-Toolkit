@@ -1,0 +1,30 @@
+# Synthetic scenario (design decision 2026-12-13, SPEC "High = sequence"). Two risky-looking actions under the web
+# worker - a diagnostics page that runs whoami and ipconfig - are two distinct steps (VERIFY, RECON): Medium step
+# signals only. Notify / page, never isolation, never a kill or quarantine.
+id: atk39_two_risky_actions_medium
+kind: attack
+title: Two risky-looking actions under the worker (whoami, ipconfig) - Medium step signals, no sequence, no host action
+provenance:
+  - 'synthetic (design decision 2026-12-13: 1-2 risky actions = Medium)'
+seed: 3939
+domain: corp.example.org
+assets:
+  - {host: web39, ip: 192.0.2.139, site: diag39.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 30, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', step: RECON}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all'}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr], strict: true}
+  not_expected: [AIA-SEQ, AIA-03]
+  forbid_actions: [isolate, quarantine, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

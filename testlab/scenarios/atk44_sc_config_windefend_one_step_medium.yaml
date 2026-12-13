@@ -1,0 +1,31 @@
+# Synthetic scenario (review 9, class 1: dedup across branches by event identity). After a VERIFY, the worker runs
+# `sc config WinDefend start= disabled`: by the SPEC precedence that event is PERSIST (PERSIST > IMPAIR). The host-scoped
+# IMPAIR branch (the AIA-06 predicate, anchored by the VERIFY) matches the SAME event; before the fix Defender / Sentinel
+# counted it twice (PERSIST + IMPAIR = three "steps" from two actions -> false AIA-SEQ High). Must stay Medium.
+id: atk44_sc_config_windefend_one_step_medium
+kind: attack
+title: whoami then sc config WinDefend under the worker - VERIFY + PERSIST (one event, one step), Medium, no AIA-SEQ
+provenance:
+  - 'review 9 (Sentinel / Defender report): process branch vs anchored host IMPAIR branch on one event'
+seed: 4444
+domain: corp.example.org
+assets:
+  - {host: web44, ip: 192.0.2.144, site: app44.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', ms_noise: false, step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 30, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c sc config WinDefend start= disabled', ms_noise: false, step: PERSIST}
+  - {dt: 0.05, type: process_create, image: sc.exe, parent_image: cmd.exe, cmdline: 'sc  config WinDefend start= disabled'}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ, AIA-03]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

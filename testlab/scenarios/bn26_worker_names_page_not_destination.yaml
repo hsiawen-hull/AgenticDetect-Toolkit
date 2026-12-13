@@ -1,0 +1,23 @@
+# BENIGN look-alike (review 6, Sentinel/Defender finding 1 / class "page-write High needs the page to be the actual
+# destination"). A legacy application's worker runs two helpers: 'cmd /c echo <page path>' (it prints the path of its own
+# status page into a log line) and a certutil -decode FROM a page-named source into a temp file. Both name a script page
+# in the web root on the command line, but neither writes one. The AIA-04b forms (Defender, Sentinel, LogScale, Falcon IOA
+# 04b, FortiSIEM 04b, Sigma decode rule) checked the verb, the extension and the web root independently and made these a
+# High (Defender isolation in Full). The page must be the parsed output destination. Nothing may fire anywhere.
+id: bn26_worker_names_page_not_destination
+kind: benign
+title: Worker echoes a page path and decodes FROM a page-named file into %TEMP% - no page is written
+seed: 2626
+domain: corp.example.org
+assets:
+  - {host: app26, ip: 192.0.2.96, site: app26.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'cmd.exe /c echo C:\inetpub\wwwroot\status.aspx'}
+  - {dt: 20, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'cmd.exe /c certutil -decode C:\inetpub\wwwroot\legacy\settings.aspx C:\Windows\TEMP\settings.txt'}
+  - {dt: 0.1, type: process_create, image: certutil.exe, parent_image: cmd.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'certutil  -decode C:\inetpub\wwwroot\legacy\settings.aspx C:\Windows\TEMP\settings.txt'}
+  - {dt: 0.2, type: file_create, image: certutil.exe, path: 'C:\Windows\TEMP\settings.txt', size: 2048}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

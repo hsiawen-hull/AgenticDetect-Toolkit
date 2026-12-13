@@ -1,0 +1,30 @@
+# BENIGN look-alike (review 7, LogScale/CrowdStrike finding 2 and Sigma/analyzer finding 2 / class "command evidence
+# needs token boundaries and a recognizable command form; a filesystem path alone is not command evidence"). A reporting
+# application takes its action name in a 'cmd' / 'c' / 'run' parameter (netstat_report, whoamiReport, hostname-lookup,
+# tasklist.csv) and a document viewer receives the document path in an X-Path header; one client opens five such
+# reports in ten minutes. The command words are SUBSTRINGS of application values, never whole command tokens, and the
+# X-Path value is a plain document path. The parameter / header predicates (Sentinel AIA-05 / 03b, LogScale WEBSHELL +
+# score, FortiSIEM CMDPARAM, Sigma aia05 param / header + every correlation input, analyzer) matched substrings or the
+# path alone: Medium + IP block per request and, corroborated, High. Nothing may fire anywhere.
+id: bn30_app_param_values_and_path_header
+kind: benign
+title: Report app action names (cmd=netstat_report, c=whoamiReport ...) and an X-Path document header - not commands
+seed: 3030
+domain: corp.example.org
+assets:
+  - {host: rep30, ip: 192.0.2.100, site: reports30.example.org, class: C, role: iis, os: WindowsServer2022}
+actors:
+  staff: 198.51.100.130
+events:
+  - {t: 0, type: web_request, src: staff, method: GET, uri: /report.aspx, query: 'cmd=netstat_report&fmt=pdf', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 22100}
+  - {dt: 95, type: web_request, src: staff, method: GET, uri: /report.aspx, query: 'c=whoamiReport&dept=7', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 18400}
+  - {dt: 110, type: web_request, src: staff, method: GET, uri: /report.aspx, query: 'run=hostname-lookup&q=lib', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 9100}
+  - {dt: 120, type: web_request, src: staff, method: GET, uri: /report.aspx, query: 'cmd=tasklist.csv', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 7300}
+  - {dt: 100, type: web_request, src: staff, method: GET, uri: /docs/view.aspx, query: 'id=2291', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', headers: {X-Path: 'C:\reports\annual.pdf'}, bytes: 512000}
+  - {dt: 60, type: web_request, src: staff, method: GET, uri: /docs/view.aspx, query: 'id=2292', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', headers: {X-Path: 'C:\reports\budget.pdf'}, bytes: 498000}
+  - {dt: 60, type: web_request, src: staff, method: GET, uri: /docs/view.aspx, query: 'id=2293', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', headers: {X-Cmd: 'whoamiReport'}, bytes: 4100}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

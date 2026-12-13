@@ -1,0 +1,28 @@
+# Synthetic benign scenario (review 11, design decision 2026-12-13). A web-worker child runs ONE PowerShell command
+# that prints the words of a key expression and then does something else:
+#   powershell -c "Write-Output 'GetSection(system.web/machineKey)'; Get-Date"
+# It reads nothing. The round-10 literal exclusion (KEY_LITERAL) only covers a command that is ENTIRELY an output literal,
+# so the regex platforms still see the KEY EXPRESSION here. Expected: at most a High PAGE from the KEY EXPRESSION rule
+# (AIA-03e / Falcon 03a Detect / Sigma aia03_key_expression) or a Medium alert (FortiEDR AIA-03s) - NO automated action
+# anywhere. Pre-fix (round-10 pack) this was AIA-03 High with Defender isolation (C), Falcon Kill + Fusion containment,
+# S1 Network Quarantine and LogScale Fusion containment.
+id: bn40_worker_mixed_writeoutput_getsection
+kind: benign
+title: Web worker child prints 'GetSection(system.web/machineKey)' then runs Get-Date - KEY EXPRESSION page at most, no action anywhere
+provenance:
+  - 'review 11 (scrubbed public cut): a mixed statement with a printed key expression must never drive an action'
+seed: 4040
+domain: corp.example.org
+assets:
+  - {host: web40b, ip: 192.0.2.240, site: apps40b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -c "Write-Output ''GetSection(system.web/machineKey)''; Get-Date"'}
+expected:
+  aia: []
+  page_only_ok:
+    - {id: AIA-03, reason: 'review 11: KEY EXPRESSION (a printed key expression inside a mixed PowerShell statement) - High page from the KEY EXPRESSION rule only, never an automated action; FortiEDR AIA-03s is Suspicious (Medium)'}
+    - {id: AIA-SCORE, reason: 'review 11: the per-host score counts the KEY EXPRESSION page (40 = agent activity, never >= 60 alone); the score never acts'}
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  not_expected: [AIA-SEQ]
+  top_confidence: none
+  target_class: C

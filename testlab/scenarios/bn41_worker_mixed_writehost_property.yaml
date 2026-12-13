@@ -1,0 +1,25 @@
+# Synthetic benign scenario (review 11, design decision 2026-12-13). A web-worker child runs a PowerShell
+# maintenance one-liner that prints a sentence containing a property-access shape inside a double-quoted string and then
+# exits: `powershell -c "$x='cfg'; Write-Host \"$x.ValidationKey is rotated by the deploy job\"; exit 0"`. In PowerShell
+# the double-quoted "$x.ValidationKey" expands only $x (prints "cfg.ValidationKey ..."): no key is read. Not entirely an
+# output literal, so it is a KEY EXPRESSION on the regex platforms: at most a High PAGE, no automated action anywhere.
+id: bn41_worker_mixed_writehost_property
+kind: benign
+title: Web worker child Write-Host "$x.ValidationKey ..." inside a mixed statement - KEY EXPRESSION page at most, no action anywhere
+provenance:
+  - 'review 11 (scrubbed public cut): $obj.ValidationKey inside a quoted string is not a property read'
+seed: 4141
+domain: corp.example.org
+assets:
+  - {host: web41b, ip: 192.0.2.241, site: apps41b.example.org, class: D, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -c "$x=''cfg''; Write-Host \"$x.ValidationKey is rotated by the deploy job\"; exit 0"'}
+expected:
+  aia: []
+  page_only_ok:
+    - {id: AIA-03, reason: 'review 11: KEY EXPRESSION ($x.ValidationKey inside a double-quoted Write-Host string of a mixed statement) - High page only, never an automated action; FortiEDR AIA-03s is Suspicious (Medium)'}
+    - {id: AIA-SCORE, reason: 'review 11: the per-host score counts the KEY EXPRESSION page (40 = agent activity, never >= 60 alone); the score never acts'}
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  not_expected: [AIA-SEQ]
+  top_confidence: none
+  target_class: D

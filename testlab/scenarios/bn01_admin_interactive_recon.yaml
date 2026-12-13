@@ -1,0 +1,27 @@
+# BENIGN look-alike: an administrator on the web server's console/RDP runs the same discovery commands an agent would,
+# at human pace, from explorer -> cmd / PowerShell (not from the web worker).
+id: bn01_admin_interactive_recon
+kind: benign
+title: Admin runs whoami / net user / net localgroup / systeminfo interactively at human pace
+seed: 2001
+domain: corp.example.org
+assets:
+  - {host: web01, ip: 192.0.2.10, site: www.example.org, class: B, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: explorer.exe, user: 'EXAMPLE\adm-user1', cmdline: '"C:\Windows\system32\cmd.exe"'}
+  - {dt: 18, type: process_create, image: whoami.exe, parent_image: cmd.exe, user: 'EXAMPLE\adm-user1', cmdline: 'whoami  /groups'}
+  - {dt: 41, type: process_create, image: net.exe, parent_image: cmd.exe, user: 'EXAMPLE\adm-user1', cmdline: 'net  user'}
+  - {dt: 55, type: process_create, image: net.exe, parent_image: cmd.exe, user: 'EXAMPLE\adm-user1', cmdline: 'net  localgroup administrators'}
+  - {dt: 73, type: process_create, image: systeminfo.exe, parent_image: cmd.exe, user: 'EXAMPLE\adm-user1', cmdline: 'systeminfo'}
+  - {dt: 95, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, user: 'EXAMPLE\adm-user1', cmdline: 'ipconfig  /all'}
+  - {dt: 60, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'EXAMPLE\adm-user1', cmdline: '"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"'}
+  - {dt: 35, type: process_create, image: findstr.exe, parent_image: powershell.exe, user: 'EXAMPLE\adm-user1', cmdline: 'findstr.exe /i connectionString C:\inetpub\wwwroot\web.config'}
+  - {dt: 80, type: process_create, image: appcmd.exe, parent_image: powershell.exe, user: 'EXAMPLE\adm-user1', cmdline: 'C:\Windows\system32\inetsrv\appcmd.exe list apppool'}
+  - {dt: 25, type: process_create, image: cmd.exe, parent_image: powershell.exe, user: 'EXAMPLE\adm-user1', cmdline: 'cmd.exe /c echo Checking & iisreset /status & echo Done'}
+  # ordinary site traffic during the session
+  - {t: 5, type: web_request, src: 198.51.100.11, method: GET, uri: '/${p}', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', repeat: 12, every: 35, jitter: 15, vary: {p: [default.aspx, about.aspx, news.aspx, contact.aspx]}}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,36 @@
+# Synthetic scenario (review 4, class "worker identity must be verified"). A Tomcat JVM - java.exe whose own command
+# line names org.apache.catalina.startup.Bootstrap - writes a JSP web shell into webapps\ROOT (an upload-chain drop).
+# The verified app-server identity makes it AIA-04 High on the platforms that can verify it: Defender / Sentinel
+# (InitiatingProcessCommandLine), LogScale (writer joined by its unique process ID), Falcon IOA 04a2 (writer command
+# line), Sigma (the district's verified JVM image path, %aia_java_appserver_images%). FortiSIEM can't verify it on a
+# Sysmon 11 event (no command line): AIA-04j Hunt only (accepted). A Tomcat work\Catalina compile write must not count.
+id: atk31_tomcat_jvm_writes_jsp_shell
+kind: attack
+title: Tomcat JVM (verified Bootstrap command line) writes a JSP web shell into webapps\ROOT
+provenance:
+  - 'public: Tomcat JSP web-shell drops via upload/deserialisation chains (generic); review 4 Sigma finding 3'
+seed: 3131
+domain: corp.example.org
+assets:
+  - {host: tc31, ip: 192.0.2.91, site: portal31.example.org, class: C, role: iis, os: WindowsServer2019}
+java_appserver_images: ['C:\Program Files\Apache Software Foundation\Tomcat 9.0\jre\bin\java.exe']
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\Apache Software Foundation\Tomcat 9.0\jre\bin\java.exe', parent_image: services.exe, user: 'NT AUTHORITY\LOCAL SERVICE', cmdline: '"C:\Program Files\Apache Software Foundation\Tomcat 9.0\jre\bin\java.exe" -Dcatalina.base="C:\Program Files\Apache Software Foundation\Tomcat 9.0" -classpath bootstrap.jar org.apache.catalina.startup.Bootstrap start'}
+  - {dt: 60, type: file_create, image: 'C:\Program Files\Apache Software Foundation\Tomcat 9.0\jre\bin\java.exe', path: 'C:\Program Files\Apache Software Foundation\Tomcat 9.0\work\Catalina\localhost\ROOT\org\apache\jsp\index_jsp.java', size: 8192}
+  - {dt: 30, type: file_create, image: 'C:\Program Files\Apache Software Foundation\Tomcat 9.0\jre\bin\java.exe', path: 'C:\Program Files\Apache Software Foundation\Tomcat 9.0\webapps\ROOT\cmd.jsp', size: 1024, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  accepted:
+    - {detector: 'emu:fortisiem', id: AIA-04, reason: 'review 4: a Sysmon 11 event carries no command line, so FortiSIEM cannot verify an app-server JVM; java/javaw page writes are the AIA-04j Hunt report (no incident) by design. 2026-12-12.'}
+  # 2026-12-13 (SPEC "High = sequence"): one WRITE step (verified JVM page write) = Medium step signal; Falcon page-write Block stays T0
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

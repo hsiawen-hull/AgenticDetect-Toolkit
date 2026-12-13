@@ -1,0 +1,42 @@
+# Action model: Sigma (sigma/*.yml). review 3. Sigma has no actions of its own: these entries model what
+# sigma/README.md ("What a district may automate from these rules") tells a district SIEM to automate. Notification
+# on every non-informational level; an IP block only from High / Medium web / firewall rules with a validated block
+# candidate (block_ok: exactly one public unicast c-ip, not proxy / own / allowlisted, conflict-free target, not
+# inbound AIA-11); class A = separate human-release block; never kill / quarantine / isolate (host actions belong to
+# the EDR-native content). 2026-12-13 (High = sequence): the README lets a person / the district EDR contain a host only
+# on aia_seq_host_sequence (AIA-SEQ) or aia03_key_read (KEY); no automated host action is modelled for Sigma, so S11 holds
+# trivially and the step signals (AIA-01 / 02 / 04) stay notify (+ the web rules' validated single-IP block).
+platform: sigma
+# review 4: generic model - one decision applied to every rule (no per-rule actions exist to bind).
+generic: true
+note: 'district SIEM automation per sigma/README.md; Sigma alerts never take host actions'
+entries:
+  - id: sigma-notify
+    rules: ['*']
+    modes: [audit, contain-light, full]
+    action: notify
+    mechanism: 'district SIEM notification (level -> severity, aia.NN tag -> routing)'
+    when: {confidence: [High, Medium, Low]}
+    t0: false
+    source: sigma/README.md
+    text: 'Notify on every level except informational.'
+  - id: sigma-block
+    rules: ['*']
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'district SIEM / firewall automation, expiring 7-day block of the validated c-ip'
+    when: {confidence: [High, Medium], via: [web, fw], class: [B, C, D], block_ok: true, released: [false]}
+    t0: false
+    source: sigma/README.md
+    text: 'Expiring 7-day block for classes B-D; **class E = no'
+    release_text: 'release watermark'
+  - id: sigma-block-hold-class-a
+    rules: ['*']
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'separate address object + policy, released only by a person'
+    when: {confidence: [High, Medium], via: [web, fw], class: [A], block_ok: true, released: [false]}
+    t0: false
+    source: sigma/README.md
+    text: 'class A = a'
+    release_text: 'release watermark'

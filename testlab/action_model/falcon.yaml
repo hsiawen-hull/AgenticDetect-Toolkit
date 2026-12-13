@@ -1,0 +1,155 @@
+# Falcon (CrowdStrike) ACTUAL configured actions (review 3, test lab T1; per-rule binding review 4): custom
+# IOA rule actions in the -Block rule group and the Fusion containment workflow, as written in
+# crowdstrike/falcon_custom_ioa.md and crowdstrike/fusion_workflows.md. Audit = every host on the -Detect copy (no entry
+# lists audit). Class X (a host in two or more classes) = the top-precedence AIA-Class-Conflict prevention policy
+# carrying only -Detect, and every Fusion action workflow excludes AIA-Class-Conflict: no entry lists class X. Edge IP
+# blocks are not a Falcon action (LogScale -> FortiSIEM / firewall: action_model/logscale.yaml).
+# review 4: every IOA subrule is bound to ITS OWN table row (rule_text, which must hold the entry's `binds`:
+# action + scope), and emulation alerts carry the exact subrule ID, so 06c's Kill (Medium, T0 prevention) is modelled
+# and checked. Rules that never act (Detect only) are listed under notify_only with their own row.
+platform: falcon
+note: 'IOA Kill only on AIA-03r1/03r2 (KEY PROVEN, High; review 11 - KEY EXPRESSION 03a/03a2/03b/03b2 Detect at High); page-write Block (04a..04d2) and AIA-06a-06d Kill / Block at Medium as approved T0 prevention (never containment); 01a-c, 04b1/2, 02s, 12a Detect; Fusion WF-CDE-H-C contains C/D/E only on KEY PROVEN IOA detections (AIA-SEQ: logscale model), Full (2026-12-13 High = sequence)'
+notify_only_source: crowdstrike/falcon_custom_ioa.md
+# review 11: no document-wide 'Medium' bind any more - the KEY EXPRESSION rows (03a / 03a2 / 03b / 03b2) are High
+# Detect (page only); every notify_only literal is the rule's FULL table row, so any change of its action cell is drift,
+# and S14 (run_tests.key_tier_invariants) checks that those rows say Detect and are never containment triggers.
+notify_only:
+  AIA-02s: '| `AIA-02s Medium: web-shell child connects to internet` | Network Connection (Win) | Grandparent WEBWORKER (Win). Parent SHELL (Win). Image `.*\\(powershell|pwsh|certutil|curl|bitsadmin|cmd)\.exe`. Remote IP **exclude** `(10\..*|192\.168\..*|172\.(1[6-9]|2\d|3[01])\..*|127\..*|169\.254\..*)` | The "download" stage of AIA-02. It also scores in LogScale. Derived from NemesIIS LogScale hunt 6 | A–D |'
+  AIA-12a: '| `AIA-12a Medium: server resolves LLM API or reseller` | Domain Name (Win) | Domain `.*(api\.openai\.com|api\.anthropic\.com|api\.deepseek\.com|open\.bigmodel\.cn|api\.x\.ai|openrouter\.ai|api\.moonshot\.cn|dashscope\.aliyuncs\.com|xcai\.pro).*`. Image **exclude**: your approved AI-using apps | Derived from ARTEX H5. Medium, Detect only. Blocking would break sanctioned AI use | A–D only (not E) |'
+  # 2026-12-13 (SPEC "High = sequence"): the VERIFY / DECODE step-signal IOAs are Medium, Detect only (no Kill)
+  # review 9: KEY-shaped command under an UNVERIFIED Java parent / grandparent - Detect only, Medium, never Kill / contain
+  AIA-03j1: '| `AIA-03j1 Medium: unverified Java process child reads machine key (detect only)` | Process Creation (Win) | — | JAVA_WORKER (Win), parent command line **exclude** JAVA_APPSERVER | `.*\\(cmd|powershell|pwsh|findstr|reg|csc|aspnet_regiis)\.exe` | CREDKEY, **exclude** KEY_LITERAL | Detect (unverified Java lineage: never Kill, never containment) | A–D |'
+  AIA-03j2: '| `AIA-03j2 Medium: shell under unverified Java process reads machine key (detect only)` | Process Creation (Win) | JAVA_WORKER (Win), grandparent command line **exclude** JAVA_APPSERVER | SHELL (Win) | `.*\\(powershell|pwsh|findstr|reg|cmd|type|more)\.exe` *(type is a cmd built-in, so `cmd /c type web.config` shows as image cmd)* | CREDKEY, **exclude** KEY_LITERAL | Detect (unverified Java lineage: never Kill, never containment) | A–D |'
+  # review 10: KEY SEARCH (targeted .config element search) under the worker - Detect only, Medium, never Kill / contain
+  AIA-03c1: '| `AIA-03c1 Medium: web worker child searches a config for key elements (detect only)` | Process Creation (Win) | — | WEBWORKER (Win) | `.*\\(cmd|powershell|pwsh|findstr)\.exe` | CREDKEY_SEARCH, **exclude** READ_OR_LITERAL | Detect (KEY search: ambiguous alone - never Kill, never containment) | A–D |'
+  AIA-03c2: '| `AIA-03c2 Medium: shell under web worker searches a config for key elements (detect only)` | Process Creation (Win) | WEBWORKER (Win) | SHELL (Win) | `.*\\(powershell|pwsh|findstr|cmd)\.exe` | CREDKEY_SEARCH, **exclude** READ_OR_LITERAL | Detect (KEY search: ambiguous alone - never Kill, never containment) | A–D |'
+  # review 11 (design decision 2026-12-13): KEY EXPRESSION - Detect at High (page), never Kill, never Fusion containment (S14)
+  AIA-03a: '| `AIA-03a High: web worker child runs a machine key expression (KEY EXPRESSION, detect only)` | Process Creation (Win) | — | WEBWORKER_PAGE (Win) | `.*\\(cmd|powershell|pwsh|findstr|reg|csc)\.exe` | CREDKEY_EXPR, **exclude** KEY_LITERAL | Detect (KEY EXPRESSION: High, pages; never Kill, never containment - review 11) | A–D |'
+  AIA-03a2: '| `AIA-03a2 High: Java app server child runs a machine key expression (KEY EXPRESSION, detect only)` | Process Creation (Win) | — | JAVA_WORKER (Win), parent command line JAVA_APPSERVER | `.*\\(cmd|powershell|pwsh|findstr|reg|csc)\.exe` | CREDKEY_EXPR, **exclude** KEY_LITERAL | Detect (KEY EXPRESSION: High, pages; never Kill, never containment - review 11) | A–D |'
+  AIA-03b: '| `AIA-03b High: shell under web worker runs a machine key expression (KEY EXPRESSION, detect only)` | Process Creation (Win) | WEBWORKER_PAGE (Win) | SHELL (Win) | `.*\\(powershell|pwsh|findstr|reg|cmd|type|more)\.exe` *(type is a cmd built-in, so `cmd /c type web.config` shows as image cmd)* | CREDKEY_EXPR, **exclude** KEY_LITERAL | Detect (KEY EXPRESSION: High, pages; never Kill, never containment - review 11) | A–D |'
+  AIA-03b2: '| `AIA-03b2 High: shell under Java app server runs a machine key expression (KEY EXPRESSION, detect only)` | Process Creation (Win) | JAVA_WORKER (Win), grandparent command line JAVA_APPSERVER | SHELL (Win) | `.*\\(powershell|pwsh|findstr|reg|cmd|type|more)\.exe` *(type is a cmd built-in, so `cmd /c type web.config` shows as image cmd)* | CREDKEY_EXPR, **exclude** KEY_LITERAL | Detect (KEY EXPRESSION: High, pages; never Kill, never containment - review 11) | A–D |'
+  AIA-01a: '| `AIA-01a Medium: web worker shell echoes marker` | Process Creation (Win) | — | WEBWORKER (Win) | SHELL (Win) | MARKER, **exclude** STEPS_ABOVE_VERIFY | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+  AIA-01b: '| `AIA-01b Medium: shell under web worker echoes marker` | Process Creation (Win) | WEBWORKER (Win) | SHELL (Win) | `.*` | MARKER, **exclude** STEPS_ABOVE_VERIFY | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+  AIA-01c: '| `AIA-01c Medium: Linux web worker shell echoes marker` | Process Creation (Linux) | — | WEBWORKER (Linux) | SHELL (Linux) | MARKER, **exclude** STEPS_ABOVE_VERIFY | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+  AIA-04b1: '| `AIA-04b1 Medium: web-worker child decodes into web root` | Process Creation (Win) | — | WEBWORKER (Win) | `.*\\(certutil|powershell|pwsh|cmd)\.exe` | DECODE_TO_PAGE (review 6: the page is the parsed output destination), **exclude** APP_WRITE_PATHS | — | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+  AIA-04b2: '| `AIA-04b2 Medium: shell under web worker decodes into web root` | Process Creation (Win) | WEBWORKER (Win) | SHELL (Win) | `.*\\(certutil|powershell|pwsh|cmd)\.exe` | same as 04b1, **exclude** APP_WRITE_PATHS | — | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+entries:
+  - id: ioa-kill-high-key
+    rules: [AIA-03r1, AIA-03r2]
+    modes: [contain-light, full]
+    action: kill
+    mechanism: 'custom IOA Process Creation action Kill Process (the aspnet_regiis.exe child, never the worker) on the KEY PROVEN rules only (review 11: the aspnet_regiis.exe image under the worker with a decrypt / export switch), rule group AIA-IOA-Windows-Block'
+    when: {confidence: [High], via: [edr], class: [A, B, C, D]}
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '**2026-12-13:** in `-Block` only AIA-03r1 / 03r2 (KEY PROVEN, High) Kill'
+    binds: [' High: ', '| Kill Process | A–D |', 'aspnet_regiis']
+    rule_text:
+      AIA-03r1: '| `AIA-03r1 High: web worker child aspnet_regiis decrypts config (KEY PROVEN)` | Process Creation (Win) | — | WEBWORKER_PAGE (Win) | `.*\\aspnet_regiis\.exe` | KEY_PROVEN_SW | Kill Process | A–D |'
+      AIA-03r2: '| `AIA-03r2 High: aspnet_regiis under a shell under the web worker decrypts config (KEY PROVEN)` | Process Creation (Win) | WEBWORKER_PAGE (Win) | SHELL (Win) | `.*\\aspnet_regiis\.exe` | KEY_PROVEN_SW | Kill Process | A–D |'
+  - id: ioa-block-write-medium-t0
+    rules: [AIA-04a, AIA-04a2, AIA-04c1, AIA-04c2, AIA-04d, AIA-04d2]
+    modes: [contain-light, full]
+    action: block-write
+    mechanism: 'custom IOA File Creation action Block (denies the page write; no process is killed, nothing is deleted or quarantined): the WRITE step signal, Medium since 2026-12-13, T0 prevention, never containment'
+    when: {confidence: [Medium], via: [edr], class: [A, B, C, D]}
+    t0: true
+    t0_basis: 'design decision 2026-12-13 (SPEC "High = sequence" rule 2): T0 inline prevention stays immediate at Medium - the Falcon IOA block-write of the page write is an approved T0 item; it never drives containment'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: 'the page-write rules AIA-04a / 04a2 / 04c1 / 04c2 / 04d / 04d2 (WRITE) keep their **Block** as'
+    binds: [' Medium: ', 'Block', '| A–D |']
+    rule_text:
+      AIA-04a: '| `AIA-04a Medium: web worker writes script page in web root` | File Creation (Win) | — | — | WEBWORKER_PAGE (Win) | — | include WEBROOT_PAGE, **exclude** TEMP_ASPNET + APP_WRITE_PATHS + JAVA_WORK (review 6: the Tomcat service image writes its JSP compile output there) | **Block** (deny the write; never Kill, because the image is w3wp) | A–D |'
+      AIA-04a2: '| `AIA-04a2 Medium: Java app server writes script page in web root` | File Creation (Win) | — | — | JAVA_WORKER (Win) | JAVA_APPSERVER | include WEBROOT_PAGE, **exclude** TEMP_ASPNET + APP_WRITE_PATHS + JAVA_WORK | **Block** (deny the write; never Kill, because the image is the app server) | A–D |'
+      AIA-04c1: '| `AIA-04c1 Medium: web-worker child writes script page in web root` | File Creation (Win) | **exclude** DEPLOY_PARENTS | WEBWORKER_PAGE (Win) | `.*\\(certutil|cmd|powershell|pwsh)\.exe` | — | WEBROOT_PAGE, **exclude** TEMP_ASPNET + APP_WRITE_PATHS | Block | A–D |'
+      AIA-04c2: '| `AIA-04c2 Medium: shell under web worker writes script page in web root` | File Creation (Win) | WEBWORKER_PAGE (Win) | SHELL (Win) | `.*\\(certutil|cmd|powershell|pwsh)\.exe` | — | WEBROOT_PAGE, **exclude** TEMP_ASPNET + APP_WRITE_PATHS | Block | A–D |'
+      AIA-04d: '| `AIA-04d Medium: Linux web worker writes script page` | File Creation (Linux) | — | — | WEBWORKER_PAGE (Lin) | — | `.*/(var/www|srv/www|usr/share/nginx|opt/tomcat[^/]*/webapps)/.*\.(php|phtml|jsp|jspx)` | Block | A–D |'
+      AIA-04d2: '| `AIA-04d2 Medium: Linux Java app server writes script page` | File Creation (Linux) | — | — | JAVA_WORKER (Linux) | JAVA_APPSERVER | `.*/(var/www|srv/www|usr/share/nginx|opt/tomcat[^/]*/webapps)/.*\.(php|phtml|jsp|jspx)`, **exclude** JAVA_WORK + APP_WRITE_PATHS | Block | A–D |'
+  - id: ioa-06ab-kill-servers-t0
+    rules: [AIA-06a, AIA-06b]
+    modes: [contain-light, full]
+    action: kill
+    mechanism: 'custom IOA Kill Process on a web-worker-lineage tamper command: Medium since review 4 (lineage is not an AIA-01..05 detection anchor), documented T0 prevention, never a containment trigger'
+    when: {confidence: [Medium], via: [edr], class: [A, B, C, D]}
+    t0: true
+    t0_basis: 'falcon_custom_ioa.md AIA-06: every IOA form of AIA-06 is Medium and keeps its Kill as T0 prevention (design decision, pending review); Fusion contains only on High'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '| **Contain-light** | `-Block` | `-Detect` | Kill the child process or block the file write automatically. Isolation still needs a human (Fusion) |'
+    binds: [' Medium: ', '| Kill Process | A–D |']
+    rule_text:
+      AIA-06a: '| `AIA-06a Medium: web worker child impairs defences (lineage only, no detection anchor)` | Process Creation (Win) | — | WEBWORKER (Win) | `.*\\(cmd|powershell|pwsh|sc|reg|fltmc|wevtutil|bcdedit|vssadmin|net1?)\.exe` | TAMPER | Kill Process | A–D |'
+      AIA-06b: '| `AIA-06b Medium: shell under web worker impairs defences (lineage only, no detection anchor)` | Process Creation (Win) | WEBWORKER (Win) | SHELL (Win) | `.*` | TAMPER | Kill Process | A–D |'
+  - id: ioa-06c-kill-servers-t0
+    rules: [AIA-06c]
+    modes: [contain-light, full]
+    action: kill
+    mechanism: 'custom IOA Kill Process (06c EDR-killer image) / File Creation Block (06d driver drop): Medium, documented T0 prevention, never a containment trigger'
+    when: {confidence: [Medium], via: [edr], class: [A, B, C, D]}
+    t0: true
+    t0_basis: 'falcon_custom_ioa.md AIA-06: unanchored KILLER_NAMES rules, Medium, Kill / Block as T0 prevention on A–E'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '| **Contain-light** | `-Block` | `-Detect` | Kill the child process or block the file write automatically. Isolation still needs a human (Fusion) |'
+    binds: [' Medium: ', '| Kill Process | **A–E** |']
+    rule_text:
+      AIA-06c: '| `AIA-06c Medium: known EDR-killer tool runs (no web anchor)` | Process Creation (Win) | — | — | KILLER_NAMES image | — | Kill Process | **A–E** |'
+  - id: ioa-06d-block-write-servers-t0
+    rules: [AIA-06d]
+    modes: [contain-light, full]
+    action: block-write
+    mechanism: 'custom IOA Kill Process (06c EDR-killer image) / File Creation Block (06d driver drop): Medium, documented T0 prevention, never a containment trigger'
+    when: {confidence: [Medium], via: [edr], class: [A, B, C, D]}
+    t0: true
+    t0_basis: 'falcon_custom_ioa.md AIA-06: unanchored KILLER_NAMES rules, Medium, Kill / Block as T0 prevention on A–E'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '| **Contain-light** | `-Block` | `-Detect` | Kill the child process or block the file write automatically. Isolation still needs a human (Fusion) |'
+    binds: [' Medium: ', '| Block | **A–E** |']
+    rule_text:
+      AIA-06d: '| `AIA-06d Medium: vulnerable driver dropped to temp or ProgramData (no web anchor)` | File Creation (Win) | — | — | `.*` | KILLER_NAMES driver | Block | **A–E** |'
+  - id: ioa-06c-kill-endpoints-t0
+    rules: [AIA-06c]
+    modes: [full]
+    action: kill
+    mechanism: 'class E carries the -Block group only in Full (KILLER_NAMES rules only)'
+    when: {confidence: [Medium], via: [edr], class: [E]}
+    t0: true
+    t0_basis: 'falcon_custom_ioa.md Rollout modes: class E gets -Block (KILLER_NAMES rules only) in Full; T0 prevention, never containment'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '| **Full** | `-Block` | `-Block` (KILLER_NAMES rules only) | Fusion auto-containment for C/D/E switches on (see `fusion_workflows.md`) |'
+    binds: [' Medium: ', '| Kill Process | **A–E** |']
+    rule_text:
+      AIA-06c: '| `AIA-06c Medium: known EDR-killer tool runs (no web anchor)` | Process Creation (Win) | — | — | KILLER_NAMES image | — | Kill Process | **A–E** |'
+  - id: ioa-06d-block-write-endpoints-t0
+    rules: [AIA-06d]
+    modes: [full]
+    action: block-write
+    mechanism: 'class E carries the -Block group only in Full (KILLER_NAMES rules only)'
+    when: {confidence: [Medium], via: [edr], class: [E]}
+    t0: true
+    t0_basis: 'falcon_custom_ioa.md Rollout modes: class E gets -Block (KILLER_NAMES rules only) in Full; T0 prevention, never containment'
+    source: crowdstrike/falcon_custom_ioa.md
+    text: '| **Full** | `-Block` | `-Block` (KILLER_NAMES rules only) | Fusion auto-containment for C/D/E switches on (see `fusion_workflows.md`) |'
+    binds: [' Medium: ', '| Block | **A–E** |']
+    rule_text:
+      AIA-06d: '| `AIA-06d Medium: vulnerable driver dropped to temp or ProgramData (no web anchor)` | File Creation (Win) | — | — | `.*` | KILLER_NAMES driver | Block | **A–E** |'
+  - id: fusion-wf-cde-h-c
+    rules: [AIA-03r1, AIA-03r2]
+    modes: [full]
+    action: isolate
+    mechanism: 'Fusion WF-CDE-H-C Contain device on a custom IOA detection only for KEY PROVEN (AIA-03r1 / 03r2 High, review 11: the aspnet_regiis.exe image; never the KEY EXPRESSION IOAs 03a / 03a2 / 03b / 03b2); exactly one of C/D/E, not A/B, not AIA-NoAutoContain, not AIA-Class-Conflict. The sequence (AIA-SEQ) contains through the LogScale model'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: crowdstrike/fusion_workflows.md
+    text: '| WF-CDE-H-C | `AIA C/D/E High: auto-contain` |'
+    rule_source: crowdstrike/fusion_workflows.md
+    binds: [' High`']
+    rule_text:
+      AIA-03r1: '`AIA-03r1 High`'
+      AIA-03r2: '`AIA-03r2 High`'
+    # review 5: bound to the workflow row's own class / evidence / action / mode cells (exact text), and those cells
+    # are checked against this entry's when / action / modes; any production change fails the run
+    row_bind:
+      source: crowdstrike/fusion_workflows.md
+      key: '| WF-CDE-H-C |'
+      cells:
+        class: [2, '**exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`']
+        evidence: [3, '≥ High **and EDR evidence**: `AIA-SEQ High` (≥ 3 distinct steps) or `AIA-03 High` / `AIA-03r1/03r2 High` (KEY PROVEN) only; never KEY EXPRESSION (`AIA-03e`, `AIA-03a/03a2/03b/03b2`)']
+        action: [4, '1. **Contain device** (network containment). 2. **Add comment**: "Auto-contained by AIA WF-CDE-H-C, rule {detection name}, class {group}, {timestamp}. Undo: Host management → Lift containment, or run on-demand workflow `AIA Release containment`." 3. Send email (subject `[AIA-High][CONTAINED] ...`). 4. Tag `AIA-Contained`']
+        mode: [5, '**Full only**']

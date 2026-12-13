@@ -1,0 +1,153 @@
+# review 3 (test lab T1): the ACTUAL automated actions configured by fortinet/fortisiem/aia_response_fortisiem.md and
+# fortinet/fortigate/fortigate_t0.md, per alert rule, mode, class and block eligibility. Notification is implicit for every
+# alert. FortiSIEM has no kill / quarantine / isolate action: host containment is the EDR's own automation (Falcon
+# Fusion / Defender / FortiEDR, modelled on those platforms), never triggered by a FortiSIEM web-only incident.
+# Class X (conflict) and untagged-only exclusions: every action policy names one class and excludes the other four +
+# AIA-Class-Conflict, so no entry lists X. Audit: no entry lists audit.
+platform: fortisiem
+note: '2026-12-13: step signals Medium notify, AIA-SEQ / AIA-03a High notify (FortiSIEM has no host action); FortiSIEM [R]/[D] remediation (class A = AIA-Block-Hold human release; B-D only after a district verifies an expiring mechanism) + FortiGate IPS rate-signature quarantine on the AIA-QZ-Dest policy only'
+# review 4: rules whose incidents carry no FortiSIEM action (endpoint High = the EDR's own containment, modelled on
+# Falcon / Defender; Medium / Low notify-only rules; AIA-09 approximation = notify only; boosters), each bound to its
+# own rule name in aia_rules_fortisiem.md.
+notify_only_source: fortinet/fortisiem/aia_rules_fortisiem.md
+notify_only:
+  AIA-01: '`AIA-01 Medium: marker-echo command from web worker on $hostName [step=VERIFY]`'
+  AIA-01g: '`AIA-01g Medium`'
+  AIA-02k: '`AIA-02k Medium: web worker searched a config for key elements [step=KEY]`'
+  AIA-02v: '`AIA-02v Medium: web worker ran whoami / hostname [step=VERIFY]`'
+  AIA-02r: '`AIA-02r Medium: web worker ran recon [step=RECON]`'
+  AIA-02d: '`AIA-02d Medium: web worker ran a download cradle [step=DOWNLOAD]`'
+  AIA-02x: '`AIA-02x Medium: web worker ran a privilege / credential tool [step=PRIVESC]`'
+  AIA-02p: '`AIA-02p Medium: web worker created persistence [step=PERSIST]`'
+  AIA-02i: '`AIA-02i Medium: web worker impaired defences [step=IMPAIR]`'
+  AIA-03a: '`AIA-03a High: aspnet_regiis decrypts config under the web worker (KEY PROVEN) [step=KEY]`'
+  # review 11 (design decision 2026-12-13): KEY EXPRESSION - High, page only (AIA-High-Page), never a containment key (S14)
+  AIA-03e: '`AIA-03e High: web worker child runs a machine key expression (KEY EXPRESSION, page only) [step=KEY]`'
+  AIA-04a: '`AIA-04a Medium: web worker writes script page into a web root [step=WRITE]`'
+  AIA-04b: '`AIA-04b Medium: decoder under a web worker writes script page into web root [step=DECODE]`'
+  AIA-04b2: '`AIA-04b2 Medium`'
+  AIA-04c: '`AIA-04c Medium: shell under a web worker writes text into a script page [step=WRITE]`'
+  AIA-06: '`AIA-06 Medium: defences impaired after a step signal on $hostName [step=IMPAIR]`'
+  AIA-06s: '`AIA-06s Medium: EDR-killer tool or unsigned driver dropped`'
+  # 2026-12-13 SPEC "High = sequence": AIA-SEQ (and AIA-03a) are the only rules the EDR's own containment may key on;
+  # FortiSIEM itself has no host action, so both are notify-only here (page / SOC via AIA-High-Endpoint)
+  AIA-SEQ: '`AIA-SEQ High: 3 distinct steps on one host in 60 min`'
+  AIA-08: '### AIA-08 Medium: reached the code without execution'
+  AIA-09: '### AIA-09 Medium: systematic probing, then a 200 on an exploit-like path'
+  AIA-10: '`AIA-10 Low: LLM endpoint probing`'
+  # 2026-12-13 (NETRECON): AIA-14 is notification only - the source is our own server (never [R] / [D]); host action
+  # only through AIA-SEQ
+  AIA-14c: '`AIA-14c Medium: web worker ran network / AD reconnaissance [step=NETRECON]`'
+  AIA-14s: '`AIA-14s Medium: server connects to many internal hosts (endpoint) [step=NETRECON]`'
+  AIA-14p: '`AIA-14p Medium: server probes many ports on one internal host (endpoint) [step=NETRECON]`'
+  AIA-14l: '`AIA-14l Medium: LDAP burst from a child of the web worker [step=NETRECON]`'
+  AIA-14f: '`AIA-14f Medium: server scans internal hosts (FortiGate east-west) [step=NETRECON]`'
+  AIA-14a: '`AIA-14a Medium: authentication spray from a server [step=NETRECON]`'
+  AIA-11: '`AIA-11 Low: known agentic infrastructure at the edge (inbound)`'
+  AIA-11n: '`AIA-11n Low: non-server host contacts known agentic infrastructure`'
+  AIA-12: '### AIA-12 Medium: internal server talks to LLM APIs / resellers'
+  AIA-13: '`AIA-13 Booster: agent user agent on exploit-like path`'
+  AIA-T: '`AIA-T Booster: agent tempo`'
+entries:
+  - id: fsm-R-classA-hold
+    rules: [AIA-03c, AIA-03c1, AIA-05, AIA-05a1, AIA-05a-ips, AIA-05a-ips2, AIA-05e1, AIA-05f1, AIA-07a, AIA-07b, AIA-07c, AIA-07d, AIA-08w]
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'FortiSIEM [R] Block Source IP into address group AIA-Block-Hold (deny policy), no expiry, released by a person (Unblock script); optional per district'
+    when: {confidence: [High, Medium], via: [web, fw], class: [A], block_ok: true, released: [false]}
+    t0: false
+    source: fortinet/fortisiem/aia_response_fortisiem.md
+    text: '`[R]` / `[D]` into `AIA-Block-Hold` only, no expiry (human release)'
+    rule_source: fortinet/fortisiem/aia_response_fortisiem.md
+    binds: ['`[R] Block Source IP`', '`AIA-Block-Hold` (human release)']
+    rule_text:
+      AIA-03c: '| `AIA-03c [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-03c1: '| `AIA-03c1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05: '| `AIA-05 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05a1: '| `AIA-05a1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on the parsed `httpCmdHeader` attribute; without it there is no 05a1 incident and no block, only the `AIA-05a-raw Hunt` report: review 6) |'
+      AIA-05a-ips: '| `AIA-05a-ips [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05a-ips2: '| `AIA-05a-ips2 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.WebShell.HeaderCmd.Rate` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-05e1: '| `AIA-05e1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05f1: '| `AIA-05f1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-07a: '| `AIA-07a [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-07b: '| `AIA-07b [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-07c: '| `AIA-07c [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on `aspnetBuild`; without it the `-s` form is notify-only, review 5) |'
+      AIA-07d: '| `AIA-07d [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on `aspnetBuild`; without it the `-s` form is notify-only, review 5) |'
+      AIA-08w: '| `AIA-08w [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+    release_source: fortinet/fortisiem/aia_rules_fortisiem.md
+    release_text: '`AND NOT srcIpAddr IN Group:AIA-Released`'
+  - id: fsm-R-classBCD-expiring
+    rules: [AIA-03c, AIA-03c1, AIA-05, AIA-05a1, AIA-05a-ips, AIA-05a-ips2, AIA-05e1, AIA-05f1, AIA-07a, AIA-07b, AIA-07c, AIA-07d, AIA-08w]
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'FortiSIEM [R] with a district-verified expiring mechanism, expiry 7 d from the newest event (SHIPPED DISABLED until verified)'
+    when: {confidence: [High, Medium], via: [web, fw], class: [B, C, D], block_ok: true, released: [false]}
+    t0: false
+    source: fortinet/fortisiem/aia_response_fortisiem.md
+    text: '`[R]` / `[D]` (7 d from the newest event) only once verified'
+    rule_source: fortinet/fortisiem/aia_response_fortisiem.md
+    binds: ['`[R] Block Source IP`', 'expiring, shipped disabled until verified']
+    rule_text:
+      AIA-03c: '| `AIA-03c [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-03c1: '| `AIA-03c1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05: '| `AIA-05 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05a1: '| `AIA-05a1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on the parsed `httpCmdHeader` attribute; without it there is no 05a1 incident and no block, only the `AIA-05a-raw Hunt` report: review 6) |'
+      AIA-05a-ips: '| `AIA-05a-ips [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05a-ips2: '| `AIA-05a-ips2 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.WebShell.HeaderCmd.Rate` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-05e1: '| `AIA-05e1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-05f1: '| `AIA-05f1 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+      AIA-07a: '| `AIA-07a [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-07b: '| `AIA-07b [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-07c: '| `AIA-07c [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on `aspnetBuild`; without it the `-s` form is notify-only, review 5) |'
+      AIA-07d: '| `AIA-07d [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — (built only on `aspnetBuild`; without it the `-s` form is notify-only, review 5) |'
+      AIA-08w: '| `AIA-08w [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+    release_source: fortinet/fortisiem/aia_rules_fortisiem.md
+    release_text: '`AND NOT srcIpAddr IN Group:AIA-Released`'
+  - id: fsm-D-11o-classA-hold
+    rules: [AIA-11o]
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'FortiSIEM [D] (AIA-11o [block]) destination into AIA-Block-Hold (outbound deny), human release'
+    when: {confidence: [Medium], via: [fw], class: [A], block_ok: true, released: [false]}
+    t0: false
+    source: fortinet/fortisiem/aia_response_fortisiem.md
+    text: 'class A server → `AIA-Block-Hold` (human release)'
+    rule_source: fortinet/fortisiem/aia_response_fortisiem.md
+    binds: ['`[D] Block destination`', '`AIA-Block-Hold` (human release)']
+    rule_text:
+      AIA-11o: '| `AIA-11o [block]` | `[D] Block destination` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+    release_source: fortinet/fortisiem/aia_rules_fortisiem.md
+    release_text: '`AND NOT srcIpAddr IN Group:AIA-Released`'
+  - id: fsm-D-11o-classBCD-expiring
+    rules: [AIA-11o]
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'FortiSIEM [D] (AIA-11o [block]) destination, verified expiring mechanism only (SHIPPED DISABLED until verified)'
+    when: {confidence: [Medium], via: [fw], class: [B, C, D], block_ok: true, released: [false]}
+    t0: false
+    source: fortinet/fortisiem/aia_response_fortisiem.md
+    text: 'B–D → only a verified expiring mechanism (expiry from the event)'
+    rule_source: fortinet/fortisiem/aia_response_fortisiem.md
+    binds: ['`[D] Block destination`', 'expiring, shipped disabled until verified']
+    rule_text:
+      AIA-11o: '| `AIA-11o [block]` | `[D] Block destination` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | — |'
+    release_source: fortinet/fortisiem/aia_rules_fortisiem.md
+    release_text: '`AND NOT srcIpAddr IN Group:AIA-Released`'
+  - id: fgt-ips-quarantine
+    rules: [AIA-07a, AIA-07b, AIA-05a-ips2]
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'FortiGate IPS rate signatures (AIA.Exploit.Tempo, AIA.WebShell.HeaderCmd.Rate) quarantine attacker 7 d, only on the WAN -> AIA-QZ-Dest policy (verified single-class B/C/D destinations); exempt AIA-Allowlist, AIA-Internal-Nets, AIA-Non-Public'
+    when: {confidence: [Medium, High], via: [web, fw], class: [B, C, D], block_ok: true, classified: true, released: [false]}
+    t0: true
+    t0_basis: 'FortiGate IPS rate-signature quarantine (T0 at the edge): an expiring IP block, never a host action'
+    source: fortinet/fortigate/fortigate_t0.md
+    text: 'block + quarantine attacker 7 d, **only on the `AIA-QZ-Dest` policy**'
+    rule_source: fortinet/fortisiem/aia_response_fortisiem.md
+    binds: ['rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only']
+    rule_text:
+      AIA-07a: '| `AIA-07a [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-07b: '| `AIA-07b [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.Exploit.Tempo` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+      AIA-05a-ips2: '| `AIA-05a-ips2 [block]` | `[R] Block Source IP` | `AIA-Block-Hold` (human release) | expiring, shipped disabled until verified | `AIA.WebShell.HeaderCmd.Rate` rate signature: quarantine 7 d, `AIA-QZ-Dest` policy only (verified single-class B/C/D) |'
+    release_source: fortinet/fortigate/fortigate_t0.md
+    release_text: 'A release by a person can only be undone by live traffic'

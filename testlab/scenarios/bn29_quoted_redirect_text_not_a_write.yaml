@@ -1,0 +1,25 @@
+# BENIGN look-alike (review 7, Sentinel/Defender finding 1 and LogScale/CrowdStrike finding 1 / class "shell quoting:
+# a destination inside a quoted string is not a write"). A legacy application's worker runs three helpers that PRINT
+# text which happens to contain a redirection or a writer verb and a page path: cmd's echo of a quoted '>page' string,
+# a PowerShell Write-Output of a single-quoted 'FromBase64String > page' string, and an echo of a quoted certutil
+# command line (a usage hint written to the app's log). The '>' / verb / destination sit INSIDE quotes, so the shell
+# treats them as text: no page is written (no file-create event). The round-6 destination parsers (Defender / Sentinel /
+# LogScale 04b, Falcon IOA DECODE_TO_PAGE, FortiSIEM <DESTPAGE>, Sigma decode rule) read the quoted '>' as a
+# redirection and made these High (Defender isolation, Falcon kill). Nothing may fire anywhere.
+id: bn29_quoted_redirect_text_not_a_write
+kind: benign
+title: Worker prints quoted text containing '>' page / FromBase64String / certutil -decode - no page is written
+seed: 2929
+domain: corp.example.org
+assets:
+  - {host: app29, ip: 192.0.2.99, site: app29.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'cmd.exe /c echo ">C:\inetpub\wwwroot\status.aspx"'}
+  - {dt: 30, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'powershell.exe -nop -Command "Write-Output ''FromBase64String > C:\inetpub\wwwroot\status.aspx''"'}
+  - {dt: 30, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'cmd.exe /c echo "usage: certutil -decode in.b64 C:\inetpub\wwwroot\legacy\page.aspx"'}
+  - {dt: 30, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\Legacy', cmdline: 'powershell.exe -nop -Command "Write-Host ''hint: Set-Content -Path C:\inetpub\wwwroot\legacy\page.aspx''"'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

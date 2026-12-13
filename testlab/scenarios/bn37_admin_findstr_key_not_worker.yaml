@@ -1,0 +1,21 @@
+# Synthetic benign scenario (review 10). An administrator's config-audit tool (not under the web worker) searches
+# web.config for the validationKey element: `findstr /i validationKey web.config`. A targeted element search, but no
+# web-worker lineage: no KEY step, nothing fires, no action.
+id: bn37_admin_findstr_key_not_worker
+kind: benign
+title: Admin config-audit tool (no worker lineage) runs findstr /i validationKey web.config - nothing fires
+provenance:
+  - 'review 10: targeted config search by an admin tool outside the worker'
+seed: 3737
+domain: corp.example.org
+assets:
+  - {host: web37b, ip: 192.0.2.237, site: apps37b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\ExampleAudit\ConfigAudit.exe', parent_image: services.exe, user: 'NT AUTHORITY\SYSTEM', cmdline: '"C:\Program Files\ExampleAudit\ConfigAudit.exe" --scan iis'}
+  - {dt: 20, type: process_create, image: cmd.exe, parent_image: 'C:\Program Files\ExampleAudit\ConfigAudit.exe', user: 'NT AUTHORITY\SYSTEM', cmdline: 'cmd /c findstr /i validationKey C:\inetpub\wwwroot\web.config'}
+  - {dt: 1, type: process_create, image: findstr.exe, parent_image: cmd.exe, user: 'NT AUTHORITY\SYSTEM', cmdline: 'findstr /i validationKey C:\inetpub\wwwroot\web.config'}
+expected:
+  aia: []
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: none
+  target_class: C

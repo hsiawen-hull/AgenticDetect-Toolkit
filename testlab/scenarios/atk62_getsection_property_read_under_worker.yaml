@@ -1,0 +1,33 @@
+# Synthetic attack scenario (review 10 positive control). A web shell reads the machineKey through the configuration
+# API and a property access inside PowerShell: GetSection("system.web/machineKey") then $s.ValidationKey /
+# $s.DecryptionKey. An executable read: AIA-03 High on its own (Defender / Sentinel / LogScale / Falcon / FortiSIEM / S1 /
+# Sigma); FortiEDR can only approximate it without regex (AIA-03s, Suspicious - accepted). review 11 (operator
+# decision 2026-12-13): KEY EXPRESSION - High page and a KEY step, NO automated action anywhere (was: class C isolation).
+id: atk62_getsection_property_read_under_worker
+kind: attack
+title: PowerShell GetSection(system.web/machineKey) + $s.ValidationKey under the web worker - AIA-03 High page (KEY EXPRESSION), no action
+provenance:
+  - 'public: machineKey theft via System.Web.Configuration APIs (NemesIIS / Talos reporting); synthetic command line'
+seed: 6262
+domain: corp.example.org
+assets:
+  - {host: web62, ip: 192.0.2.162, site: apps62.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell.exe -nop -c "[void][Reflection.Assembly]::LoadWithPartialName(''System.Web''); $s=[System.Web.Configuration.WebConfigurationManager]::GetSection(''system.web/machineKey''); $s.ValidationKey; $s.DecryptionKey"', step: KEY}
+expected:
+  aia:
+    - {id: AIA-03, confidence: High, via: [edr], strict: true}
+  accepted:
+    - {detector: 'emu:fortiedr', id: AIA-03, reason: 'review 10: FortiEDR Lucene cannot prove an executable read for the GetSection / property form (no regex); it is the AIA-03s approximation, Suspicious (Medium), notify only.'}
+  not_expected: [AIA-SEQ]
+  # review 11 (design decision 2026-12-13): a PowerShell key expression is KEY EXPRESSION - High page and a KEY step, but
+  # never an automated action on its own (was: isolate / kill / Network Quarantine / Fusion containment on class C)
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

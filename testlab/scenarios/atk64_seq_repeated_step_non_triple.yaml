@@ -1,0 +1,37 @@
+# Synthetic scenario (review 12, 2026-12-13). The atk63 timing with a step set OUTSIDE the SentinelOne correlation
+# triples: VERIFY at min 0 and 12, RECON at min 30, NETRECON (`nltest /dclist:`) at min 65. VERIFY, RECON and NETRECON are
+# all in the discovery group of AIA-SEQ-c1 / c3 and NETRECON is not in c2's first group, so on SentinelOne only the
+# scheduled any-3 rules (AIA-SEQ-ep / sl) can see this chain - the regression case for their sliding-window fix. Window
+# ending at the NETRECON (min 5..65): VERIFY (min 12) + RECON + NETRECON = AIA-SEQ High at t = 3900 s everywhere.
+id: atk64_seq_repeated_step_non_triple
+kind: attack
+title: 'VERIFY at 0 and 12 min, RECON at 30, nltest at 65 - AIA-SEQ High; on S1 only the scheduled rules see it'
+provenance:
+  - 'synthetic (review 12: the S1 scheduled AIA-SEQ evaluates windows ending at each step event)'
+seed: 6464
+domain: corp.example.org
+assets:
+  - {host: web64, ip: 192.0.2.168, site: apps64.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 720, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 1800, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', step: RECON, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all', ms_noise: false}
+  - {t: 3900, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c nltest /dclist:', step: NETRECON, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: nltest.exe, parent_image: cmd.exe, cmdline: 'nltest  /dclist:', ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr], strict: true}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-14, confidence: Medium, via: [edr]}
+  seq_high: {host: web64, at: 3900, tolerance: 1, via: [edr]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

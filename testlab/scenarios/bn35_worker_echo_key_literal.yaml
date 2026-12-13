@@ -1,0 +1,22 @@
+# Synthetic benign scenario (review 10, HIGH: KEY matched a literal). A web-worker child only PRINTS a key name:
+# `cmd /c echo .ValidationKey` (a diagnostic wrapper echoing a heading). Before the fix the property-access branch
+# `\.(validationkey|decryptionkey)\b` matched it anywhere in the command line: Defender / Sentinel / S1 / Sigma / LogScale /
+# FortiSIEM AIA-03 High, Falcon 03a Kill, Defender C-E isolation in Full. Now: no PowerShell invocation, no `$obj.` property
+# access, an output-only literal (KEY_LITERAL) - no KEY anywhere, nothing fires, no action.
+id: bn35_worker_echo_key_literal
+kind: benign
+title: Web worker child echoes ".ValidationKey" (output-only literal) - no KEY, nothing fires, no action
+provenance:
+  - 'review 10 (scrubbed public cut-3): Defender / Falcon AIA-03 matched key-read expressions inside quoted / echoed literals'
+seed: 3535
+domain: corp.example.org
+assets:
+  - {host: web35b, ip: 192.0.2.235, site: apps35b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'cmd /c echo .ValidationKey'}
+  - {dt: 60, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'cmd /c echo .DecryptionKey'}
+expected:
+  aia: []
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: none
+  target_class: C

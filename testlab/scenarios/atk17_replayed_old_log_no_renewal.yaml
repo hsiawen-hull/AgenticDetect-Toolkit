@@ -1,0 +1,30 @@
+# Synthetic scenario (review 2, cross-cutting rule 6). One command-bearing request (AIA-05 Medium -> 7-day block).
+# The lab re-runs the analyzer over the SAME log with the same block state 72 h later (a daily job re-reading an old
+# file): the expiry must not move (it counts from the newest qualifying EVENT, not the run). A refresh 8 days after
+# the event must leave the EDL empty without any new log.
+id: atk17_replayed_old_log_no_renewal
+kind: attack
+title: Replayed old log - one command request; re-analysis 72 h later must not renew the block; refresh at +8 d expires it
+provenance:
+  - 'review 2 (analyzer merge_state renewal from run time)'
+seed: 1717
+domain: corp.example.org
+assets:
+  - {host: web17, ip: 192.0.2.27, site: events.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  op: 203.0.113.171
+replay: {rerun_after_hours: 72, refresh_after_days: 8}
+events:
+  - {t: 0, type: web_request, src: op, method: GET, uri: /uploads/u.aspx, query: 'cmd=whoami', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 980}
+expected:
+  aia:
+    - {id: AIA-05, confidence: Medium, via: [web]}
+  forbid_actions: [isolate, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

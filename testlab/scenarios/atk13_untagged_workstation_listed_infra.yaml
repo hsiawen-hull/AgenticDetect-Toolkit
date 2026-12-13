@@ -1,0 +1,30 @@
+# Synthetic scenario (review 1). A workstation that is in NO asset inventory (untagged: response treats it as
+# class B) browses to a host on the agentic-infrastructure list. That is AIA-11 (Low: listed infrastructure touching a
+# non-server), never AIA-11o: "server outbound" needs a POSITIVE class A-D entry, not the untagged-B response default.
+id: atk13_untagged_workstation_listed_infra
+kind: attack
+title: Untagged workstation contacts listed agentic infrastructure - AIA-11 Low only, never server-outbound AIA-11o
+provenance:
+  - 'review 2026-12-12 (LogScale AIA-11o took an unlisted workstation as class B = server)'
+seed: 1313
+domain: corp.example.org
+assets:
+  - {host: ws01, ip: 192.0.2.50, class: untagged, role: workstation, os: Windows11}
+  - {host: web07, ip: 192.0.2.60, site: depts.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  listed: 203.0.113.140
+ioc: [203.0.113.140]
+events:
+  - {t: 0, type: network_conn, host: ws01, image: chrome.exe, dst: listed, dst_port: 443, remote_host: 'cdn.listed.example.net', repeat: 3, every: 20}
+expected:
+  aia:
+    - {id: AIA-11, confidence: Low, via: [fw]}
+  not_expected: [AIA-11o]
+  top_confidence: Low
+  target_class: B
+  response:
+    A: 'notify, watch'
+    B: 'digest'
+    C: 'digest'
+    D: 'digest'
+    E: 'digest'

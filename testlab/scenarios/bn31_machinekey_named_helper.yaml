@@ -1,0 +1,21 @@
+# Synthetic benign scenario (round-8 finding, still relevant after the 2026-12-13 KEY tightening). The web worker starts
+# a vendor health helper whose FILE NAME contains "MachineKey" (MachineKeyMonitor.exe --health) - no key is read; and a
+# non-web Java service (java -jar, no app-server on its command line) reads web.config. Neither is a step: no AIA-03, no
+# alert at all. Bare key-name matches belong in the hunting view (AIA-03n).
+id: bn31_machinekey_named_helper
+kind: benign
+title: Worker starts MachineKeyMonitor.exe --health; non-web Java service types web.config - no AIA-03, nothing fires
+provenance:
+  - 'round-8 review finding (MachineKeyMonitor.exe token match); synthetic'
+seed: 3131
+domain: corp.example.org
+assets:
+  - {host: web31b, ip: 192.0.2.231, site: apps31b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\inetpub\appnet\MachineKeyMonitor.exe', parent_image: w3wp.exe, cmdline: 'C:\inetpub\appnet\MachineKeyMonitor.exe --health', repeat: 3, every: 60}
+  - {t: 200, type: process_create, image: 'C:\Program Files\ExampleReports\jre\bin\java.exe', parent_image: services.exe, user: 'NT AUTHORITY\LOCAL SERVICE', cmdline: '"C:\Program Files\ExampleReports\jre\bin\java.exe" -jar C:\Program Files\ExampleReports\report-svc.jar'}
+  - {dt: 30, type: process_create, image: cmd.exe, parent_image: 'C:\Program Files\ExampleReports\jre\bin\java.exe', cmdline: 'cmd /c type C:\inetpub\wwwroot\web.config'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C

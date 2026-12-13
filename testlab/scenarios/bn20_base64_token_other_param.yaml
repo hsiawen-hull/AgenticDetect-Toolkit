@@ -1,0 +1,21 @@
+# BENIGN-shaped (review 3, cross-cutting rule 7: Sigma base64 binding). The command-parameter name `p` holds an
+# ordinary short value, and a DIFFERENT parameter (`ref`, a tracking token) happens to hold base64 that decodes to
+# "whoami /all". The base64 command-word match must be bound to the selected parameter's own value: this request is
+# not a parameter-command web shell. Nothing may fire.
+id: bn20_base64_token_other_param
+kind: benign
+title: Short p= value plus an encoded command word in another parameter - not command content (no AIA-05)
+seed: 3020
+domain: corp.example.org
+assets:
+  - {host: web30, ip: 192.0.2.80, site: apps30.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  c: 203.0.113.230
+events:
+  - {t: 0, type: web_request, src: c, method: GET, uri: /app/view.aspx, query: 'p=abcdefgh&ref=d2hvYW1pIC9hbGw=', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 14022}
+expected:
+  aia: []
+  never_block: [203.0.113.230]
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

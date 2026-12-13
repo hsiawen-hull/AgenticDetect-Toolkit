@@ -1,0 +1,24 @@
+# BENIGN look-alike: ConfigMgr (CcmExec) and the Intune Management Extension spawn cmd / PowerShell to install software
+# and run compliance scripts that enumerate local administrators.
+id: bn10_sccm_intune_agent
+kind: benign
+title: SCCM / Intune agents spawn cmd and PowerShell (install + compliance scripts enumerating admins)
+seed: 2010
+domain: corp.example.org
+assets:
+  - {host: app03, ip: 192.0.2.32, class: D, role: server, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: CcmExec.exe, parent_image: services.exe, user: 'NT AUTHORITY\SYSTEM', cmdline: 'C:\Windows\CCM\CcmExec.exe'}
+  - {dt: 5, type: process_create, image: cmd.exe, parent_image: CcmExec.exe, cmdline: 'cmd.exe /c "C:\Windows\ccmcache\4f\install.cmd" /quiet'}
+  - {dt: 0.5, type: process_create, image: msiexec.exe, parent_image: cmd.exe, cmdline: 'msiexec.exe /i "C:\Windows\ccmcache\4f\ExampleAgent-x64.msi" /qn /norestart'}
+  - {dt: 60, type: process_create, image: powershell.exe, parent_image: CcmExec.exe, cmdline: 'powershell.exe -NoLogo -NonInteractive -ExecutionPolicy Bypass -File "C:\Windows\CCM\SystemTemp\b3a2c1d0.ps1"'}
+  - {dt: 0.5, type: process_create, image: net.exe, parent_image: powershell.exe, cmdline: 'net.exe localgroup administrators'}
+  - {dt: 0.3, type: process_create, image: whoami.exe, parent_image: powershell.exe, cmdline: 'whoami.exe /groups'}
+  - {dt: 30, type: process_create, image: 'C:\Program Files (x86)\Microsoft Intune Management Extension\AgentExecutor.exe', parent_image: 'C:\Program Files (x86)\Microsoft Intune Management Extension\Microsoft.Management.Services.IntuneWindowsAgent.exe', cmdline: '"C:\Program Files (x86)\Microsoft Intune Management Extension\agentexecutor.exe" -powershell "C:\Program Files (x86)\Microsoft Intune Management Extension\Policies\Scripts\detect_7c1e.ps1" "C:\Program Files (x86)\Microsoft Intune Management Extension\Policies\Results\7c1e.output" "C:\Program Files (x86)\Microsoft Intune Management Extension\Policies\Results\7c1e.error" "C:\Program Files (x86)\Microsoft Intune Management Extension\Policies\Results\7c1e.timeout" 60000 "C:\Windows\System32\WindowsPowerShell\v1.0" 0'}
+  - {dt: 0.4, type: process_create, image: powershell.exe, parent_image: AgentExecutor.exe, cmdline: 'powershell.exe -NoProfile -executionPolicy bypass -file "C:\Program Files (x86)\Microsoft Intune Management Extension\Policies\Scripts\detect_7c1e.ps1"'}
+  - {dt: 0.6, type: process_create, image: cmd.exe, parent_image: powershell.exe, cmdline: 'cmd.exe /c echo START & sc query WinDefend & echo END'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: D
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,61 @@
+# Synthetic scenario: a source on your own agentic-infrastructure feed (ARTEX-style console host) probes LLM
+# endpoints, then sweeps 70 distinct paths at a steady 2 s (mostly 404) and lands a 200 on a sensitive file.
+id: atk10_probe_burst_llm_ti
+kind: attack
+title: Known agentic infrastructure - LLM-endpoint probes, 70-path systematic probe burst at steady tempo, then a 200 on a backup file
+provenance:
+  - 'prior research: artex_hunts.kql H1 (LLM-endpoint probing), H6 (ARTEX-linked infrastructure)'
+  - 'prior research: ARTEX research (console hosts on the block-list feed)'
+seed: 1010
+domain: corp.example.org
+assets:
+  - {host: web08, ip: 192.0.2.17, site: athletics.example.org, class: C, role: iis, os: WindowsServer2016}
+actors:
+  feedhost: 203.0.113.140
+ioc: [203.0.113.140]
+events:
+  - t: 0
+    type: web_request
+    step: FINGERPRINT
+    src: feedhost
+    method: GET
+    uri: '${p}'
+    status: 404
+    ua: 'Go-http-client/1.1'
+    repeat: 3
+    every: 2
+    vary:
+      p: [/v1/models, /v1/chat/completions, /api/tags]
+  - t: 30
+    type: web_request
+    step: FINGERPRINT
+    src: feedhost
+    method: GET
+    uri: '/${d}${i}/${f}'
+    status: 404
+    ua: 'Go-http-client/1.1'
+    bytes: 1245
+    repeat: 70
+    every: 2
+    jitter: 0.15
+    vary:
+      d: [admin, backup, old, test, dev, staging, cms]
+      f: [login.php, index.aspx, config.inc, upload.ashx, install.php]
+  - {dt: 3, type: web_request, src: feedhost, method: GET, uri: /backup/site.bak, status: 200, ua: 'Go-http-client/1.1', bytes: 1840221}
+  # firewall also sees the feed host touching a non-web port
+  - {dt: 5, type: network_conn, direction: inbound, src: feedhost, dst_port: 8787, image: System, action: deny, app: unknown-tcp}
+expected:
+  aia:
+    - {id: AIA-09, confidence: Medium, via: [web]}
+    - {id: AIA-10, confidence: Low, via: [web]}
+    - {id: AIA-11, confidence: Low, via: [fw, web]}
+    - {id: AIA-13, confidence: Booster, via: [web]}
+  score_band: activity
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

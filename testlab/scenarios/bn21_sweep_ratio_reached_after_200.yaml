@@ -1,0 +1,51 @@
+# BENIGN-shaped (review 4, LogScale finding 4 / class "AIA-09 is judged AT sweep completion"). A client fetches
+# 52 distinct missing paths interleaved with ordinary 200 pages (3 x 404 then 1 x 200, so 75 % 4xx when the 50th
+# distinct path is reached), then a 200 on a backup file, then 60 more distinct 404s. Over the WHOLE window the 4xx
+# share is above 80 %, but at sweep completion (before the 200) it is not: no AIA-09 anywhere (the round-3 LogScale
+# form computed the ratio over the whole window, including the requests after the 200).
+id: bn21_sweep_ratio_reached_after_200
+kind: benign
+title: Sweep under 80 % 4xx at completion, 200 on a .bak, then 60 more 404s - the ratio only passes later (no AIA-09)
+seed: 2121
+domain: corp.example.org
+assets:
+  - {host: web31, ip: 192.0.2.81, site: apps31.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  c: 203.0.113.231
+events:
+  - t: 0
+    type: web_request
+    src: c
+    method: GET
+    uri: '/p${i}/${f}'
+    status: '${st}'
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 1245
+    repeat: 69
+    every: 2
+    jitter: 0.15
+    vary:
+      f: [login.php, index.aspx, config.inc, news.html]
+      st: [404, 404, 404, 200]
+  - {t: 140, type: web_request, src: c, method: GET, uri: /backup/site.bak, status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 1840221}
+  - t: 142
+    type: web_request
+    src: c
+    method: GET
+    uri: '/q${i}/${f}'
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 1245
+    repeat: 60
+    every: 2
+    jitter: 0.15
+    vary:
+      f: [admin.php, upload.ashx, install.php]
+expected:
+  aia: []
+  accepted:
+    - {detector: 'sigma', id: AIA-09, reason: 'review 4: Sigma cannot express the 80 % 4xx ratio (value_count of 4xx paths, then a 200), so its AIA-09 is a documented approximation and notify-only (sigma/README.md, never in the block automation). The exact at-completion AIA-09 is the analyzer / LogScale / Sentinel form. 2026-12-12.'}
+  never_block: [203.0.113.231]
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

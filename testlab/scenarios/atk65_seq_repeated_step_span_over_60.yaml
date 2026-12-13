@@ -1,0 +1,34 @@
+# Synthetic scenario (review 12, 2026-12-13): the negative of atk63. VERIFY at min 0, RECON at min 10 and again at
+# min 30, WRITE at min 65 (t = 0 / 600 / 1800 / 3900 s). The only set of three distinct steps (VERIFY + RECON + WRITE)
+# spans 65 min: the window ending at the WRITE (min 5..65) holds RECON + WRITE, the window ending at the second RECON
+# (min -30..30) holds VERIFY + RECON - two steps each. A repeated step never stretches the window: Medium step signals
+# only, no AIA-SEQ, no host action (a "latest occurrence" fix that dropped the window bound would over-match here).
+id: atk65_seq_repeated_step_span_over_60
+kind: attack
+title: 'VERIFY at 0, RECON at 10 and 30, WRITE at 65 - the only 3-step set spans 65 min: Medium, no AIA-SEQ'
+provenance:
+  - 'synthetic (review 12: the sliding window fix must never over-match a span over 60 min)'
+seed: 6565
+domain: corp.example.org
+assets:
+  - {host: web65, ip: 192.0.2.169, site: apps65.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 600, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub\wwwroot', step: RECON, ms_noise: false}
+  - {t: 1800, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub', step: RECON, ms_noise: false}
+  - {t: 3900, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\st65.aspx', size: 1544, step: WRITE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'page; T0 prevention only'
+    B: 'notify; T0 prevention only'
+    C: 'notify; T0 prevention only'
+    D: 'notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

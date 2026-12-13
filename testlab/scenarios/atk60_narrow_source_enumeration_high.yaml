@@ -1,0 +1,69 @@
+# Synthetic scenario (design decision 2026-12-13: FINGERPRINT counts only for TARGETED probing, form (b)). Source X
+# enumerates .NET builds (plain WinSxS / aspnet_webadmin build paths, no exploit shape) on exactly TWO servers of the site
+# (the N = 2 boundary: still a narrow source). 18 h later source Y runs whoami and ipconfig under the worker of web60a:
+# FINGERPRINT (narrow source) + VERIFY + RECON = AIA-SEQ High at the RECON step on Sentinel and LogScale, which compute
+# the breadth at the completing step. FortiSIEM (and FortiEDR through it) uses form (a) only - its watch list cannot take
+# a host back once the source turns broad - so there the enumeration is no FINGERPRINT: two steps, Medium (accepted,
+# documented). EDR-only platforms see two steps (Medium).
+id: atk60_narrow_source_enumeration_high
+kind: attack
+title: 'Plain build enumeration of 2 servers from source X (narrow source), whoami + ipconfig from source Y 18 h later - AIA-SEQ High where the breadth is computed (Sentinel / LogScale)'
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 6060
+domain: corp.example.org
+assets:
+  - {host: web60a, ip: 192.0.2.165, site: a60.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: web60b, ip: 192.0.2.166, site: b60.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  prober: 203.0.113.160
+  exploiter: 198.51.100.160
+events:
+  - t: 0
+    host: web60a
+    type: web_request
+    step: FINGERPRINT
+    src: prober
+    method: GET
+    uri: '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx'
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    repeat: 5
+    every: 2
+    vary:
+      build: ['15713.0', '15744.0', '15920.100', '14305.0', '15552.0']
+  - t: 600
+    host: web60b
+    type: web_request
+    step: FINGERPRINT
+    src: prober
+    method: GET
+    uri: '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx'
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    repeat: 5
+    every: 2
+    vary:
+      build: ['15713.0', '15744.0', '15920.100', '14305.0', '15552.0']
+  # 18 h later, source Y: whoami (VERIFY) then ipconfig (RECON) under the worker of web60a - two EDR steps
+  - {t: 64830, host: web60a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web60a, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 64900, host: web60a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', step: RECON, ms_noise: false}
+  - {dt: 0.05, host: web60a, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all', ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [web], strict: true}
+    - {id: AIA-07, confidence: Medium, via: [web]}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  seq_high: {host: web60a, at: 64900, tolerance: 1, via: [web]}
+  top_confidence: High
+  target_class: C
+  accepted:
+    - {detector: 'emu:fortisiem', id: AIA-SEQ, reason: 'FortiSIEM uses FINGERPRINT form (a) only (SPEC "FINGERPRINT = targeted probing"): the AIA-Fingerprinted watch list records the host when the probe arrives and cannot take it back when the source later turns broad, so the narrow-source form (b) is not built there; plain build enumeration is not exploit-shaped -> two steps, Medium'}
+    - {detector: 'emu:fortiedr', id: AIA-SEQ, reason: 'the FortiEDR sequence runs in FortiSIEM, which uses FINGERPRINT form (a) only (see emu:fortisiem): two steps, Medium'}
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

@@ -1,0 +1,33 @@
+# BENIGN look-alike: search crawlers walk many distinct pages at 1-2 s; some 404s; a citation search with curly
+# quotes in the query string (seen in real logs, not an exploit shape).
+id: bn06_search_crawler
+kind: benign
+title: Search crawlers - many distinct paths at 1-2 s, ~25% 404, curly quotes in a search query
+seed: 2006
+domain: corp.example.org
+assets:
+  - {host: web01, ip: 192.0.2.10, site: www.example.org, class: B, role: iis, os: WindowsServer2019}
+actors:
+  gbot: 198.51.100.30
+  bbot: 198.51.100.31
+events:
+  - t: 0
+    type: web_request
+    src: gbot
+    method: GET
+    uri: '/${d}/page${i}.aspx'
+    status: '${st}'
+    ua: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'
+    repeat: 150
+    every: 1.6
+    jitter: 0.6
+    vary:
+      d: [news, programs, events, staff, catalog, library, athletics, about]
+      st: [200, 200, 200, 404, 200, 301, 200, 404]
+  - {t: 40, type: web_request, src: bbot, method: GET, uri: /search.aspx, query: 'q=“admissions+deadline”+fall', status: 200, ua: 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)', repeat: 3, every: 30}
+  - {t: 50, type: web_request, src: bbot, method: GET, uri: '/robots.txt', status: 200, ua: 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,21 @@
+# BENIGN look-alike: an external uptime monitor every 60 s and the load balancer's health probe every 2 s with an
+# empty user agent - machine tempo and a "tool" UA, but on health paths only.
+id: bn05_uptime_monitor_health
+kind: benign
+title: Uptime monitor (60 s) and load-balancer health probe (2 s, empty UA) on /health paths
+seed: 2005
+domain: corp.example.org
+assets:
+  - {host: web01, ip: 192.0.2.10, site: www.example.org, class: B, role: iis, os: WindowsServer2019}
+actors:
+  monitor: 198.51.100.20
+  lb: 192.0.2.2
+events:
+  - {t: 0, type: web_request, src: monitor, method: GET, uri: /health, status: 200, ua: 'ExampleUptime/2.1 (+https://status.example.com/bot)', bytes: 120, repeat: 30, every: 60, jitter: 0.5}
+  - {t: 0.5, type: web_request, src: lb, method: GET, uri: /healthz.aspx, status: 200, ua: '', bytes: 64, dst_port: 80, repeat: 400, every: 2, jitter: 0.05}
+  - {t: 3, type: web_request, src: monitor, method: HEAD, uri: /, status: 200, ua: 'curl/8.5.0', bytes: 0, repeat: 30, every: 60, jitter: 0.5}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,66 @@
+# Microsoft Sentinel ACTUAL configured actions (review 3, test lab T1), from microsoft/sentinel/automation_rules_AIA.json
+# and microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json. Analytics and automation rules only tag, set severity and
+# assign: the ONLY automated action is the OPTIONAL playbook (automation rule 22, disabled by default; modelled as
+# enabled, the worst case). It runs in ContainLight / Full, never Audit, never [ClassE] / [ClassX] / [Low] titles,
+# never inbound "AIA-11 " or AIA-SCORE, and only on alerts of the web/edge rules that set BlockOK (AttackerIP).
+# Classes B-D: FortiGate quarantine for the remaining part of 7 days from the newest supporting event. Class A: the
+# human-release hold group (address object + deny policy), never the quarantine; notify-only when no hold group is
+# configured. Endpoint rules (AIA-01..04, 06, 08, 12) name no AttackerIP and never cause an action here; isolation is a
+# Defender instance action (action_model/defender.yaml).
+# 2026-12-13 (High = sequence): AIA-01/02/04/06 are Medium step signals, AIA-03a = KEY (High alone) and the new AIA-SEQ
+# (>= 3 distinct steps / 60 min; design decision 2026-12-13, was 30) are the only host-response Highs - all notify-only HERE (isolation = analyst approval in
+# the portal / Defender's own instances; AIA-SEQ names no AttackerIP, and automation rule 22 never matches its title).
+platform: sentinel
+note: 'optional playbook only: block (B-D, quarantine, remaining duration) / block-hold (A, hold group) on BlockOK web/edge alerts, High/Medium'
+# review 4: rules whose alerts never carry an automated action here (endpoint rules: isolation is Defender's;
+# AIA-10 / inbound AIA-11 Low never block), each bound to its own row of the README rule table.
+notify_only_source: microsoft/sentinel/README.md
+notify_only:
+  AIA-01: '| AIA-01_MarkerTokenUnderWebWorker | 01 | Medium (VERIFY step signal, 2026-12-13) | NRT | DeviceProcessEvents |'
+  AIA-02: '| AIA-02_KillChainStagesUnderWebWorker (now "risky step under a web worker") | 02 | Medium (one alert per VERIFY-by-whoami / RECON / DOWNLOAD / PRIVESC / PERSIST / lineage IMPAIR step, 2026-12-13) | 5m / 10m | DeviceProcessEvents |'
+  AIA-03a: '| AIA-03a_MachineKeyExtraction_Process | 03 | High (KEY PROVEN: the aspnet_regiis.exe image under the worker with -pd / -pdf / -px, alone; review 11) | NRT | DeviceProcessEvents |'
+  # review 11: KEY EXPRESSION = High, page only, never an automated action (S14)
+  AIA-03e: '| AIA-03e_MachineKeyExpression_Process (new, review 11) | 03 | High (KEY EXPRESSION: a PowerShell key expression; **page only**, never an automated action alone; a KEY step for AIA-SEQ) | NRT | DeviceProcessEvents |'
+  AIA-04: '| AIA-04a_WebWorkerWritesScriptPage | 04 | Medium (WRITE step signal, 2026-12-13) | NRT | DeviceFileEvents |'
+  AIA-06: '| AIA-06_DefenceImpairmentAfterWebExploit | 06 | Medium (IMPAIR step signal after any step signal of the host, 2026-12-13; was High after a High endpoint anchor) | 10m / 2h | SecurityAlert, DeviceProcessEvents, DeviceEvents, DeviceFileCertificateInfo |'
+  AIA-SEQ: '| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 2h (105-min step lookback) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, W3CIISLog |'
+  AIA-08: '| AIA-08_ReachedCodeWithoutExecution | 08 | Medium | 30m / 2h | DeviceFileEvents, DeviceProcessEvents, DeviceEvents, W3CIISLog |'
+  AIA-10: '| AIA-10_LLMEndpointProbing | 10 | Low | 1h / 1h | W3CIISLog, CommonSecurityLog |'
+  AIA-11: '| AIA-11_KnownAgenticInfrastructure | 11 inbound = Low; **AIA-11o** server outbound = Medium (High weight when paired, via the score) | 1h / 1h | CommonSecurityLog, W3CIISLog, DeviceNetworkEvents + watchlists |'
+  AIA-12: '| AIA-12_ServerTalksToLLMAPI | 12 | Medium | 1h / 7d (events 1h) | DeviceNetworkEvents, DeviceInfo, CommonSecurityLog |'
+  AIA-14: '| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |'
+entries:
+  - id: sent-playbook-quarantine-bcd
+    rules: [AIA-03w, AIA-05, AIA-07, AIA-08w, AIA-09, AIA-11o]
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'playbook FortiGate_ban_IP: POST monitor/user/banned/add_users, expiry = SupportTime + BlockDays - now'
+    when: {confidence: [High, Medium], class: [B, C, D], block_ok: true, released: [false]}
+    source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json
+    text: "@min(first(body('Select_attacker_IP')?['value'])?['RemainingSec'], mul(first(body('Select_attacker_IP')?['value'])?['BlockDays'], 86400))"
+    binds: ['AttackerIP = iff(BlockOK']
+    rule_text:
+      AIA-03w: {source: microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-05: {source: microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-07: {source: microsoft/sentinel/rules/AIA-07_ExploitShapesAtAgentTempo.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-08w: {source: microsoft/sentinel/rules/AIA-08w_InlineCodeReachedWeb.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-09: {source: microsoft/sentinel/rules/AIA-09_SystematicProbingThenHit.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-11o: {source: microsoft/sentinel/rules/AIA-11_KnownAgenticInfrastructure.yaml, section: 'AIA-11o Medium (20', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+    release_text: "let Rel = _GetWatchlist('AIA_Released')"
+  - id: sent-playbook-hold-a
+    rules: [AIA-03w, AIA-05, AIA-07, AIA-08w, AIA-09, AIA-11o]
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'playbook class A branch: address object AIA-HOLD-<ip> into ClassAHoldGroup (deny policy), no expiry, human release; notify-only when ClassAHoldGroup is empty'
+    when: {confidence: [High, Medium], class: [A], block_ok: true, released: [false]}
+    source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json
+    text: '/api/v2/cmdb/firewall/addrgrp/@{encodeURIComponent(parameters('
+    binds: ['AttackerIP = iff(BlockOK']
+    rule_text:
+      AIA-03w: {source: microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-05: {source: microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-07: {source: microsoft/sentinel/rules/AIA-07_ExploitShapesAtAgentTempo.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-08w: {source: microsoft/sentinel/rules/AIA-08w_InlineCodeReachedWeb.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-09: {source: microsoft/sentinel/rules/AIA-09_SystematicProbingThenHit.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-11o: {source: microsoft/sentinel/rules/AIA-11_KnownAgenticInfrastructure.yaml, section: 'AIA-11o Medium (20', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+    release_text: "let Rel = _GetWatchlist('AIA_Released')"

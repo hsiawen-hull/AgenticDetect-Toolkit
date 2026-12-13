@@ -1,0 +1,26 @@
+# BENIGN look-alike (review 3, cross-cutting rule 1: lineage). Maintenance tasks started by the task
+# scheduler run under SHARED SERVICE IDENTITIES (NT AUTHORITY\NETWORK SERVICE and an IIS app-pool identity) with no
+# web-worker process anywhere in their ancestry: they decode an app_offline page into the web root, read the
+# machineKey section, echo a status token and run discovery / download / scheduling commands inside two minutes.
+# A shared identity is not lineage: nothing may fire as a High host-evidence detection (here: nothing at all).
+id: bn17_shared_identity_non_worker
+kind: benign
+title: Scheduled maintenance under NETWORK SERVICE / app-pool identity, no worker ancestry - no lineage, no alert
+seed: 2717
+domain: corp.example.org
+assets:
+  - {host: web27, ip: 192.0.2.77, site: apps27.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: taskhostw.exe, user: 'NT AUTHORITY\NETWORK SERVICE', cmdline: 'cmd.exe /c certutil -decode C:\maint\offline.b64 C:\inetpub\wwwroot\apps\app_offline.aspx'}
+  - {dt: 0.1, type: process_create, image: certutil.exe, parent_image: cmd.exe, user: 'NT AUTHORITY\NETWORK SERVICE', cmdline: 'certutil  -decode C:\maint\offline.b64 C:\inetpub\wwwroot\apps\app_offline.aspx'}
+  - {dt: 0.2, type: file_create, image: certutil.exe, user: 'NT AUTHORITY\NETWORK SERVICE', path: 'C:\inetpub\wwwroot\apps\app_offline.aspx', size: 2100}
+  - {dt: 10, type: process_create, image: powershell.exe, parent_image: taskhostw.exe, user: 'IIS APPPOOL\AppsPool', cmdline: 'powershell.exe -NoProfile -Command "[System.Web.Configuration.MachineKeySection] | Get-Member -Static; Write-Output MAINT-END"'}
+  - {dt: 10, type: process_create, image: cmd.exe, parent_image: taskhostw.exe, user: 'IIS APPPOOL\AppsPool', cmdline: 'cmd.exe /c whoami /groups & echo WARMUP-END'}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, user: 'IIS APPPOOL\AppsPool', cmdline: 'whoami  /groups'}
+  - {dt: 20, type: process_create, image: certutil.exe, parent_image: taskhostw.exe, user: 'IIS APPPOOL\AppsPool', cmdline: 'certutil.exe -urlcache -split -f http://updates.example.org/warmup.zip C:\maint\warmup.zip'}
+  - {dt: 20, type: process_create, image: schtasks.exe, parent_image: taskhostw.exe, user: 'IIS APPPOOL\AppsPool', cmdline: 'schtasks /create /tn AppsWarmup /tr C:\maint\warmup.cmd /sc daily /f'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

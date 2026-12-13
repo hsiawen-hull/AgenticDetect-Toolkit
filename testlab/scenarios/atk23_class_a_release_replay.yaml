@@ -1,0 +1,31 @@
+# Synthetic scenario (review 3, cross-cutting rule 5: expiry / release). A class A server gets two
+# command-bearing requests (AIA-05 High): the analyzer holds a class A block (no expiry, human release). A person
+# releases it; the same old log is then analysed again 2 h later. The released address must NOT come back: release
+# writes a tombstone / watermark and only strictly newer qualifying evidence can block again.
+id: atk23_class_a_release_replay
+kind: attack
+title: Released class A block, replayed old log - the release must stick (tombstone), no re-block
+provenance:
+  - 'review 3 (analyzer class A exempt from the stale-evidence check: replay re-created the block)'
+seed: 2323
+domain: corp.example.org
+assets:
+  - {host: ca01, ip: 192.0.2.73, site: pki.example.org, class: A, role: iis, os: WindowsServer2022}
+actors:
+  op: 203.0.113.231
+replay: {release: true, rerun_after_hours: 2, refresh_after_days: 1}
+events:
+  - {t: 0, type: web_request, src: op, method: GET, uri: /uploads/u.aspx, query: 'cmd=whoami', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 980}
+  - {t: 240, type: web_request, src: op, method: GET, uri: /uploads/u.aspx, query: 'cmd=ipconfig /all', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', bytes: 2210}
+expected:
+  aia:
+    - {id: AIA-05, confidence: High, via: [web]}
+  forbid_actions: [block, kill, quarantine, isolate]
+  top_confidence: High
+  target_class: A
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

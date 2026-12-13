@@ -1,0 +1,25 @@
+# Synthetic benign scenario (review 10). An application health helper under the web worker searches its own
+# web.config for the validationKey element (`findstr /i validationKey web.config`, e.g. a "keys configured?" check). A
+# targeted .config element SEARCH is a KEY step for AIA-SEQ but ambiguous on its own: AT MOST an alert-only Medium step
+# signal (Defender / Sentinel / LogScale AIA-02 KEY, S1 / FortiSIEM AIA-02k, Sigma aia02_step_key, Falcon 03c1 / 03c2
+# Detect, FortiEDR AIA-03s Suspicious) - never AIA-03 High, never an automated action on any platform or mode.
+id: bn38_worker_findstr_key_alert_only
+kind: benign
+title: Worker health helper runs findstr /i validationKey web.config - at most alert-only Medium, no action anywhere
+provenance:
+  - 'review 10: a targeted config search under the worker cannot establish a read on its own'
+seed: 3838
+domain: corp.example.org
+assets:
+  - {host: web38b, ip: 192.0.2.238, site: apps38b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'cmd /c findstr /i validationKey C:\inetpub\wwwroot\web.config'}
+  - {dt: 1, type: process_create, image: findstr.exe, parent_image: cmd.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'findstr /i validationKey C:\inetpub\wwwroot\web.config'}
+expected:
+  aia: []
+  alert_only_ok:
+    - {id: AIA-02, reason: 'review 10: KEY SEARCH step signal (Defender / Sentinel / LogScale AIA-02 KEY, S1 / FortiSIEM AIA-02k, Sigma aia02_step_key), Medium, alert only'}
+    - {id: AIA-03, reason: 'review 10: Falcon 03c1 / 03c2 (Detect) and FortiEDR AIA-03s (Suspicious) report the KEY search under the AIA-03 ID at Medium, notify only'}
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: Medium
+  target_class: C

@@ -1,0 +1,37 @@
+# Synthetic benign scenario (review 5, build enumeration). One client requests the SAME .NET component-store
+# build path three times with different ordinary query parameters (a monitoring check with a cache-buster). Counting
+# distinct request strings saw "three builds"; counting distinct EXTRACTED build identifiers sees one: no AIA-07
+# build enumeration, no block.
+id: bn23_same_build_different_params
+kind: benign
+title: Same .NET build path with three different cache-buster parameters - one build, not enumeration
+provenance:
+  - 'review 5 (FortiSIEM 07c / 07d counted distinct uriStem / uriQuery strings, not builds)'
+seed: 2323
+domain: corp.example.org
+assets:
+  - {host: web23, ip: 192.0.2.93, site: www23.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  mon: 198.51.100.23
+events:
+  - t: 0
+    type: web_request
+    src: mon
+    method: GET
+    uri: /Windows/WinSxS/x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15713.0_none_x/default.aspx
+    query: 'p=/Windows/WinSxS/x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15713.0_none_x/&_=${n}'
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 1245
+    repeat: 3
+    every: 60
+    jitter: 1
+    vary:
+      n: ['1733995201', '1733995262', '1733995323']
+expected:
+  aia: []
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]
+  never_block: [198.51.100.23]
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -1,0 +1,25 @@
+# Synthetic benign scenario (review 9, class 5: KEY only with verified app-server lineage). A non-web Java service
+# (java -jar, no application server on its command line) runs a targeted config inspection that is KEY-shaped (findstr
+# for connectionString in web.config). WEBWORKER includes every java / javaw, so before the fix the Falcon IOA AIA-03a
+# matched, Killed the child and (Fusion WF-CDE-H-C) could contain the host. Now: Falcon AIA-03j1 = Medium, Detect only (a
+# person judges the JVM); no Kill, no containment, no AIA-03 High anywhere (the other platforms verify the JVM's command
+# line before counting java as the web worker).
+id: bn32_nonweb_java_targeted_config_read
+kind: benign
+title: Non-web Java service runs findstr connectionString web.config - Falcon 03j1 detect only (Medium), no Kill, no containment
+provenance:
+  - 'review 9 (LogScale / CrowdStrike report): unverified Java lineage on the KEY IOAs'
+seed: 3232
+domain: corp.example.org
+assets:
+  - {host: web32b, ip: 192.0.2.232, site: apps32b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\ExampleReports\jre\bin\java.exe', parent_image: services.exe, user: 'NT AUTHORITY\LOCAL SERVICE', cmdline: '"C:\Program Files\ExampleReports\jre\bin\java.exe" -jar C:\Program Files\ExampleReports\report-svc.jar'}
+  - {dt: 30, type: process_create, image: cmd.exe, parent_image: 'C:\Program Files\ExampleReports\jre\bin\java.exe', cmdline: 'cmd /c findstr /i connectionString C:\inetpub\wwwroot\web.config'}
+expected:
+  aia: []
+  forbid_actions: [kill, isolate, quarantine]
+  accepted:
+    - {detector: 'emu:falcon', id: AIA-03, reason: 'review 9: Falcon AIA-03j1 (unverified Java parent, KEY-shaped command) is Medium, Detect only by design - an IOA cannot verify the JVM; a person judges it. No Kill, no Fusion containment (03a / 03a2 / 03b / 03b2 only).'}
+  top_confidence: none
+  target_class: C

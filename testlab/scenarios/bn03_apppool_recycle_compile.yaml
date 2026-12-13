@@ -1,0 +1,23 @@
+# BENIGN look-alike: scheduled app-pool recycle on a VB.NET site. The new w3wp compiles pages on first request:
+# App_Web_*.vb source and .dll under Temporary ASP.NET Files, vbc.exe / cvtres.exe as children of w3wp.
+# Tests that AIA-08 does not key on App_Web_*.vb alone, and that AIA-02 does not count compiler children.
+id: bn03_apppool_recycle_compile
+kind: benign
+title: IIS app-pool recycle - new w3wp, dynamic compilation (App_Web_*.vb, vbc.exe, cvtres.exe children)
+seed: 2003
+domain: corp.example.org
+assets:
+  - {host: web05, ip: 192.0.2.14, site: dept.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: w3wp.exe, parent_image: svchost.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'c:\windows\system32\inetsrv\w3wp.exe -ap "DefaultAppPool" -v "v4.0" -l "webengine4.dll" -a \\.\pipe\iisipm${guid} -h "C:\inetpub\temp\apppools\DefaultAppPool\DefaultAppPool.config" -w "" -m 0 -t 20 -ta 0'}
+  - {dt: 2, type: web_request, src: 198.51.100.12, method: GET, uri: /default.aspx, status: 200, ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', time_taken: 4200}
+  - {dt: 0.2, type: file_create, image: w3wp.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\App_Web_${hex:8}.${i}.vb', size: 3100, repeat: 3, every: 0.02}
+  - {dt: 0.1, type: process_create, image: vbc.exe, parent_image: w3wp.exe, cmdline: '"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\vbc.exe" /t:library /utf8output /nostdlib /R:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll" /out:"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\App_Web_q1w2e3r4.dll" /D:DEBUG=1 /debug+ @"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\q1w2e3r4.cmdline"'}
+  - {dt: 0.6, type: process_create, image: cvtres.exe, parent_image: vbc.exe, cmdline: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\cvtres.exe /NOLOGO /READONLY /MACHINE:IX86 "/OUT:C:\Windows\TEMP\RES1A2B.tmp" "c:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\CSC3C4D5E6F.TMP"'}
+  - {dt: 0.4, type: file_create, image: vbc.exe, path: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Temporary ASP.NET Files\root\5d6e7f80\91a2b3c4\App_Web_q1w2e3r4.dll', size: 28672}
+  - {dt: 1, type: web_request, src: '198.51.100.${n}', method: GET, uri: '/${p}', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', repeat: 20, every: 7, jitter: 5, vary: {p: [default.aspx, programs.aspx, staff.aspx, calendar.aspx, styles/site.css, scripts/site.js]}}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

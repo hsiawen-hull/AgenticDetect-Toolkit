@@ -1,0 +1,21 @@
+# Synthetic benign scenario (design addition 2026-12-13: NETRECON thresholds). A web application talks to its
+# database (1433) and to the DC (LDAP 389 binds from the worker itself every 10 s, Kerberos 88, SMB 445, RPC 135) for
+# 10 minutes: two destinations, at most four ports each, and the worker's own LDAP binds are application behaviour
+# (the LDAP burst counts only children of the worker). No NETRECON step, nothing fires.
+id: bn34_web_server_db_ad_normal
+kind: benign
+title: 'Web app talking to its DB and the DC normally for 10 min (few destinations, worker-own LDAP binds) - no NETRECON'
+provenance:
+  - 'synthetic (design addition 2026-12-13: web servers should rarely trip NETRECON)'
+seed: 3434
+domain: corp.example.org
+assets:
+  - {host: web34, ip: 192.0.2.134, site: apps34.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: network_conn, image: w3wp.exe, dst: 192.0.2.200, dst_port: 1433, app: mssql-db, bytes_out: 2048, bytes_in: 8192, repeat: 120, every: 5, jitter: 1}
+  - {t: 2, type: network_conn, image: w3wp.exe, dst: 192.0.2.201, dst_port: 389, app: ldap, bytes_out: 600, bytes_in: 1200, repeat: 60, every: 10, jitter: 1}
+  - {t: 4, type: network_conn, image: lsass.exe, dst: 192.0.2.201, dst_port: '${p}', repeat: 30, every: 20, vary: {p: [88, 445, 135]}}
+expected:
+  aia: []
+  not_expected: [AIA-14, AIA-SEQ]
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]

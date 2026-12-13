@@ -1,0 +1,292 @@
+"""Shared pieces of the Microsoft Sentinel analytics-rule emulations (microsoft/sentinel/rules/*.yaml). Not an emulation.
+
+Every Sentinel rule starts with the same watchlist block; it is emulated once here:
+  AIA_AssetClass -> ClassByHost (HostKey) then ClassByIP (TargetIP), untagged = B        (ctx.asset_class)
+  AIA_Allowlist  -> AllowNets (IP/CIDR, ipv4_is_in_any_range on SrcIP) and AllowHosts    (ctx.allowlisted)
+  AIA_Config     -> Mode (title token only; not used by the emulation)
+W3CIISLog: scStatus compared as int (the AMA column is int; the lab writes it as a string). Row = tostring(pack_all())
+is the JSON of the whole row. url_decode() -> urllib.parse.unquote (no '+' -> space); the rules call
+url_decode(replace_string(x, "+", " ")) since review 1 -> url_decode_plus(). Other KQL approximations: _kql.py.
+"""
+import json
+import os
+import sys
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _framework import host_key, ts, iso, ip_in  # noqa: E402,F401
+
+
+def status(r, col="scStatus"):
+    try:
+        return int(str(r.get(col)).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def iis(tables):
+    """W3CIISLog rows with _t (epoch), _status (int), _row (review 6: the rules' Row = strcat(csUriStem, "?",
+    csUriQuery) - the parsed request fields only, never pack_all(), whose user agent / referer could carry exploit words)."""
+    if "_sent_iis" in tables:
+        return tables["_sent_iis"]
+    out = []
+    for r in tables.get("W3CIISLog", []):
+        x = dict(r)
+        x["_t"], x["_status"] = ts(r.get("TimeGenerated")), status(r)
+        x["_row"] = "%s?%s" % (r.get("csUriStem") or "", r.get("csUriQuery") or "")
+        out.append(x)
+    out.sort(key=lambda x: x["_t"])
+    tables["_sent_iis"] = out
+    return out
+
+
+def url_decode(s):
+    return urllib.parse.unquote(s or "")
+
+
+def url_decode_plus(s):
+    """url_decode(replace_string(s, "+", " ")): '+' as space, then percent-decoding (review 1)."""
+    return urllib.parse.unquote((s or "").replace("+", " "))
+
+
+def cef_url(r):
+    """coalesce(RequestURL, extract(@"request=([^ ]+)", 1, AdditionalExtensions)) - empty strings skipped."""
+    import re
+    u = r.get("RequestURL") or ""
+    if u:
+        return u
+    m = re.search(r"request=([^ ]+)", r.get("AdditionalExtensions") or "")
+    return m.group(1) if m else ""
+
+
+def suppressed(ctx, src_ip, hk):
+    """where not(ipv4_is_in_any_range(SrcIP, AllowNets)) and HostKey !in (AllowHosts)."""
+    return (src_ip and ctx.allowlisted(src_ip)) or (hk and ctx.allowlisted(hk))
+
+
+TARGET_IP_CAP = 20
+
+
+def klass(ctx, hk, target_ip=None):
+    """review 2: AllClasses = set_union(HostClasses, IPClasses) (every membership kept, host/IP aliases resolved);
+    more than one class = "X" (conflict: notify only, no automated action), none = "B" (untagged)."""
+    # review 4: target_ip may be a list = EVERY target IP of the grouped row (make_set(sIP), resolved before the
+    # class decision); a row with no host and no target IP is unresolved -> "X" (fail closed: no BlockOK)
+    tips = [x for x in (target_ip if isinstance(target_ip, (list, tuple, set)) else [target_ip]) if x]
+    if not hk and not tips:
+        return "X"
+    # review 5: make_set(sIP, 21) - more than 20 distinct target IPs = a truncated alias set = "X" (fail closed)
+    if len(set(tips)) > TARGET_IP_CAP:
+        return "X"
+    cs = (ctx.asset_classes(hk or "") if hk else set())
+    for t in tips:
+        cs |= ctx.asset_classes(t)
+    cs &= set("ABCDE")
+    if len(cs) > 1:
+        return "X"
+    return next(iter(cs)) if cs else "B"
+
+
+def alert(aia_title, t, hk, ctx, summary, src_ip=None, target_ip=None, **kw):
+    a = {"Timestamp": iso(t) if isinstance(t, float) else t, "host": hk, "asset_class": klass(ctx, hk, target_ip),
+         "summary": summary, "title": aia_title}
+    if kw.get("confidence"):     # the title carries [ClassX][Confidence] as the production AIA_Title does
+        a["title"] = "%s [Class%s][%s]" % (aia_title, a["asset_class"], kw["confidence"])
+    if src_ip:
+        a["src_ip"] = src_ip
+    a.update(kw)
+    if "block_ok" not in a:      # review 3: the rule's BlockOK / AttackerIP (web / edge rules); endpoint rules never block
+        a["block_ok"] = bool(src_ip) and block_ok(ctx, src_ip, a["asset_class"])
+    if not a["block_ok"]:
+        a["attacker_ip"] = ""
+    if "support_ts" not in a:
+        a["support_ts"] = a["Timestamp"]
+    return a
+
+
+# ---- review 2: the shared AIA-03w / AIA-05 qualifying-request block (verbatim regexes; both rules carry it) --------
+import base64 as _b64
+import re as _re
+from _framework import kql_regex as _kre  # noqa: E402
+
+Q_SCRIPT = r'(?i)\.(aspx|ashx|asmx|asp|cer|asa|php[0-9]?|phtml|jsp|jspx)$'
+Q_CODESHAPE = r'(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\s+]|%3C%25[@=#$:+]|runat=|Response\.Write|System\.(IO|Diagnostics|Net|Web|Reflection)\.'
+Q_DIRECTIVE = r'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)'
+Q_SECRET = r'(?i)MachineKey|ValidationKey|DecryptionKey|s_autogenKeys|AutoGenKeys|ConnectionStrings|AppSettings|OpenWebConfiguration|web\.config'
+Q_EXEC = r'(?i)WScript\.Shell|Process\.Start|ProcessStartInfo|\.Exec\(|File\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\.Headers\(|Server\.MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories|Enumerate)|cmd(\.exe)?(\s|\+)*/c|powershell'
+Q_CMDTOK = r'''(?i)(^|&)(cmd|command|c|exec|execute|run|x|arg|code)=([^&]*[\s&|;""'`(\\])?((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|type\s+\S|dir\s+\S|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)'''
+Q_B64PARAM = r'(?i)(?:^|&)(?:p|cmd|c|x|exec|command|code)=([A-Za-z0-9+/%]{16,}(?:%3D|=){0,2})(?:&|$)'
+Q_DECODEDCMD = r'''(?i)(^|[\s&|;""'`(\\])((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)'''
+Q_RULE_TEXT = [Q_SCRIPT, Q_CODESHAPE, Q_DIRECTIVE, Q_SECRET, Q_EXEC, Q_CMDTOK, Q_B64PARAM, Q_DECODEDCMD,
+               "let corroboration = 30m;", "| where TimeGenerated > ago(lookback) and scStatus in (200, 500)",
+               "| extend Code = ReqText matches regex CodeShape or csUriStem matches regex Directive",
+               "| extend B64Decoded = iff(isnotempty(B64Val), base64_decode_tostring(B64Val), \"\")",
+               "NextGap = iff(cIP == next(cIP) and Computer == next(Computer), next(TimeGenerated) - TimeGenerated, 365d)",
+               "| order by cIP asc, Computer asc, TimeGenerated asc",
+               "| extend PrevGap = iff(cIP == prev(cIP) and Computer == prev(Computer), TimeGenerated - prev(TimeGenerated), 365d),",
+               "| extend Corroborated = PrevGap <= corroboration or NextGap <= corroboration;",
+               'Confidence = iff(coalesce(Corroborated, false), "High", "Medium")']
+_QR = {k: _kre(v) for k, v in (("script", Q_SCRIPT), ("code", Q_CODESHAPE), ("dir", Q_DIRECTIVE), ("secret", Q_SECRET),
+                                ("exec", Q_EXEC), ("cmd", Q_CMDTOK), ("b64", Q_B64PARAM), ("dec", Q_DECODEDCMD))}
+
+
+def b64_decode_tostring(v):
+    """base64_decode_tostring(): UTF-8 text of the decoded bytes, "" when not valid base64 / not UTF-8 (KQL returns null)."""
+    try:
+        raw = _b64.b64decode(v + "=" * (-len(v) % 4), validate=True)
+        return raw.decode("utf-8")
+    except Exception:
+        return ""
+
+
+def qualifying(tables, lookback=2400):
+    """The shared Qual block: one dict per request (row, flags). Lookback = the 40 min before the newest row."""
+    if "_sent_qual" in tables:
+        return tables["_sent_qual"]
+    rows = iis(tables)
+    out = []
+    if rows:
+        now = max(r["_t"] for r in rows)
+        for r in rows:
+            if r["_t"] <= now - lookback or r["_status"] not in (200, 500):
+                continue
+            stem, q = r.get("csUriStem") or "", r.get("csUriQuery") or ""
+            req = "%s?%s" % (stem, q)
+            text = req + " " + url_decode_plus(req)
+            code = bool(_QR["code"].search(text) or _QR["dir"].search(stem))
+            m = _QR["b64"].search(q)
+            dec = b64_decode_tostring(url_decode(m.group(1))) if m else ""
+            f = {"secret": r["_status"] == 200 and code and bool(_QR["secret"].search(text)),
+                 "inline": code and bool(_QR["exec"].search(text)),
+                 "cmdparam": bool(_QR["script"].search(stem)) and bool(_QR["cmd"].search(url_decode_plus(q if q != "-" else ""))),
+                 "b64cmd": bool(_QR["script"].search(stem)) and bool(dec) and bool(_QR["dec"].search(dec))}
+            f["cmdreq"] = f["inline"] or f["cmdparam"] or f["b64cmd"]
+            if f["secret"] or f["cmdreq"]:
+                out.append((r, f, req))
+    tables["_sent_qual"] = out
+    return out
+
+
+def request_corroborated(tables, window=1800):
+    """review 3: Corr per REQUEST - order by cIP, Computer, TimeGenerated; a request is corroborated when the previous or
+    next qualifying request of the same source TO THE SAME LOGGING SERVER (2026-12-13, per-host windows) is within 30 min
+    (its own sliding window). Returns {id(row): bool}."""
+    by = {}
+    for r, f, req in qualifying(tables):
+        by.setdefault((r.get("cIP"), r.get("Computer")), []).append(r)
+    out = {}
+    for src, rs in by.items():
+        rs.sort(key=lambda r: r["_t"])
+        for i, r in enumerate(rs):
+            prev_ok = i > 0 and r["_t"] - rs[i - 1]["_t"] <= window
+            next_ok = i + 1 < len(rs) and rs[i + 1]["_t"] - r["_t"] <= window
+            out[id(r)] = bool(prev_ok or next_ok)
+    return out
+
+
+# ---- review 3: block eligibility shared by the web / edge rules (BlockOK / AttackerIP) ----------------------------
+NONPUBLIC = 'let NonPublic = dynamic(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]);'
+BLOCK_RULE_TEXT = [NONPUBLIC, "           Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n", "| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and ", "case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\",", "let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ (\"Proxy\", \"OwnNet\")",
+                   '| extend AttackerIP = iff(BlockOK, SrcIP, "")', "| extend SupportTime = TimeGenerated"]
+
+
+def block_ok(ctx, ip, cls):
+    """BlockOK: one public unicast IPv4 (the lab treats its documentation ranges as public: ctx.public_ip), not one of our
+    servers, not allowlisted / proxy (lab: allowlist), single-class target."""
+    import re as _r
+    if not ip or not _r.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip) or not ctx.public_ip(ip):
+        return False
+    if ip in ctx.server_ips() or ctx.asset_classes(ip) or ctx.allowlisted(ip):
+        return False
+    return cls != "X"
+
+
+def corroborated(tables, window=1800):
+    """Corr: per source, min consecutive gap between qualifying requests <= 30 min (>= 2 distinct requests in a sliding
+    30-min window). Returns {src: (corroborated, n)}."""
+    by = {}
+    for r, f, req in qualifying(tables):
+        by.setdefault(r.get("cIP"), {}).setdefault(r.get("Computer"), []).append(r["_t"])
+    out = {}
+    for src, per_host in by.items():     # 2026-12-13: per (source, logging server); a source is corroborated on ANY one host
+        best = None
+        for t in per_host.values():
+            t.sort()
+            g = [b - a for a, b in zip(t, t[1:])]
+            if g and (best is None or min(g) < best):
+                best = min(g)
+        out[src] = (best is not None and best <= window, sum(len(t) for t in per_host.values()))
+    return out
+
+
+# ---- 2026-12-13 (design addition) NETRECON block, Sentinel text (AIA-14 and AIA-SEQ carry it verbatim) ---------------
+NET_RULE_TEXT = [
+    'let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);',
+    'let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);',
+    'let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);',
+    '| where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")',
+    '| where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, InternalNets)',
+    'and RemotePort in (389, 636, 3268, 3269)',
+    '| where ipv4_is_in_any_range(DestinationIP, InternalNets) and SourceIP != DestinationIP',
+    '| join kind=inner SrcHostByIP on $left.SourceIP == $right.RIP',
+    '| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via',
+    '| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)',
+    '| summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by HostKey, Via, TimeGenerated, Ing, IP2',
+    '| where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30',
+    '| where EventID in (4625, 4771)',
+    '| extend Ing = ingestion_time(), SrcIP = trim_start(@"::ffff:", tostring(IpAddress)), Account = tolower(tostring(TargetUserName))',
+    '| join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey',
+    '| where T2 between ((TimeGenerated - 10m) .. TimeGenerated)', '| where Accounts >= 10',
+    'Step = "NETRECON", Via = "auth"', '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by HostKey, Via, TimeGenerated, Ing']
+NET_INTERNAL_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")   # + __AIA_INTERNAL_NET_n__ = the lab's 192.0.2.0/24
+
+
+def _internal(ip):
+    from _framework import LAB_INTERNAL
+    return bool(ip) and ip_in(ip, list(NET_INTERNAL_NETS) + list(LAB_INTERNAL))
+
+
+def fw_conns(tables, ctx, resolve):
+    """CommonSecurityLog branch of NetConn: east-west, the SOURCE address names exactly one inventory host (SrcHostByIP);
+    excluded sources (AIA_Allowlist, Role scanner / management / dc) dropped; HostKey through the identity map (else dropped)."""
+    out = []
+    for r in tables.get("CommonSecurityLog", []):
+        src, dst = r.get("SourceIP"), r.get("DestinationIP")
+        if not _internal(dst) or src == dst:
+            continue
+        h = ctx.host_of_ip(src)
+        if not h or ctx.netrecon_excluded(h) or ctx.netrecon_excluded(src):
+            continue
+        ident = resolve(h)
+        if not ident:
+            continue
+        out.append({"host": h, "ident": ident, "t": ts(r.get("TimeGenerated")), "dst": dst,
+                    "port": int(r.get("DestinationPort") or 0), "via": "fw", "lineage": False})
+    return out
+
+
+def sec_fails(tables, ctx, resolve):
+    """Fails: SecurityEvent 4625 / 4771, the SOURCE = IpAddress (::ffff: stripped) through SrcHostByIP; auth-log evidence."""
+    out = []
+    for r in tables.get("SecurityEvent", []):
+        if int(r.get("EventID") or 0) not in (4625, 4771):
+            continue
+        src = str(r.get("IpAddress") or "")
+        src = src[7:] if src.startswith("::ffff:") else src
+        h = ctx.host_of_ip(src)
+        if not h or ctx.netrecon_excluded(h) or ctx.netrecon_excluded(src):
+            continue
+        ident = resolve(h)
+        if not ident:
+            continue
+        out.append({"host": h, "ident": ident, "t": ts(r.get("TimeGenerated")), "account": r.get("TargetUserName"), "via": "auth"})
+    return out
+
+
+def net_steps(tables, ctx, resolve, edr_ident):
+    """NetBurst (per HostKey AND Via: EDR and firewall rows never share a window) + Spray -> NETRECON step events."""
+    import _kql
+    import _seq
+    edr = _kql.device_conns(tables, ctx, lambda r: edr_ident(resolve, r.get("DeviceName")), tcol="TimeGenerated")
+    return _seq.scan_bursts(edr) + _seq.scan_bursts(fw_conns(tables, ctx, resolve)) + \
+        _seq.spray_bursts(sec_fails(tables, ctx, resolve))

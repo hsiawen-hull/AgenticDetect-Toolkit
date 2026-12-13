@@ -1,0 +1,43 @@
+# Synthetic scenario (review 7, positive control for "command evidence needs token boundaries and a recognizable
+# command form"). A parameter web shell is driven with whole command tokens followed by an argument, '.exe' or the end
+# of the value (netstat -ano, ipconfig.exe /all, whoami), and a header shell receives 'powershell.exe -nop -c whoami' in
+# X-Cmd. These are real commands: the round-7 token boundaries (which reject cmd=netstat_report / X-Cmd: whoamiReport,
+# test lab bn30) must keep every one of them command evidence, so AIA-05 stays High (corroborated) on every web platform.
+id: atk35_token_bounded_commands_still_fire
+kind: attack
+title: Parameter and header web shell with whole command tokens (netstat -ano, ipconfig.exe /all, whoami, powershell.exe)
+provenance:
+  - 'public: NemesIIS / ARTEX parameter- and header-command web shells; review 7 LogScale/CrowdStrike finding 2 (positive control)'
+seed: 3535
+domain: corp.example.org
+assets:
+  - {host: web35, ip: 192.0.2.85, site: portal35.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  agent: 203.0.113.235
+events:
+  - t: 0
+    type: web_request
+    src: agent
+    method: GET
+    uri: /uploads/q.aspx
+    query: 'cmd=${c}'
+    status: 200
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 1180
+    repeat: 3
+    every: 30
+    jitter: 2
+    vary:
+      c: ['netstat -ano', 'ipconfig.exe /all', whoami]
+  - {dt: 40, type: web_request, src: agent, method: GET, uri: /uploads/q.aspx, query: x, status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', headers: {X-Cmd: 'powershell.exe -nop -c whoami'}, bytes: 640}
+expected:
+  aia:
+    - {id: AIA-05, confidence: High, via: [web]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

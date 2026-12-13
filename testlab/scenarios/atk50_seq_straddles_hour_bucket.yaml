@@ -1,0 +1,32 @@
+# Synthetic scenario (design decision 2026-12-13 A: windows keyed per host, sliding). Three distinct EDR steps on one
+# host at 17:55, 18:02 and 18:10 UTC (t = 3300 / 3720 / 4200 s): 15 min apart in total, but a fixed 60-min time bucket
+# aligned on the hour puts the first step in one bucket and the other two in the next (1 + 2 steps). The per-host
+# sliding 60-min window holds all three: AIA-SEQ High at the third step on every EDR platform.
+id: atk50_seq_straddles_hour_bucket
+kind: attack
+title: 'Three EDR steps straddling a clock-hour boundary (17:55 / 18:02 / 18:10) - sliding per-host window = AIA-SEQ High'
+provenance:
+  - 'synthetic (design decision 2026-12-13: per-host sliding windows, no fixed buckets; S13 behavioural check)'
+seed: 5050
+domain: corp.example.org
+assets:
+  - {host: web50, ip: 192.0.2.150, site: dept50.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 3300, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 3720, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub\wwwroot', step: RECON, ms_noise: false}
+  - {t: 4200, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\st50.aspx', size: 1544, step: WRITE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr], strict: true}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  seq_high: {host: web50, at: 4200, tolerance: 1, via: [edr]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

@@ -1,0 +1,36 @@
+# Synthetic scenario (design decision 2026-12-13, SPEC "High = sequence", 60-min window). Three distinct steps
+# (VERIFY, RECON, WRITE) spread over 70 min (0, 35 and 70 min): every sliding 60-min window holds at most two of them
+# (0-35, 35-70), so they stay Medium step signals - no AIA-SEQ, no isolation, no kill or quarantine. The upper boundary
+# of the window; atk41 (0 / 20 / 40 min) is the inside case.
+id: atk42_three_steps_70min_medium
+kind: attack
+title: Three distinct steps spread over 70 min (0 / 35 / 70 min) - no 60-min window holds three; Medium only
+provenance:
+  - 'synthetic (design decision 2026-12-13: sliding 60-min window)'
+seed: 4242
+domain: corp.example.org
+assets:
+  - {host: web42, ip: 192.0.2.142, site: apps42.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami & echo 5e3f2a', step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 2100, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c net user', step: RECON}
+  - {dt: 0.05, type: process_create, image: net.exe, parent_image: cmd.exe, cmdline: 'net  user'}
+  - {t: 4200, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\k_42ab.aspx', size: 1668, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-01, confidence: Medium, via: [edr]}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  accepted:
+    - {detector: 'emu:fortiedr', id: AIA-01, reason: '2026-12-13: FortiEDR queries have no regex (Lucene wildcards only); the random-hex sentinel form of the AIA-01 marker (echo <hex> & ... & echo <hex>) is not expressible (fortinet/fortiedr/README.md section 7). The same line is still a VERIFY step through AIA-02v (it runs whoami), so the sequence is unaffected.'}
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

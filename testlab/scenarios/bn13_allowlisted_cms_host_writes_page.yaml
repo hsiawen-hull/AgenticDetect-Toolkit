@@ -1,0 +1,25 @@
+# BENIGN look-alike (review 1, testlab finding 3): a CMS server that saves pages through the worker is on the
+# district allowlist (Host entry). Defender AIA-04a (production, __aia_allow_host_n__) and Sentinel AIA-04a
+# (AllowHosts) must both suppress it - production and emulation now apply the same host allowlist.
+id: bn13_allowlisted_cms_host_writes_page
+kind: benign
+title: Allowlisted CMS host - w3wp saves an .aspx page into its web root
+seed: 2013
+domain: corp.example.org
+assets:
+  - {host: cms01, ip: 192.0.2.70, site: www2.example.org, class: C, role: iis, os: WindowsServer2019}
+allowlist: [cms01]
+events:
+  - {t: 0, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\cms\pages\news-2026-12.aspx', size: 5120, repeat: 3, every: 30, vary: {}}
+expected:
+  aia: []
+  accepted:
+    - {detector: 'sigma', id: AIA-04, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+    - {detector: 'emu:logscale', id: AIA-04, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+    - {detector: 'emu:logscale', id: AIA-SCORE, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+    - {detector: 'emu:falcon', id: AIA-04, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+    - {detector: 'emu:fortisiem', id: AIA-04, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+    - {detector: 'emu:fortisiem', id: AIA-SCORE, reason: 'review 1: this platform suppresses known page writers by PATH (Sigma filter / LogScale+Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by a host allowlist; the lab fixture configures no path exclusion. Production and emulation agree (both fire). The host-allowlist parity under test is Defender/Sentinel AIA-04a. 2026-12-12.'}
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

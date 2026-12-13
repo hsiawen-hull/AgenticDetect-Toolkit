@@ -1,0 +1,21 @@
+# BENIGN look-alike: a legitimate web application legitimately starts helper processes from w3wp - a PDF renderer and
+# a batch wrapper that echoes progress words around the work (the classic false positive for marker-token logic).
+id: bn11_app_spawns_helper
+kind: benign
+title: Legit app - w3wp spawns wkhtmltopdf and a cmd batch wrapper that echoes status words
+seed: 2011
+domain: corp.example.org
+assets:
+  - {host: web07, ip: 192.0.2.16, site: library.example.org, class: B, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: web_request, src: '198.51.100.${n}', method: POST, uri: /app/Reports/Export.aspx, query: 'id=${i}', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 52000, time_taken: 2300, repeat: 6, every: 45, jitter: 20}
+  - {t: 0.4, type: process_create, image: 'C:\Program Files\wkhtmltopdf\bin\wkhtmltopdf.exe', parent_image: w3wp.exe, cmdline: '"C:\Program Files\wkhtmltopdf\bin\wkhtmltopdf.exe" --quiet http://localhost/app/Reports/Render.aspx?id=0 C:\inetpub\wwwroot\app\App_Data\reports\0.pdf'}
+  - {dt: 1.2, type: file_create, image: wkhtmltopdf.exe, path: 'C:\inetpub\wwwroot\app\App_Data\reports\0.pdf', size: 52000}
+  - {t: 46, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c echo Converting & "C:\Program Files\ExampleConv\conv.exe" C:\inetpub\wwwroot\app\App_Data\in\1.docx C:\inetpub\wwwroot\app\App_Data\out\1.pdf & echo Done'}
+  - {dt: 0.2, type: process_create, image: 'C:\Program Files\ExampleConv\conv.exe', parent_image: cmd.exe, cmdline: '"C:\Program Files\ExampleConv\conv.exe" C:\inetpub\wwwroot\app\App_Data\in\1.docx C:\inetpub\wwwroot\app\App_Data\out\1.pdf'}
+  - {t: 92, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c echo Converting & "C:\Program Files\ExampleConv\conv.exe" C:\inetpub\wwwroot\app\App_Data\in\2.docx C:\inetpub\wwwroot\app\App_Data\out\2.pdf & echo Done'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

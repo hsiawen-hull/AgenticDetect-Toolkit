@@ -1,0 +1,41 @@
+# Synthetic attack scenario (review 10 positive control; review 11: the KEY PROVEN control - the aspnet_regiis.exe
+# PROCESS IMAGE under the worker with -pdf is the only KEY form that acts alone; the cmd.exe line naming it is a KEY step only).
+# A web shell decrypts the protected connectionStrings
+# section with aspnet_regiis -pdf (w3wp -> cmd -> aspnet_regiis.exe): an executable config-secret read that every
+# platform can prove (on FortiEDR through the aspnet_regiis image: Malicious). AIA-03 High on its own everywhere; class C:
+# isolate in Full. Response note: rotate the machineKey and the connection-string credentials.
+id: atk61_aspnet_regiis_decrypt_under_worker
+kind: attack
+title: aspnet_regiis -pdf connectionStrings under the web worker - AIA-03 High alone on every EDR platform (FortiEDR Malicious)
+provenance:
+  - 'public: aspnet_regiis -pdf / -pd decrypting protected config sections (Microsoft documentation); IIS post-exploitation tradecraft'
+seed: 6161
+domain: corp.example.org
+assets:
+  - {host: web61, ip: 192.0.2.161, site: apps61.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'cmd.exe /c C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY}
+  - {dt: 0.3, type: process_create, image: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe', parent_image: cmd.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY, key: proven}
+expected:
+  aia:
+    - {id: AIA-03, confidence: High, via: [edr], strict: true}
+  not_expected: [AIA-SEQ]
+  # review 11: KEY PROVEN acts alone where configured (class C, Full): Defender isolation (strict -ACT- / NRT C
+  # instance), Falcon 03r2 Kill + Fusion containment, LogScale (NG-SIEM AIA-03 High) containment, S1 Network Quarantine,
+  # FortiEDR Malicious isolation + Terminate (Target)
+  defender_variants:
+    strict: {require_actions: [isolate]}
+    nrt: {require_actions: [isolate]}
+  detector_expect:
+    'emu:falcon': {require_actions: [kill, isolate]}
+    'emu:logscale': {require_actions: [isolate]}
+    'emu:sentinelone': {require_actions: [isolate]}
+    'emu:fortiedr': {require_actions: [kill, isolate]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

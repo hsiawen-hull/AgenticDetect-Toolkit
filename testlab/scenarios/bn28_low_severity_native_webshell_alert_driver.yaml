@@ -1,0 +1,22 @@
+# BENIGN look-alike (review 6, Sentinel/Defender finding 2 / class "native vendor alert anchors only as High
+# execution evidence"). Defender raises a Medium-severity "Possible web shell installation" alert on a file an
+# administrator downloaded; twenty minutes later the vendor's monitoring agent loads its (signed) filter driver from
+# ProgramData. Defender AIA-06 accepted any MDE alert titled "web shell" as an anchor, so this became a High and isolated
+# the class C server in Full. Native anchors now need AlertInfo Severity High and an Execution / Persistence category,
+# and never a 'Possible ...' title. Nothing may fire anywhere.
+id: bn28_low_severity_native_webshell_alert_driver
+kind: benign
+title: Medium 'Possible web shell installation' MDE alert, then a signed vendor driver from ProgramData - no AIA-06
+seed: 2828
+domain: corp.example.org
+assets:
+  - {host: srv28, ip: 192.0.2.98, site: srv28.example.org, class: C, role: iis, os: WindowsServer2022}
+events:
+  - {t: 0, type: process_create, image: explorer.exe, parent_image: userinit.exe, user: 'CORP\srvadmin', cmdline: 'C:\Windows\explorer.exe'}
+  - {dt: 5, type: av_detection, image: explorer.exe, threat: 'Trojan:Win32/Wacatac.B!ml', category: Persistence, action: quarantine, path: 'C:\Users\Public\Downloads\viewer_tool.aspx', alert_title: 'Possible web shell installation', alert_severity: Medium}
+  - {dt: 1200, type: driver_load, image: 'C:\ProgramData\VendorAgent\agent.exe', path: 'C:\ProgramData\VendorAgent\drivers\vendorflt.sys', signed: true, signer: 'Example Vendor Inc.'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

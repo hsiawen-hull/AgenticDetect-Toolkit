@@ -1,0 +1,56 @@
+# Synthetic scenario (Defender response variants, design decision 2026-12-12). The host carries TWO class tags, C and D (a
+# C/D/E-only conflict, before anyone tags it AIA-Conflict). A High endpoint hit (marker command + script page written by
+# w3wp). Strict (default): conflict = notify only - no isolation, no quarantine. Near-real-time (ranked groups): the
+# device lands in C and the Continuous C instances act: isolate (+ collect package) and quarantine the page. This is
+# the ONE explicit invariant relaxation (action_model/defender.yaml). Every other platform: notify only.
+id: atk28_conflict_cd_nrt_isolates
+kind: attack
+title: Class-conflict host (C and D) - High endpoint hit; Defender NRT isolates (lands in C), Strict and others notify only
+provenance:
+  - 'Design decision 2026-12-12 (Defender Strict / Near-real-time variants); Talos NemesIIS marker strings'
+seed: 2828
+domain: corp.example.org
+assets:
+  - host: app28
+    ip: 192.0.2.38
+    site: dept28.example.org
+    class: [C, D]
+    role: iis
+    os: WindowsServer2019
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c hostname & echo ENDNMSS', step: VERIFY}
+  - {dt: 0.05, type: process_create, image: hostname.exe, parent_image: cmd.exe, cmdline: hostname}
+  - {dt: 1.5, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\k_28cd.aspx', size: 1668, step: WRITE}
+  # 2026-12-13 (High = sequence): an actual machineKey read (AIA-03 KEY, High alone) added after the marker / page
+  # write, which are Medium step signals now - the KEY read keeps this a High endpoint case under the sequence model (conflict handling unchanged)
+  - {dt: 2.0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, cmdline: 'powershell.exe -nop -c "$t=[System.Web.Configuration.MachineKeySection]; $t.GetProperty(''ValidationKeyInternal'',[Reflection.BindingFlags]''NonPublic,Static'')"', step: KEY}
+  # review 11: the reflection read above is KEY EXPRESSION (page, no action); the conflict paths are exercised by a
+  # KEY PROVEN read (the aspnet_regiis.exe image under the worker), the only KEY form that acts alone
+  - {dt: 2.0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY}
+  - {dt: 0.3, type: process_create, image: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe', parent_image: cmd.exe, cmdline: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY, key: proven}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr]}
+    - {id: AIA-03, confidence: High, via: [edr], strict: true}
+    - {id: AIA-01, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  # review 11: FortiEDR now raises AIA-03 High (Malicious) on the KEY PROVEN read; the round-10 acceptance is withdrawn
+  forbid_actions: [isolate, quarantine, kill, block, block-hold]
+  defender_variants:
+    strict: {forbid_actions: [isolate, quarantine, kill, block, block-hold]}
+    # 2026-12-13: the NRT isolation now comes from AIA-03 (KEY, Continuous C/D/E); AIA-04a is a Medium step signal
+    # (no quarantine) and AIA-SEQ stays behind the hourly gate (conflict = notify) in both variants
+    nrt: {forbid_actions: [kill, block, block-hold, quarantine], require_actions: [isolate]}
+  # 2026-12-13: SentinelOne ranked dynamic groups land a C+D device in C (the explicit C/D/E-only relaxation,
+  # sentinelone/README.md section 2): its AIA-03 (and AIA-SEQ-c*) C copy network-quarantines it. FortiEDR: the CMDB
+  # conflict sits in the AIA-Conflict Collector Group (notify only) - the scenario-wide forbid applies.
+  detector_expect:
+    'emu:sentinelone': {forbid_actions: [kill, block, block-hold, quarantine], require_actions: [isolate]}
+  top_confidence: High
+  target_class: X
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

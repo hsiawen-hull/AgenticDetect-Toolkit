@@ -1,0 +1,26 @@
+# BENIGN look-alike (review 2, cross-cutting rule 1). A web administrator deploys a release by hand from an
+# interactive session (explorer -> cmd/powershell, no web-worker ancestry): certutil -decode and
+# [Convert]::FromBase64String write .aspx pages into the web root from C:\deploy\, then a key-hygiene script reads
+# MachineKeySection (command line + PowerShell 4104 script block / Falcon script telemetry). Nothing may fire High
+# (here: nothing at all): host-evidence High rules need web-worker lineage.
+id: bn14_admin_deploy_decode_and_key_script
+kind: benign
+title: Admin deployment - certutil -decode / FromBase64String into the web root and a MachineKeySection check script, no worker lineage
+seed: 2014
+domain: corp.example.org
+assets:
+  - {host: web20, ip: 192.0.2.30, site: portal2.example.org, class: B, role: iis, os: WindowsServer2022}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: explorer.exe, user: 'CORP\webadmin', cmdline: 'cmd.exe'}
+  - {dt: 5, type: process_create, image: certutil.exe, parent_image: cmd.exe, user: 'CORP\webadmin', cmdline: 'certutil.exe -decode C:\deploy\release-42\status.b64 C:\inetpub\wwwroot\portal\status.aspx'}
+  - {dt: 0.2, type: file_create, image: certutil.exe, user: 'CORP\webadmin', path: 'C:\inetpub\wwwroot\portal\status.aspx', size: 4210}
+  - {dt: 30, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'CORP\webadmin', cmdline: 'powershell.exe -NoProfile -Command "[IO.File]::WriteAllBytes(''C:\inetpub\wwwroot\portal\help.aspx'', [Convert]::FromBase64String((Get-Content C:\deploy\release-42\help.b64 -Raw)))"'}
+  - {dt: 0.3, type: file_create, image: powershell.exe, user: 'CORP\webadmin', path: 'C:\inetpub\wwwroot\portal\help.aspx', size: 3900}
+  - {dt: 60, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'CORP\webadmin', cmdline: 'powershell.exe -NoProfile -Command "[System.Web.Configuration.MachineKeySection] | Get-Member -Static"'}
+  - {dt: 20, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'CORP\webadmin', cmdline: 'powershell.exe -NoProfile -File C:\deploy\tools\Check-MachineKey.ps1'}
+  - {dt: 0.5, type: script_block, image: powershell.exe, user: 'CORP\webadmin', script_path: 'C:\deploy\tools\Check-MachineKey.ps1', script: '$t=[System.Web.Configuration.MachineKeySection]; $c=[System.Web.Configuration.WebConfigurationManager]::OpenWebConfiguration(''/portal''); $mk=$c.GetSection(''system.web/machineKey''); if ($mk.ValidationKey -eq ''AutoGenerate,IsolateApps'') { Write-Warning ''portal uses auto-generated keys'' }'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: B
+  response: {A: none, B: none, C: none, D: none, E: none}

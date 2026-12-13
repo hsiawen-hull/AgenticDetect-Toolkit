@@ -1,0 +1,44 @@
+# Synthetic scenario (design addition 2026-12-13: NETRECON identity form; shape of the ARTEX-era password spray from a
+# compromised IIS host). whoami (VERIFY) and a web-root listing (RECON) under the worker, then the web server itself
+# fails NTLM logons for 12 distinct accounts against the DC, one every 3 s. >= 10 distinct accounts failing in 10 min
+# with this host as the source = NETRECON (auth-log step; the EDR steps carry the EDR requirement): AIA-SEQ High at the
+# 10th distinct account (t = 87 s) where the authentication log is ingested (Defender for Identity, Sentinel
+# SecurityEvent, Falcon UserLogonFailed2 via LogScale, FortiSIEM Windows Security).
+id: atk57_ad_spray_from_shell_host
+kind: attack
+title: 'AD password spray from the web-shell host (12 accounts, NTLM, 3 s apart) after whoami + dir - NETRECON (auth) completes AIA-SEQ'
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 5757
+domain: corp.example.org
+assets:
+  - {host: web57, ip: 192.0.2.157, site: apps57.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: dc57, ip: 192.0.2.5, class: A, role: server, os: WindowsServer2022, inventory_role: dc}
+default_host: web57
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 20, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub\wwwroot', step: RECON, ms_noise: false}
+  - t: 60
+    type: auth_failure
+    target: dc57
+    account: 'svc_user${n}'
+    proto: ntlm
+    ms_noise: false
+    repeat: 12
+    every: 3
+    step: NETRECON
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [auth], strict: true}
+    - {id: AIA-14, confidence: Medium, via: [auth]}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  seq_high: {host: web57, at: 87, tolerance: 1, via: [auth]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

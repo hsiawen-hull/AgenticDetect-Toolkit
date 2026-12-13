@@ -1,0 +1,107 @@
+# LogScale / Next-Gen SIEM ACTUAL configured actions (review 3, test lab T1), from crowdstrike/aia_logscale.md
+# (alert conventions: ATTACKERIP / CLASSRES / TARGETS, block_mode, the automated block set) and
+# crowdstrike/fusion_workflows.md. LogScale alerts themselves only notify; the edge block is executed by the consumer
+# (FortiSIEM -> FortiGate, a firewall EDL) for attacker_ip only when block_ok="true"; NG-SIEM correlation detections
+# reach Fusion containment only as High endpoint evidence. Audit: consumers and Fusion containment off. The alert's
+# class for a source-keyed alert is the class the block decision used: X when any targeted host is conflicted, A when
+# any targeted host is class A (block_mode="hold"), else the row host's class (an E row with a B/C/D target takes that
+# class). 2026-12-12 matrix fix: class E has no IP block (E Medium = notify, E High = isolate on endpoint evidence), so
+# an all-E target set gets block_ok="false" and no entry lists class E for block.
+platform: logscale
+note: 'edge block (7 d from block_from) for the automated block set when block_ok; class A = human-release hold group; NG-SIEM correlation -> Fusion WF-CDE-H-C containment only for AIA-SEQ (>= 3 distinct steps) and AIA-03 (KEY) in Full; step signals 01/02/04/06 notify only (2026-12-13)'
+# review 4: alerts that never act (notify / digest; not in the automated block set, not a Fusion EDR ID), each
+# bound to its own section heading.
+notify_only_source: crowdstrike/aia_logscale.md
+notify_only:
+  AIA-08: '## AIA-08 Medium: reached the code without execution'
+  AIA-10: '## AIA-10 Low: LLM / agent-endpoint probing (ARTEX H1)'
+  AIA-11: '## AIA-11 Low / AIA-11o Medium: known agentic infrastructure (ARTEX H6, NemesIIS IOC lists)'
+  AIA-12: '## AIA-12 Medium: internal server talks to LLM APIs / resellers (ARTEX H5)'
+  AIA-13: '## AIA-13 Booster: agent user agents on exploit-like paths (never alone)'
+  # 2026-12-13 (SPEC "High = sequence"): the step signals are Medium and never contain (Fusion names only AIA-SEQ / AIA-03)
+  # review 11 (design decision 2026-12-13): KEY EXPRESSION = High, page only, never a Fusion containment trigger (S14)
+  AIA-03e: '### AIA-03e High: machineKey / secret expression in a PowerShell command (KEY EXPRESSION, page only)'
+  AIA-01: '## AIA-01 Medium: web worker command echoes a marker (VERIFY step signal)'
+  AIA-02: '## AIA-02 Medium: risky step under a web worker (step signal; the 3-stage High is superseded by AIA-SEQ)'
+  AIA-04: '## AIA-04 Medium: web worker writes a script page, or something decodes one into a web root (WRITE / DECODE step signal)'
+  AIA-06: '## AIA-06 Medium: defence impairment within 30 min of a step on the same host (IMPAIR step signal)'
+  # 2026-12-13 (design addition): NETRECON step signal - notify only, no attacker_ip, never Fusion containment
+  AIA-14: '## AIA-14 Medium: the server conducts internal network / identity reconnaissance (NETRECON step signal, 2026-12-13)'
+entries:
+  - id: edge-block-expire
+    rules: [AIA-03w, AIA-05, AIA-07, AIA-07b, AIA-08w, AIA-09, AIA-11o]
+    modes: [contain-light, full]
+    action: block
+    mechanism: 'consumer (FortiSIEM -> FortiGate / firewall EDL) blocks attacker_ip for 7 days from block_from when block_ok="true" and block_mode="expire"; refused when already past'
+    when: {confidence: [High, Medium], class: [B, C, D], block_ok: true, released: [false]}
+    source: crowdstrike/aia_logscale.md
+    text: '| case { t_classA = 0 | t_classBCD = 0 | block_ok := "false" | block_why := "class E targets only: notify (SPEC matrix)" ; * ; }'
+    rule_source: crowdstrike/aia_logscale.md
+    binds: ['ATTACKERIP']
+    rule_text:
+      AIA-03w: {section: '### AIA-03w Medium / High: machineKey / connection-string code in a web request, answered 200 (web view)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-05: {section: '## AIA-05 Medium / High: header- or parameter-command web shell', text: 'AIA-05 ends with ATTACKERIP'}
+      AIA-07: {section: '## AIA-07 Medium: exploit-shaped requests at agent tempo', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-07b: {section: 'AIA-07b: .NET build-number enumeration (any pace)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-08w: {section: '### AIA-08w Medium: injected page code reached, no execution (web view, added 2026-12-12)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-09: {section: '## AIA-09 Medium: systematic probing, then a 200 on an exploit-like path', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-11o: {section: '## AIA-11 Low / AIA-11o Medium: known agentic infrastructure (ARTEX H6, NemesIIS IOC lists)', text: '// + ATTACKERIP with attacker_ip := '}
+    release_text: 'match(file="aia_released.csv", field=attacker_ip, column=ip'
+  - id: edge-block-set
+    rules: [AIA-03w, AIA-05, AIA-07, AIA-07b, AIA-08w, AIA-09, AIA-11o]
+    modes: [contain-light, full]
+    action: notify
+    mechanism: 'documentation entry: the automated block set (no other alert carries block_ok="true"); class E targets only = notify (2026-12-12 matrix fix)'
+    when: {confidence: [High, Medium]}
+    source: crowdstrike/aia_logscale.md
+    text: '**The automated block set.** Only these alerts may carry `block_ok="true"` to a consumer: AIA-03w, AIA-05 (Medium /'
+    rule_source: crowdstrike/aia_logscale.md
+    binds: ['ATTACKERIP']
+    rule_text:
+      AIA-03w: {section: '### AIA-03w Medium / High: machineKey / connection-string code in a web request, answered 200 (web view)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-05: {section: '## AIA-05 Medium / High: header- or parameter-command web shell', text: 'AIA-05 ends with ATTACKERIP'}
+      AIA-07: {section: '## AIA-07 Medium: exploit-shaped requests at agent tempo', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-07b: {section: 'AIA-07b: .NET build-number enumeration (any pace)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-08w: {section: '### AIA-08w Medium: injected page code reached, no execution (web view, added 2026-12-12)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-09: {section: '## AIA-09 Medium: systematic probing, then a 200 on an exploit-like path', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-11o: {section: '## AIA-11 Low / AIA-11o Medium: known agentic infrastructure (ARTEX H6, NemesIIS IOC lists)', text: '// + ATTACKERIP with attacker_ip := '}
+  - id: edge-block-hold
+    rules: [AIA-03w, AIA-05, AIA-07, AIA-07b, AIA-08w, AIA-09, AIA-11o]
+    modes: [contain-light, full]
+    action: block-hold
+    mechanism: 'block_mode="hold" (a class A target / class A server): separate human-release address group AIA-Hold with its own deny policy, never the IPS quarantine / banned-user API'
+    when: {confidence: [High, Medium], class: [A], block_ok: true, released: [false]}
+    source: crowdstrike/aia_logscale.md
+    text: '| block_mode := if(t_classA > 0, then="hold", else="expire")'
+    rule_source: crowdstrike/aia_logscale.md
+    binds: ['ATTACKERIP']
+    rule_text:
+      AIA-03w: {section: '### AIA-03w Medium / High: machineKey / connection-string code in a web request, answered 200 (web view)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-05: {section: '## AIA-05 Medium / High: header- or parameter-command web shell', text: 'AIA-05 ends with ATTACKERIP'}
+      AIA-07: {section: '## AIA-07 Medium: exploit-shaped requests at agent tempo', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-07b: {section: 'AIA-07b: .NET build-number enumeration (any pace)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-08w: {section: '### AIA-08w Medium: injected page code reached, no execution (web view, added 2026-12-12)', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-09: {section: '## AIA-09 Medium: systematic probing, then a 200 on an exploit-like path', text: '// + ATTACKERIP with attacker_ip := '}
+      AIA-11o: {section: '## AIA-11 Low / AIA-11o Medium: known agentic infrastructure (ARTEX H6, NemesIIS IOC lists)', text: '// + ATTACKERIP with attacker_ip := '}
+    release_text: 'match(file="aia_released.csv", field=attacker_ip, column=ip'
+  - id: ngsiem-fusion-contain
+    rules: [AIA-SEQ, AIA-03]
+    modes: [full]
+    action: isolate
+    mechanism: 'NG-SIEM correlation detection AIA-SEQ High (>= 3 distinct steps on one host in 60 min, >= 1 Falcon step) or AIA-03 High (KEY PROVEN 03p; never AIA-03e High, KEY EXPRESSION - review 11) -> Fusion WF-CDE-H-C Contain device, exactly one of C/D/E, not conflict (2026-12-13: nothing else contains)'
+    when: {confidence: [High], via: [edr], class: [C, D, E]}
+    source: crowdstrike/fusion_workflows.md
+    text: '| WF-CDE-H-C | `AIA C/D/E High: auto-contain` |'
+    rule_source: crowdstrike/fusion_workflows.md
+    binds: [' High`']
+    rule_text:
+      AIA-SEQ: '`AIA-SEQ High`'
+      AIA-03: '`AIA-03 High`'
+    row_bind:
+      source: crowdstrike/fusion_workflows.md
+      key: '| WF-CDE-H-C |'
+      cells:
+        class: [2, '**exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`']
+        evidence: [3, '≥ High **and EDR evidence**: `AIA-SEQ High` (≥ 3 distinct steps) or `AIA-03 High` / `AIA-03r1/03r2 High` (KEY PROVEN) only; never KEY EXPRESSION (`AIA-03e`, `AIA-03a/03a2/03b/03b2`)']
+        action: [4, '1. **Contain device** (network containment). 2. **Add comment**: "Auto-contained by AIA WF-CDE-H-C, rule {detection name}, class {group}, {timestamp}. Undo: Host management → Lift containment, or run on-demand workflow `AIA Release containment`." 3. Send email (subject `[AIA-High][CONTAINED] ...`). 4. Tag `AIA-Contained`']
+        mode: [5, '**Full only**']

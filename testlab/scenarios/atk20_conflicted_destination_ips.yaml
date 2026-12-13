@@ -1,0 +1,68 @@
+# Synthetic scenario (review 3, cross-cutting rule 2: conflicts). The target is listed in TWO classes (C and D).
+# An agent enumerates .NET builds at tempo and then drives a parameter-command shell (cmd=) four times in 6 s: the
+# web detections fire (AIA-05 High corroborated, AIA-07 Medium), but NO automated action may follow on any platform -
+# not the SIEM block, not the analyzer EDL, not the FortiGate IPS quarantine (a conflicted destination sits behind a
+# log-only sensor). Notification only.
+id: atk20_conflicted_destination_ips
+kind: attack
+title: Conflicted destination (C and D) attacked at tempo - detections fire, no block / quarantine anywhere
+provenance:
+  - 'review 3 (FortiGate IPS quarantine gated only on class A; DEPLOY checklist lacked a C+D test)'
+seed: 2020
+domain: corp.example.org
+assets:
+  - host: app20
+    ip: 192.0.2.70
+    site: apps20.example.org
+    class: [C, D]
+    role: iis
+    os: WindowsServer2019
+actors:
+  agent: 203.0.113.201
+events:
+  - t: 0
+    type: web_request
+    step: '${sp}'
+    src: agent
+    method: GET
+    uri: '/:”,1) #If P=0 End Sub Shared Sub New Dim r=HttpContext.Current.Response r.Headers(“X-Marker”)=“ok” r.End End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx/'
+    query: x
+    status: '${st}'
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: '${by}'
+    repeat: 8
+    every: 1.4
+    jitter: 0.3
+    vary:
+      build: ['15713.0', '15744.0', '15920.100', '14305.0', '15552.0', '15000.0', '15100.0', '15806.0']
+      st: [404, 404, 404, 404, 404, 404, 404, 200]
+      sp: [FINGERPRINT, FINGERPRINT, FINGERPRINT, FINGERPRINT, FINGERPRINT, FINGERPRINT, FINGERPRINT, VERIFY]
+      by: [2213, 2213, 2213, 2213, 2213, 2213, 2213, 394]
+  - t: 30
+    type: web_request
+    src: agent
+    method: GET
+    uri: /uploads/u.aspx
+    query: 'cmd=${c}'
+    status: 200
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    bytes: 980
+    repeat: 4
+    every: 1.6
+    jitter: 0.2
+    vary:
+      c: [whoami, 'ipconfig /all', 'net user', 'tasklist /v']
+expected:
+  aia:
+    - {id: AIA-05, confidence: High, via: [web]}
+    - {id: AIA-07, confidence: Medium, via: [web]}
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]
+  never_block: [203.0.113.201]
+  top_confidence: High
+  target_class: X
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

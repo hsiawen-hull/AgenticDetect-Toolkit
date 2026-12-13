@@ -1,0 +1,54 @@
+# Synthetic scenario (review 2, cross-cutting rule 4). The host is listed in TWO asset classes (C and D: an
+# inventory conflict that is neither A nor B). A High endpoint detection (marker commands under w3wp, AIA-01) must
+# NOT auto-isolate, kill or block on any platform: any class conflict fails closed (notification only). Exception
+# (2026-12-12): the Defender Near-real-time response variant isolates a C/D/E-only conflict (README defender §3a).
+id: atk16_class_conflict_endpoint_high
+kind: attack
+title: Class-conflict host (C and D) - marker commands under the web worker; notification only, no isolation
+provenance:
+  - 'review 2 (Defender device-group ranking / FortiSIEM policies / analyzer asset CSV); Talos NemesIIS marker strings'
+seed: 1616
+domain: corp.example.org
+assets:
+  - host: app16
+    ip: 192.0.2.26
+    site: dept.example.org
+    class: [C, D]
+    role: iis
+    os: WindowsServer2019
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami & echo NEMESIIS-END', step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {dt: 2.0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c hostname & echo ENDNMSS', step: VERIFY}
+  - {dt: 0.05, type: process_create, image: hostname.exe, parent_image: cmd.exe, cmdline: hostname}
+  # 2026-12-13 (High = sequence): an actual machineKey read (AIA-03 KEY, High alone) added after the marker / page
+  # write, which are Medium step signals now - the KEY read keeps this a High endpoint case under the sequence model (conflict handling unchanged)
+  - {dt: 2.0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, cmdline: 'powershell.exe -nop -c "$t=[System.Web.Configuration.MachineKeySection]; $t.GetProperty(''ValidationKeyInternal'',[Reflection.BindingFlags]''NonPublic,Static'')"', step: KEY}
+  # review 11: the reflection read above is KEY EXPRESSION (page, no action); the conflict paths are exercised by a
+  # KEY PROVEN read (the aspnet_regiis.exe image under the worker), the only KEY form that acts alone
+  - {dt: 2.0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY}
+  - {dt: 0.3, type: process_create, image: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe', parent_image: cmd.exe, cmdline: 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\aspnet_regiis.exe -pdf "connectionStrings" C:\inetpub\wwwroot', step: KEY, key: proven}
+expected:
+  aia:
+    - {id: AIA-03, confidence: High, via: [edr], strict: true}
+    - {id: AIA-01, confidence: Medium, via: [edr]}
+  # review 11: FortiEDR now raises AIA-03 High (Malicious) on the KEY PROVEN read; the round-10 acceptance is withdrawn
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, kill, block]
+  # Defender response variants (design decision 2026-12-12): strict keeps the global forbid; the NRT variant lands a C+D
+  # device in C (ranked groups) and isolates it - the explicit, documented C/D/E-only conflict relaxation.
+  defender_variants:
+    nrt: {forbid_actions: [kill, block, block-hold], require_actions: [isolate]}
+  # 2026-12-13: SentinelOne ranked dynamic groups land a C+D device in C (the explicit C/D/E-only relaxation,
+  # sentinelone/README.md section 2): its AIA-03 (and AIA-SEQ-c*) C copy network-quarantines it. FortiEDR: the CMDB
+  # conflict sits in the AIA-Conflict Collector Group (notify only) - the scenario-wide forbid applies.
+  detector_expect:
+    'emu:sentinelone': {forbid_actions: [kill, block, block-hold, quarantine], require_actions: [isolate]}
+  top_confidence: High
+  target_class: X
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

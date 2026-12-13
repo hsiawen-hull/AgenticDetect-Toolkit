@@ -1,0 +1,22 @@
+# Synthetic benign scenario (review 10, HIGH: FortiEDR unbounded wildcard). A worker helper touches a report file
+# named report.validationkeymonitor.txt. Before the fix FortiEDR's `*.validationkey*` matched the command line ->
+# AIA-03 Malicious -> Collector isolation (C/D/E, Full) / Terminate. Now: FortiEDR Malicious only for the aspnet_regiis
+# image; the property approximation needs `$` and an explicit end boundary; no other platform sees a read. Nothing fires.
+id: bn39_worker_helper_validationkeymonitor_file
+kind: benign
+title: Worker helper touches report.validationkeymonitor.txt - no KEY anywhere (FortiEDR wildcard bounded), no action
+provenance:
+  - 'review 10 (scrubbed public cut-3): FortiEDR *.validationkey* matched report.validationkeymonitor -> Malicious'
+seed: 3939
+domain: corp.example.org
+assets:
+  - {host: web39b, ip: 192.0.2.239, site: apps39b.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\inetpub\appnet\ReportHelper.exe', parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: '"C:\inetpub\appnet\ReportHelper.exe" --touch C:\inetpub\appnet\App_Data\report.validationkeymonitor.txt'}
+  - {dt: 0.2, type: file_create, image: 'C:\inetpub\appnet\ReportHelper.exe', path: 'C:\inetpub\appnet\App_Data\report.validationkeymonitor.txt'}
+  - {dt: 300, type: process_create, image: cmd.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'cmd /c copy C:\inetpub\appnet\App_Data\report.validationkeymonitor.txt C:\inetpub\appnet\App_Data\archive\'}
+expected:
+  aia: []
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  top_confidence: none
+  target_class: C

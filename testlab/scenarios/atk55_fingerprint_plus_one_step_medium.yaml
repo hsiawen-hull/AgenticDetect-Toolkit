@@ -1,0 +1,48 @@
+# Synthetic scenario (design decision 2026-12-13 B: host kill chain = the entry-point host). FINGERPRINT + VERIFY = two distinct steps: Medium. FINGERPRINT never causes a host action on its own or with one step.
+id: atk55_fingerprint_plus_one_step_medium
+kind: attack
+title: 'Build-enumeration probes, then one post-exploit step (whoami) 20 h later - FINGERPRINT + 1 step = Medium'
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 5555
+domain: corp.example.org
+assets:
+  - {host: web55, ip: 192.0.2.55, site: site55.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  prober: 203.0.113.53
+  exploiter: 198.51.100.53
+events:
+  # FINGERPRINT from source X: .NET build enumeration (>= 3 distinct builds in 5 min, all 404) - AIA-07. 2026-12-13
+  # (design decision: FINGERPRINT only for TARGETED probing): every probe carries the NemesIIS directive and inline-code markers,
+  # i.e. it is EXPLOIT-SHAPED (form (a), `fp: exploit`) and targeted on every SIEM sequence incl. FortiSIEM (a only);
+  # the source probed one server only, so it is also a narrow source (form (b)).
+  - t: 0
+    type: web_request
+    step: FINGERPRINT
+    fp: exploit
+    src: prober
+    method: GET
+    uri: '/:”,1) #If P=0 End Sub Shared Sub New End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx/'
+    query: x
+    status: 404
+    ua: 'Mozilla/5.0 (NemesIIS)'
+    repeat: 6
+    every: 2
+    vary:
+      build: ['15713.0', '15744.0', '15920.100', '14305.0', '15552.0', '15000.0']
+  - {t: 72000, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-07, confidence: Medium, via: [web]}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  forbid_actions: [isolate, quarantine, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

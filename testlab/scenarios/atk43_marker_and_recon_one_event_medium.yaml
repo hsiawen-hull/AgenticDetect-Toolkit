@@ -1,0 +1,34 @@
+# Synthetic scenario (review 9, class 1: one underlying activity = at most one step). Two worker-child command lines
+# that each carry BOTH a marker echo and a recon command (`echo TEST-END & ipconfig`, `net user & echo ENDNMSS`) are one
+# RECON step each (SPEC precedence: RECON > VERIFY), and a later page write is WRITE: two distinct steps. Before the fix
+# the FortiEDR AIA-01 marker query and the FortiSIEM marker rule counted the same line as VERIFY as well (three "steps"
+# from two actions -> false AIA-SEQ High). Must stay Medium on every platform.
+id: atk43_marker_and_recon_one_event_medium
+kind: attack
+title: Marker echo on the same line as recon (one RECON step) + a page write - two steps, Medium, no AIA-SEQ
+provenance:
+  - 'review 9 (FortiEDR / FortiSIEM / test-lab reports): overlapping VERIFY + RECON predicates on one event'
+seed: 4343
+domain: corp.example.org
+assets:
+  - {host: web43, ip: 192.0.2.143, site: app43.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c echo TEST-END & ipconfig', ms_noise: false, step: RECON}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: ipconfig}
+  - {t: 20, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c net user & echo ENDNMSS', ms_noise: false, step: RECON}
+  - {dt: 0.05, type: process_create, image: net.exe, parent_image: cmd.exe, cmdline: 'net  user'}
+  - {t: 60, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\k_43ab.aspx', size: 1668, ms_noise: false, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ, AIA-03]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

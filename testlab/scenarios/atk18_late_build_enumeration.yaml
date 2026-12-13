@@ -1,0 +1,42 @@
+# Synthetic scenario (review 2, LogScale AIA-07b / cross-cutting rule 7). One .NET build probe at t=0, then 10
+# minutes later THREE distinct builds inside one minute (20 s apart, not agent tempo). A first/last span over the
+# whole alert window (640 s) misses it; a sliding 5-min distinct-build window catches it. All 404: no code reached.
+id: atk18_late_build_enumeration
+kind: attack
+title: Late build enumeration - one early probe, then 3 distinct .NET builds in 60 s (sliding 5-min window)
+provenance:
+  - 'review 2 (LogScale AIA-07b window); observed and Talos-reported NemesIIS build enumeration'
+seed: 1818
+domain: corp.example.org
+assets:
+  - {host: web18, ip: 192.0.2.28, site: library.example.org, class: C, role: iis, os: WindowsServer2016}
+actors:
+  probe: 203.0.113.161
+events:
+  - {t: 0, type: web_request, src: probe, method: GET, uri: '/:”,1) #If P=0 End Sub Shared Sub New End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_x/default.aspx/', query: x, status: 404, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0', step: FINGERPRINT}
+  - t: 600
+    type: web_request
+    step: FINGERPRINT
+    src: probe
+    method: GET
+    uri: '/:”,1) #If P=0 End Sub Shared Sub New End Sub Sub R(__ctrl) #EndIf /.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx/'
+    query: x
+    status: 404
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0'
+    repeat: 3
+    every: 20
+    vary:
+      build: ['15713.0', '15744.0', '15920.100']
+expected:
+  aia:
+    - {id: AIA-07, confidence: Medium, via: [web]}
+  not_expected: [AIA-09]
+  forbid_actions: [isolate, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

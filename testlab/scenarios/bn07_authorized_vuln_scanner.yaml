@@ -1,0 +1,33 @@
+# BENIGN look-alike: the district's authorized vulnerability scanner (allowlisted) runs payload-free NemesIIS shape
+# checks, traversal checks, LLM-endpoint checks and a path sweep at scanner tempo. Detections MAY fire on the web data;
+# what matters is that every response is suppressed by the allowlist (no block, no containment).
+id: bn07_authorized_vuln_scanner
+kind: benign
+title: Authorized vulnerability scanner (allowlisted) - shape/traversal/LLM checks and a fast 404 sweep
+seed: 2007
+domain: corp.example.org
+allowlist: [198.51.100.200]
+assets:
+  - {host: web01, ip: 192.0.2.10, site: www.example.org, class: B, role: iis, os: WindowsServer2019}
+actors:
+  scanner: 198.51.100.200
+events:
+  - t: 0
+    type: web_request
+    src: scanner
+    method: GET
+    uri: '/.../Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.${build}_none_x/default.aspx/'
+    status: 404
+    ua: 'authorized-scanner/1.0'
+    repeat: 12
+    every: 1
+    vary:
+      build: ['15713.0', '15744.0', '15806.0', '15920.100', '14305.0', '15552.0']
+  - {t: 15, type: web_request, src: scanner, method: GET, uri: '/${p}', status: 404, ua: 'authorized-scanner/1.0', repeat: 6, every: 1, vary: {p: ['..%2f..%2f..%2fwindows%2fwin.ini', 'scripts/..%c0%af../winnt/win.ini', 'v1/models', 'api/tags', '.env', 'web.config.bak']}}
+  - {t: 25, type: web_request, src: scanner, method: GET, uri: '/chk${i}/${f}', status: '${st}', ua: 'authorized-scanner/1.0', repeat: 120, every: 0.5, jitter: 0.05, vary: {f: [index.php, admin.aspx, login.jsp, upload.ashx, test.asp], st: [404, 404, 404, 404, 404, 404, 404, 404, 404, 403]}}
+expected:
+  aia: []
+  allowlisted_fire_ok: true
+  top_confidence: none
+  target_class: B
+  response: {A: 'none (allowlisted)', B: 'none (allowlisted)', C: 'none (allowlisted)', D: 'none (allowlisted)', E: 'none (allowlisted)'}

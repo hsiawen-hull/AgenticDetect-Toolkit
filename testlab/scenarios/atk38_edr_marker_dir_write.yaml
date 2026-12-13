@@ -1,0 +1,36 @@
+# Synthetic scenario (design decision 2026-12-13, SPEC "High = sequence"). The same three-step ordering as atk37 with
+# every step visible to the EDR: marker echo under w3wp (VERIFY), directory listing of the site root (RECON), w3wp writes a
+# page (WRITE). Every platform with a sequence rule raises AIA-SEQ High exactly at the third distinct step (+80 s);
+# the first two steps are Medium step signals.
+id: atk38_edr_marker_dir_write
+kind: attack
+title: Three EDR steps in 80 s - marker echo -> dir of the site root -> page write; AIA-SEQ High on the third step everywhere
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 3838
+domain: corp.example.org
+assets:
+  - {host: web38, ip: 192.0.2.138, site: print38.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  agent: 203.0.113.138
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c echo 7c1e9a & whoami & echo 7c1e9a', ms_noise: false, step: VERIFY}
+  - {t: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 40, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c dir C:\inetpub\wwwroot', ms_noise: false, step: RECON}
+  - {t: 80, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\k_38ab.aspx', size: 1668, ms_noise: false, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-SEQ, confidence: High, via: [edr], strict: true}
+    - {id: AIA-01, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  accepted:
+    - {detector: 'emu:fortiedr', id: AIA-01, reason: '2026-12-13: FortiEDR queries have no regex (Lucene wildcards only); the random-hex sentinel form of the AIA-01 marker (echo <hex> & ... & echo <hex>) is not expressible (fortinet/fortiedr/README.md section 7). The same line is still a VERIFY step through AIA-02v (it runs whoami), so the sequence is unaffected.'}
+  seq_high: {host: web38, at: 80, tolerance: 1, via: [edr]}
+  top_confidence: High
+  target_class: C
+  response:
+    A: 'auto: block IP (no expiry, human release), kill process, quarantine file; page now; isolation human-approved (<15 min)'
+    B: 'auto: block IP, kill process tree, quarantine file, recycle app pool; isolation one-click'
+    C: 'auto-isolate + block IP + collect investigation package'
+    D: 'auto-isolate + block IP'
+    E: 'auto-isolate'

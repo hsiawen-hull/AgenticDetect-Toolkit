@@ -1,0 +1,27 @@
+# Synthetic benign scenario (review 11, design decision 2026-12-13). A web-worker child (class E, a lab endpoint
+# running a dev web server) runs PowerShell whose here-string holds help text with a key expression, and later a command
+# whose COMMENT names one:
+#   powershell -nop -c "$help=@'[System.Web.Configuration.WebConfigurationManager]::GetSection('system.web/machineKey')'@; Write-Output $help"
+#   powershell -nop -c "Get-Date # runbook: $cfg.DecryptionKey via GetSection('system.web/machineKey')"
+# Neither executes the expression. KEY EXPRESSION on the regex platforms: at most a High PAGE, no automated action anywhere.
+id: bn42_worker_herestring_comment_expression
+kind: benign
+title: Web worker child holds a key expression in a here-string / a comment - KEY EXPRESSION page at most, no action anywhere
+provenance:
+  - 'review 11 (scrubbed public cut): quoted / commented key expressions are not reads'
+seed: 4242
+domain: corp.example.org
+assets:
+  - {host: web42b, ip: 192.0.2.242, site: apps42b.example.org, class: E, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -nop -c "$help=@''[System.Web.Configuration.WebConfigurationManager]::GetSection(''system.web/machineKey'')''@; Write-Output $help"'}
+  - {dt: 300, type: process_create, image: powershell.exe, parent_image: w3wp.exe, user: 'IIS APPPOOL\DefaultAppPool', cmdline: 'powershell -nop -c "Get-Date # runbook: $cfg.DecryptionKey via GetSection(''system.web/machineKey'')"'}
+expected:
+  aia: []
+  page_only_ok:
+    - {id: AIA-03, reason: 'review 11: KEY EXPRESSION (here-string / comment text) - High page only, never an automated action; FortiEDR AIA-03s is Suspicious (Medium)'}
+    - {id: AIA-SCORE, reason: 'review 11: the per-host score counts the KEY EXPRESSION page (40 = agent activity, never >= 60 alone); the score never acts'}
+  forbid_actions: [block, block-hold, kill, block-write, quarantine, isolate]
+  not_expected: [AIA-SEQ]
+  top_confidence: none
+  target_class: E

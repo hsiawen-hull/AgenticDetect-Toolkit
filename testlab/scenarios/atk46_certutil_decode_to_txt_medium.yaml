@@ -1,0 +1,42 @@
+# Synthetic scenario (review 9, class 1: web DECODE needs the same parsed page destination as the host predicate).
+# Through a command web shell (three different sources, so no single-source web corroboration) the worker runs whoami
+# (VERIFY), ipconfig (RECON) and `certutil -decode` of one temp .txt file into another: a decode into a NON-page file is
+# not a step (SPEC "Not a step"). Before the fix the Sentinel web-step predicate classified the shell command as DECODE
+# without the page destination (three "steps" from two actions). Must stay Medium.
+id: atk46_certutil_decode_to_txt_medium
+kind: attack
+title: Web-shell whoami, ipconfig and certutil -decode into a .txt - two steps (decode is not into a page), Medium, no AIA-SEQ
+provenance:
+  - 'review 9 (Sentinel / Defender report): web DECODE without the page destination'
+seed: 4646
+domain: corp.example.org
+assets:
+  - {host: web46, ip: 192.0.2.146, site: app46.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  agent: 203.0.113.146
+  agent2: 198.51.100.146
+  agent3: 203.0.113.246
+events:
+  - {t: 0, type: web_request, src: agent, method: GET, uri: /app/up/s46.aspx, query: 'cmd=whoami', status: 200, ua: 'python-requests/2.31.0', bytes: 310, ms_noise: false, step: VERIFY}
+  - {t: 0.3, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', ms_noise: false, step: VERIFY}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami}
+  - {t: 30, type: web_request, src: agent2, method: GET, uri: /app/up/s46.aspx, query: 'cmd=ipconfig+%2Fall', status: 200, ua: 'python-requests/2.31.0', bytes: 1900, ms_noise: false, step: RECON}
+  - {t: 30.3, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', ms_noise: false, step: RECON}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all'}
+  - {t: 60, type: web_request, src: agent3, method: GET, uri: /app/up/s46.aspx, query: 'cmd=certutil+-decode+C%3A%5CWindows%5CTemp%5Ca46.txt+C%3A%5CWindows%5CTemp%5Cb46.txt', status: 200, ua: 'python-requests/2.31.0', bytes: 280, ms_noise: false}
+  - {t: 60.3, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c certutil -decode C:\Windows\Temp\a46.txt C:\Windows\Temp\b46.txt', ms_noise: false}
+  - {dt: 0.05, type: process_create, image: certutil.exe, parent_image: cmd.exe, cmdline: 'certutil  -decode C:\Windows\Temp\a46.txt C:\Windows\Temp\b46.txt'}
+  - {dt: 0.3, type: file_create, image: certutil.exe, path: 'C:\Windows\Temp\b46.txt', size: 900}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ, AIA-03]
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

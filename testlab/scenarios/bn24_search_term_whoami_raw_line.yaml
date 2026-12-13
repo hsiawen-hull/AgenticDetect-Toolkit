@@ -1,0 +1,22 @@
+# BENIGN look-alike (review 6, FortiSIEM finding 1 / class "evidence from the parsed field, not the raw event"). A
+# help-desk search page is queried twice for "how to use whoami", once with a user agent that also names it. No command
+# header is sent. The FortiSIEM 05a1 form searched the whole raw IIS line (rawEventMsg) for ' whoami', so the query text
+# alone raised 05a1 Medium, its block copy and - twice - the corroborated 05 High. Header evidence must come from the
+# parsed command-header value (httpCmdHeader) only. Nothing may fire anywhere.
+id: bn24_search_term_whoami_raw_line
+kind: benign
+title: Search page queried for 'whoami' (query + user agent, no command header) - raw-line match is not header evidence
+seed: 2424
+domain: corp.example.org
+assets:
+  - {host: help24, ip: 192.0.2.94, site: help24.example.org, class: C, role: iis, os: WindowsServer2022}
+actors:
+  reader: 198.51.100.124
+events:
+  - {t: 0, type: web_request, src: reader, method: GET, uri: /kb/search.aspx, query: 'term=how+to+use+whoami+in+a+script', status: 200, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', bytes: 14200}
+  - {dt: 90, type: web_request, src: reader, method: GET, uri: /kb/search.aspx, query: 'term=whoami+/groups+output', status: 200, ua: 'Mozilla/5.0 (compatible; KB-Helper/1.2; +whoami-docs)', bytes: 13800}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

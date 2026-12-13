@@ -1,0 +1,22 @@
+# BENIGN look-alike (review 3, cross-cutting rule 1: script-block joins). The application's own helper runs
+# under the web worker (w3wp -> cmd batch wrapper, as in bn11), and 40 s later an administrator, in a separate
+# interactive session (explorer -> powershell), runs a machineKey hygiene script (MachineKeySection in the 4104
+# script block). A host-only join would pin the admin's script on the worker's shell (same host, inside 120 s);
+# a script-block -> process join needs the process ID and lifetime, which point at the admin's powershell. Nothing fires.
+id: bn18_admin_key_script_beside_worker_shell
+kind: benign
+title: Admin MachineKeySection script 40 s after an unrelated worker helper shell on the same host - no AIA-03
+seed: 2818
+domain: corp.example.org
+assets:
+  - {host: web28, ip: 192.0.2.78, site: apps28.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c echo Converting & "C:\Program Files\ExampleConv\conv.exe" C:\inetpub\wwwroot\app\App_Data\in\7.docx C:\inetpub\wwwroot\app\App_Data\out\7.pdf & echo Done'}
+  - {dt: 0.2, type: process_create, image: 'C:\Program Files\ExampleConv\conv.exe', parent_image: cmd.exe, cmdline: '"C:\Program Files\ExampleConv\conv.exe" C:\inetpub\wwwroot\app\App_Data\in\7.docx C:\inetpub\wwwroot\app\App_Data\out\7.pdf'}
+  - {t: 40, type: process_create, image: powershell.exe, parent_image: explorer.exe, user: 'CORP\webadmin', cmdline: 'powershell.exe -NoProfile -File C:\admin\Check-MachineKey.ps1'}
+  - {dt: 0.5, type: script_block, image: powershell.exe, user: 'CORP\webadmin', script_path: 'C:\admin\Check-MachineKey.ps1', script: '$t=[System.Web.Configuration.MachineKeySection]; $c=[System.Web.Configuration.WebConfigurationManager]::OpenWebConfiguration(''/app''); $mk=$c.GetSection(''system.web/machineKey''); if ($mk.ValidationKey -eq ''AutoGenerate,IsolateApps'') { Write-Warning ''app uses auto-generated keys'' }'}
+expected:
+  aia: []
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}
