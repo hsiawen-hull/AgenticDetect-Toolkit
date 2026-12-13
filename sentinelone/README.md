@@ -84,6 +84,13 @@ endorsed by SentinelOne. Feature names and behaviour should be checked against y
 > quarantine or isolation only after you have validated it in your own environment. See **How to integrate**
 > below.
 
+> **Linux web servers: keep them out of automated response for now.** This test release is built for Windows/IIS; on
+> Linux web servers (PHP-FPM, Tomcat) some rules also fire on normal WordPress updates, template caches and CI tools.
+> Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains Linux hosts**, and treat
+> their AIA alerts as watch-only. Do this by leaving AIA actions off for those scopes, never by moving hosts or
+> changing their existing policies, and check that existing automation can't act on those alerts. **How:** the AIA Network Quarantine runs on the class C–E rule copies scoped to dynamic
+> groups: if such a group contains Linux agents, keep Network Quarantine off on that copy (alert only).
+
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../docs/DEPLOY.md) for rollout, and
 [docs/RESPONSE-MATRIX.md](../docs/RESPONSE-MATRIX.md) for what this platform can and can't do natively.
 
