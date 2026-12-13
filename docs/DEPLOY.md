@@ -379,14 +379,17 @@ extra rule copies.
 
 ### Phase 1: Audit (about 2 weeks)
 - Deploy the rules, classes, allowlist and notifications. Don't switch on any response action.
-- Prevention controls go in **audit/warn** too, so nothing is blocked yet:
-  - **Defender:** indicators set to Audit, ASR rules in Audit mode. Whole threat-intel feeds (ours or anyone's)
-    stay **Audit (alert only) in every mode**; only single attacker addresses that pass the checks in section 4
-    are ever set to Block, with a 7-day expiry (class A: until a person releases them).
-  - **Falcon:** IOA rule groups in their `-Detect` copy.
-  - **FortiGate:** IPS sensor action `pass`, with no quarantine.
+- The **new AIA** prevention controls go in **audit/warn** too, so nothing new is blocked yet. **Your existing
+  prevention stays exactly as it is**: don't move existing ASR rules, indicators, IOAs or IPS sensors to audit for this.
+  - **Defender:** any **new** AIA indicators set to Audit. Any **new** threat-intel feed you add for this pack (ours or
+    anyone's) stays **Audit (alert only) in every mode**; existing feeds and indicators stay exactly as they are; only single attacker addresses that pass the checks in section 4 are ever set to
+    Block, with a 7-day expiry (class A: until a person releases them). Don't change existing ASR rule modes.
+  - **Falcon:** the AIA IOA rule groups in their `-Detect` copy.
+  - **FortiGate:** the AIA signatures only in a **new** test sensor on a lab or isolated test policy, action **Monitor**
+    with logging, no quarantine. Applying a sensor to a policy replaces the one already there, so never apply the AIA
+    sensor to a production policy during Audit (see [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md)).
 
-  Switch them to block only when you promote.
+  Switch the new AIA controls to block only when you promote, after DEPLOY's action and rollback tests.
 - Each week, count alerts per rule and per asset class, and look at every High.
 - **Allowlist your own scanners before you leave Audit.** In our testing, nearly all false positives came from:
   - the district's own vulnerability scanner;
