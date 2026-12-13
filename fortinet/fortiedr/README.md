@@ -5,8 +5,9 @@
 **Prerequisites:** FortiEDR with the Threat Hunting add-on; a collection profile beyond the default on web servers; FortiSIEM for the sequence rule.
 
 > **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
-> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
-> kill, quarantine or isolation, only after you have validated it in your own environment. See **How to integrate**
+> lab, a non-production environment, or a **production pilot in Audit mode** (watch-only, a small pilot group,
+> every automated action off: see [PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md)). Turn on blocking, kill,
+> quarantine or isolation only after you have validated it in your own environment. See **How to integrate**
 > below.
 
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLOY.md) for rollout, and
@@ -14,19 +15,36 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLO
 
 ## How to integrate
 
-> Integrate the rules first in a lab or non-production environment, with
-> **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
+> **Don't weaken existing protection.** In FortiEDR a Collector Group carries the collector's security policies,
+> playbook and collection profile, so moving a production collector into a new class group (`AIA-…`) can change all of
+> them. **Don't move production collectors during the pilot**: scope the AIA queries by device name, or run them as
+> manual searches. Class groups for automated response come later, after DEPLOY's tests, and only with every policy,
+> playbook and profile confirmed identical. Never put production collectors or their policies into Simulation. A Collector Group carries **one
+> playbook**: never replace or edit a production group's playbook for this pack. In production, pilot the AIA queries
+> with a classification that none of your existing playbooks acts on (check them first; for example, don't use
+> Malicious if a playbook remediates Malicious), and take notifications from FortiSIEM. If you can't keep policies and
+> playbooks unchanged, run the AIA queries as manual Threat Hunting searches only until you can. See
+> [PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md).
+
+> Integrate the rules first in a lab, a non-production environment, or a production pilot in Audit mode
+> ([PRODUCTION-PILOT.md](../../docs/PRODUCTION-PILOT.md)), with **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
 > rule files on your platform version. Production use, and turning on blocking, killing, quarantine or isolation,
 > come only after testing shows the rules behave in your environment, following the rollout in `docs/DEPLOY.md`.
 >
 > **Before testing, check your existing automation.** Rules from this pack create alerts named `AIA-…`. Make sure no
 > automation already in your environment will act on them: automated investigation and remediation, SOAR playbooks,
-> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Exclude `AIA-`
-> alerts from that automation, or test in an isolated environment. If you can't confirm this, don't test there.
+> automation rules, Fusion workflows, SIEM remediation policies, or EDR policy-driven mitigation. Keep the shipped
+> rule names (the correlations depend on them). A production pilot is for a tenant where none of this pack's rules run
+> yet; if some already run, change them through DEPLOY's process instead. Verify the `AIA-` exclusion matches no
+> unrelated alert and apply it at alert or rule level, never to a whole incident; otherwise keep the rules as searches. If you can't confirm this, don't test there.
 
 1. In **Threat Hunting**, paste each query.
-2. Run it over a recent period and review the results.
-3. Save it as a **scheduled query** with the classification given in the rule file.
+2. Run it over a short recent window first (in production: within the capacity budget in PRODUCTION-PILOT.md
+   step 2) and review the results.
+3. Save it as a **scheduled query**. **In a lab or dedicated test collector group**, use the classification given in
+   the rule file. **In a production pilot**, don't: use a classification you have verified none of your existing
+   playbooks acts on, with no query-level actions, and take notifications from FortiSIEM. If you can't verify that,
+   run the query manually as a Threat Hunting search instead of scheduling it.
 4. **Don't tick "Community Query"**. It shares the query outside your organisation; check your product documentation
    for exactly who can see it and whether it can be withdrawn.
 5. Use a **dedicated lab Collector Group, with lab collectors only**. Never move production collectors, and never
