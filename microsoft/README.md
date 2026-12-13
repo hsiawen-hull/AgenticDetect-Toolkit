@@ -66,6 +66,15 @@ flowchart LR
 > quarantine or isolation only after you have validated it in your own environment. Each sub-folder's **How to
 > integrate** section explains how.
 
+> **Linux web servers: keep them out of automated response for now.** This test release is built for Windows/IIS; on
+> Linux web servers (PHP-FPM, Tomcat) some rules also fire on normal WordPress updates, template caches and CI tools.
+> Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains Linux hosts**, and treat
+> their AIA alerts as watch-only. Do this by leaving AIA actions off for those scopes, never by moving hosts or
+> changing their existing policies, and check that existing automation can't act on those alerts. **How:** Defender's AIA actions run on per-class rule instances scoped to device
+> groups. If a class instance with actions (or its `-ACT-` copy) is scoped to a device group that contains Linux
+> devices, keep that instance alert-only. Keep the Sentinel automation rules and the optional playbook from acting on
+> alerts for Linux hosts; if you can't tell them apart reliably, leave those actions off.
+
 ## Telemetry and data flow
 
 ### What to onboard
