@@ -1,12 +1,13 @@
 # FortiGate
 
-**Description (planned):** IPS signatures for exploit and web-shell request shapes, and guidance for expiring quarantine.
+**Description:** IPS signatures for exploit and web-shell request shapes, and guidance for expiring quarantine.
 
-**Prerequisites (planned):** Inbound SSL inspection for HTTPS sites (otherwise signatures can't see the traffic).
+**Prerequisites:** Inbound SSL inspection for HTTPS sites (otherwise signatures can't see the traffic).
 
-> **Move into testing before going live.** Nothing is published here yet. When content lands, run it in a lab or
-> non-production environment first, with automated responses off. Production use waits for the reviewed release. See **How to
-> integrate** below.
+> **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
+> lab or non-production environment first, with automated responses off. Use it in production, or turn on blocking,
+> kill, quarantine or isolation, only after you have validated it in your own environment. See **How to integrate**
+> below.
 
 All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLOY.md) for rollout, and
 [docs/RESPONSE-MATRIX.md](../../docs/RESPONSE-MATRIX.md) for what this platform can and can't do natively.
@@ -16,7 +17,7 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLO
 > Integrate the rules first in a lab or non-production environment, with
 > **every automated response action turned off**, and check field names and syntax marked `[ASSUMPTION]` in the
 > rule files on your platform version. Production use, and turning on blocking, killing, quarantine or isolation,
-> wait for the reviewed release and come after testing shows the rules behave in your environment, following the rollout in `docs/DEPLOY.md`.
+> come only after testing shows the rules behave in your environment, following the rollout in `docs/DEPLOY.md`.
 >
 > **Before testing, check your existing automation.** Rules from this pack create alerts named `AIA-…`. Make sure no
 > automation already in your environment will act on them: automated investigation and remediation, SOAR playbooks,
@@ -29,3 +30,7 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../../docs/DEPLO
 3. Apply the sensor to a **test firewall policy** in front of lab web servers only. **Don't enable quarantine.**
 4. For HTTPS sites, apply **inbound SSL inspection** to the test policy, or the signatures will see nothing.
 5. Review the IPS logs for hits and false positives.
+
+## Contents
+
+- [fortigate_t0.md](fortigate_t0.md): AIA: FortiGate T0 guidance (IPS signatures, agent-tempo rate idea, block point)
