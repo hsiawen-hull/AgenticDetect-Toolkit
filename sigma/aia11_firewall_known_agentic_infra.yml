@@ -1,0 +1,59 @@
+title: AIA-11 Edge Traffic With Known Agentic Infrastructure
+id: 9816270d-847f-45b9-8887-a5591e84bb40
+name: aia11_ti_edge
+status: experimental
+description: >
+  Firewall session from or to an address on your own agentic-infrastructure lists (ARTEX console feed, NemesIIS
+  attacker list, own TI). The list is a placeholder (%aia_ti_ips%) resolved at conversion time by a sigma-cli
+  pipeline or mapped to a SIEM watchlist/lookup. Low alone (inbound / non-server traffic); High when the same address
+  also matches AIA-01..06. Server-initiated outbound is split out as aia11o (Medium, tuning).
+  AIA-11.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.command-and-control
+  - attack.t1595
+  - attack.t1071.001
+  - aia.11
+logsource:
+  category: firewall
+detection:
+  selection_src:
+    src_ip|expand: '%aia_ti_ips%'
+  selection_dst:
+    dst_ip|expand: '%aia_ti_ips%'
+  filter_server_outbound:
+    # a server (classes A-D) connecting OUT to a listed address is aia11o_server_outbound_ti (Medium), not this Low rule
+    src_ip|expand: '%aia_server_ips%'
+  condition: selection_src or (selection_dst and not filter_server_outbound)
+falsepositives:
+  - Stale list entries (cloud addresses get reused); keep expiry on list entries and check attribution
+level: low
+---
+title: AIA-11 Internal Server Connects Out To Known Agentic Infrastructure
+id: aac77ff6-ba54-408c-9710-da07a03ad89a
+name: aia11o_server_outbound_ti
+status: experimental
+description: >
+  A server (placeholder %aia_server_ips%: classes A-D of the asset list) opens a connection TO a listed address.
+  Inbound list hits are edge noise; a server-initiated connection is a download cradle or callback (e.g. a web
+  server fetching from a listed download host seconds after an exploit request). Added as Medium.
+  AIA-11.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.command-and-control
+  - attack.t1105
+  - attack.t1071.001
+  - aia.11
+logsource:
+  category: firewall
+detection:
+  selection:
+    src_ip|expand: '%aia_server_ips%'
+    dst_ip|expand: '%aia_ti_ips%'
+  condition: selection
+falsepositives:
+  - Shared cloud/CDN addresses on the list; check attribution of the entry
+level: medium

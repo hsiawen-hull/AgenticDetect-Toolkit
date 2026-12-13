@@ -1,0 +1,43 @@
+title: AIA-10 LLM / AI-Agent Endpoint Probing Against A Web Server
+id: 80f858fd-16f8-4946-ba51-863a2b6fc783
+name: aia10_llm_probe
+status: experimental
+description: >
+  Requests for LLM inference / agent-discovery endpoints (OpenAI-compatible, Ollama, ai-plugin manifest) against a
+  server that hosts no LLM. Seen as a recon checklist item of an agent-driven IIS intrusion (2026-10), and from broad
+  scanners harvesting LLM access. Low on its own; scores with AIA-05/07/09. Derived from the ARTEX research rule
+  "LLM / AI-Agent Endpoint Probing Against Web Server" (H1). AIA-10.
+related:
+  - id: 6f1f2b1e-6a0e-4b3c-9f4e-a87e3d1c0101
+    type: derived
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.t1595.002
+  - aia.10
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-uri-stem|startswith:
+      - '/v1/models'
+      - '/v1/chat/completions'
+      - '/v1/completions'
+      - '/v1/embeddings'
+      - '/v1/messages'
+      - '/v1/responses'
+      - '/v1beta/models'
+      - '/api/chat'
+      - '/api/generate'
+      - '/api/tags'
+      - '/api/embeddings'
+      - '/api/v1/models'
+      - '/ollama/'
+      - '/openai/'
+      - '/.well-known/ai-plugin.json'
+  condition: selection
+falsepositives:
+  - Servers that legitimately host an OpenAI-compatible or Ollama API
+  - Internet-wide scanners (prevalence on one district IIS host rose from 2/yr in 2023 to ~60 clients in 2026); do not alert on this alone
+level: low

@@ -1,0 +1,61 @@
+# AIA Sigma pack - EXAMPLE placeholder pipeline (pySigma processing pipeline, YAML form).
+# Extension is .yaml on purpose: sigma-cli recurses into sigma/ with --file-pattern *.yml and would read a .yml
+# pipeline as a (broken) rule.
+# Resolves the |expand placeholders used by aia11_* and aia12_* at conversion time:
+#   sigma convert -t <backend> -p sigma/pipelines/aia_placeholders_example.yaml [-p <backend pipeline>] sigma/
+# The values below are DOCUMENTATION ranges/names only (RFC 5737 / example.org): they make conversion work out of the box
+# (tests, CI) and match nothing real. Copy this file, replace the lists with your own (or generate it from your TI feed
+# and asset list), and keep it out of any shared/public copy if the lists are sensitive.
+# For a SIEM lookup/watchlist instead of literal values, use `type: query_expression_placeholders` with an `expression`
+# your backend understands (e.g. "{field} in (select ip from aia_ti)") - see sigma/README.md.
+name: AIA placeholders (example values)
+priority: 10
+vars:
+  aia_ti_ips:            # your own agentic-infrastructure / TI list (ARTEX feed, NemesIIS attacker list, own TI)
+    - 203.0.113.140
+    - 198.51.100.70
+  aia_server_ips:        # servers = asset classes A-D (not endpoints)
+    - 192.0.2.10
+    - 192.0.2.30
+  aia_server_hosts:      # the same servers as they appear in Computer / host name fields
+    - web01
+    - app01
+  aia_java_appserver_images:   # review 4: exact image paths of VERIFIED app-server JVMs (Tomcat / JBoss / WebLogic)
+    - 'C:\AIA-EXAMPLE\tomcat\jre\bin\java.exe'
+  aia_deploy_paths:            # deployment / WAR-unpack folders excluded from the Java page-write rule
+    - 'C:\AIA-EXAMPLE\tomcat\webapps\deployed-app\'
+  aia_internal_prefixes:       # 2026-12-13 (AIA-14 NETRECON): internal destination prefixes (RFC 1918 + your own ranges)
+    - '10.'
+    - '172.16.'
+    - '172.17.'
+    - '172.18.'
+    - '172.19.'
+    - '172.20.'
+    - '172.21.'
+    - '172.22.'
+    - '172.23.'
+    - '172.24.'
+    - '172.25.'
+    - '172.26.'
+    - '172.27.'
+    - '172.28.'
+    - '172.29.'
+    - '172.30.'
+    - '172.31.'
+    - '192.168.'
+  aia_netrecon_excluded_hosts: # never a NETRECON source: district scanners, monitoring / backup / management, SCCM, DCs
+    - scanner01.example.org
+  aia_netrecon_excluded_ips:   # the same sources by address
+    - 192.0.2.250
+transformations:
+  - id: aia_value_placeholders
+    type: value_placeholders
+    include:
+      - aia_ti_ips
+      - aia_server_ips
+      - aia_server_hosts
+      - aia_java_appserver_images
+      - aia_deploy_paths
+      - aia_internal_prefixes
+      - aia_netrecon_excluded_hosts
+      - aia_netrecon_excluded_ips

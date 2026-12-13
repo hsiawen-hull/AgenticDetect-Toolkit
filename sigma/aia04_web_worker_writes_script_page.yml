@@ -1,0 +1,256 @@
+title: AIA-04 Web Worker Writes A Script Page Into A Web Root
+id: f0450968-cba1-47f2-973d-6008151d8c8e
+status: experimental
+description: >
+  The web worker itself (w3wp, php-cgi, httpd, Tomcat) creates a server-side script page in a web root: the web shell
+  drop of an exploit or upload chain. ASP.NET's own compilation output under Temporary ASP.NET Files is excluded
+  (that is AIA-08 territory). 2026-12-13: a Medium WRITE step signal (SPEC "High = sequence"); High only through
+  aia_seq_host_sequence. AIA-04.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - aia.04
+logsource:
+  category: file_event
+  product: windows
+detection:
+  selection_writer:
+    Image|endswith:
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\httpd.exe'
+      - '\tomcat9.exe'
+      - '\tomcat10.exe'
+      # review 4: no bare java.exe. A Java build / packaging tool (Maven, Ant, Gradle, a CI agent) writes .jsp
+      # files into webapps routinely; a file_event carries no command line to tell it from Tomcat. Java app servers
+      # are matched by their verified JVM image path instead (aia04_java_appserver_writes_page below).
+  selection_ext:
+    TargetFilename|endswith:
+      - '.aspx'
+      - '.ashx'
+      - '.asmx'
+      - '.asp'
+      - '.cshtml'
+      - '.php'
+      - '.jsp'
+      - '.jspx'
+  selection_webroot:
+    TargetFilename|contains:
+      - '\inetpub\'
+      - '\wwwroot\'
+      - '\htdocs\'
+      - '\webapps\'
+  filter_compile:
+    # review 6: Tomcat's JSP compile output (work\Catalina) is excluded here too (the tomcat9/10 service image is a
+    # writer above); the Java app-server rule below already excluded it
+    TargetFilename|contains:
+      - '\Temporary ASP.NET Files\'
+      - '\work\Catalina\'
+  condition: selection_writer and selection_ext and selection_webroot and not filter_compile
+falsepositives:
+  - CMS or upload features that legitimately generate script pages (should not exist; inventory any that do)
+  - Deployments performed by the app pool identity (Web Deploy runs as its own service, not w3wp)
+level: medium
+---
+title: AIA-04 Java Application Server Writes A Script Page Into A Web Root
+id: 3d6f1c8a-5b2e-4f7a-9c41-0e8b7d2a6f19
+name: aia04_java_appserver_writes_page
+status: experimental
+description: >
+  review 4: java.exe writing a page counts only when the writer is a VERIFIED application-server JVM - its exact
+  image path is in the district's %aia_java_appserver_images% list (the Tomcat / JBoss / WebLogic JVMs, confirmed on
+  the server; a Sysmon file event has no command line, so the image path is the identity). Tomcat's JSP compile output
+  (work\Catalina) is excluded like Temporary ASP.NET Files, and so are the deployment paths in %aia_deploy_paths%.
+  Deployment caveat: Tomcat unpacks WAR files as the JVM (unpackWARs="true", the default), so each deployment writes
+  JSPs - deploy exploded applications through your deployment tool and set unpackWARs="false", or list the deployed
+  application folders in %aia_deploy_paths%. Until the lists are filled the example values match nothing. AIA-04.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - aia.04
+logsource:
+  category: file_event
+  product: windows
+detection:
+  selection_writer:
+    Image|expand: '%aia_java_appserver_images%'
+  selection_ext:
+    TargetFilename|endswith:
+      - '.jsp'
+      - '.jspx'
+      - '.php'
+      - '.aspx'
+  selection_webroot:
+    TargetFilename|contains:
+      - '\webapps\'
+      - '\wwwroot\'
+      - '\htdocs\'
+      - '\inetpub\'
+  filter_compile:
+    TargetFilename|contains: '\work\Catalina\'
+  filter_deploy:
+    TargetFilename|expand|startswith: '%aia_deploy_paths%'
+  condition: selection_writer and selection_ext and selection_webroot and not filter_compile and not filter_deploy
+falsepositives:
+  - WAR unpacking by the app server itself (see description) until the deploy paths are listed
+level: medium
+---
+title: AIA-04 Base64 Decode Into A Script Page Under The Web Worker
+id: ba3b903e-e10f-4240-89b3-c2057d6d4c1a
+name: aia04_decode_into_page
+status: experimental
+description: >
+  certutil -decode / -decodehex, or PowerShell [Convert]::FromBase64String, writes an .aspx/.ashx/.asmx/.php/.jsp
+  file in a web root - a base64-staged web shell (AIA-04). review 2: High only with verified web-worker
+  ancestry and outside approved deployment tools. review 3: ancestry = a web-worker PARENT (the decoder itself,
+  or the worker's shell child whose command line carries the decode); the app-pool identity alone is not lineage
+  (a scheduled task can run under it) and falls to aia04_decode_admin (informational). An administrator or a deployment decoding a page is
+  aia04_decode_admin (informational). review 6: the script page must be the parsed output destination of the decode
+  or write; a page merely named on the command line (echoed, or decoded from into a temp file) is not a page write.
+  2026-12-13: a Medium DECODE step signal (SPEC "High = sequence"); High only through aia_seq_host_sequence.
+author: AIA detection pack
+date: 2026-12-12
+modified: 2026-12-12
+tags:
+  - attack.defense-evasion
+  - attack.t1140
+  - attack.t1505.003
+  - aia.04
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_certutil:
+    - Image|endswith: '\certutil.exe'
+    - OriginalFileName: 'CertUtil.exe'
+  selection_certutil_decode:
+    CommandLine|contains|windash:
+      - '-decode '
+      - '-decodehex '
+  selection_ps_decode:      # PowerShell decode on the worker child's command line (powershell / pwsh / cmd wrapper)
+    CommandLine|contains: 'FromBase64String'
+  selection_target:
+    # review 6: the page must be the PARSED OUTPUT DESTINATION (certutil -decode output argument, > / >> target,
+    # Set-Content / Out-File / Add-Content -Path, File.WriteAll* / AppendAllText first argument), not merely named on the line.
+    # review 7: QUOTE-AWARE - anchored at the start, the verb / redirection must be outside quotes (balanced "..." / '...'
+    # prefix, ^-escapes skipped; a powershell -c / -Command "..." or cmd /c "..." wrapper stripped, its '...' strings skipped):
+    # cmd /c echo ">C:\inetpub\wwwroot\status.aspx" only prints text (testlab bn29); unresolvable quoting = no High here
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  selection_worker_parent:
+    ParentImage|endswith:
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\httpd.exe'
+      - '\tomcat9.exe'
+      - '\tomcat10.exe'
+  selection_shell_decode:
+    # review 3: the worker's own shell child carries the decode on its command line (w3wp -> cmd /c certutil
+    # -decode ...); a grandchild certutil (parent cmd.exe) has no provable worker ancestry in process_creation
+    CommandLine|contains|windash:
+      - 'certutil -decode '
+      - 'certutil.exe -decode '
+      - 'certutil -decodehex '
+      - 'certutil.exe -decodehex '
+  filter_deploy:
+    # approved deployment tools (extend with your own build / release agents and staging paths)
+    ParentImage|endswith:
+      - '\msdeploy.exe'
+      - '\Tentacle.exe'
+      - '\Agent.Worker.exe'
+  condition: ((selection_certutil and selection_certutil_decode) or selection_shell_decode or selection_ps_decode) and selection_target and selection_worker_parent and not filter_deploy
+falsepositives:
+  - None expected under a web worker
+level: medium
+---
+title: AIA-04 Web Worker Shell Writes A Script Page (Echo / Set-Content / WriteAllBytes Into A Web Root)
+id: 5e2c7b19-8a4d-4f63-b0e1-7d9c3a6f2e48
+name: aia04_write_into_page
+status: experimental
+description: >
+  2026-12-13 (SPEC "High = sequence", step WRITE, process form): the web worker's shell child writes a script page with
+  echo / > / Set-Content / Out-File / Add-Content / File.WriteAllBytes / WriteAllText / AppendAllText, the page being the
+  parsed, quote-aware output destination (same selection_target as aia04_decode_into_page) and NO decode verb on the
+  line (a decode into a page is aia04_decode_into_page = DECODE; each action counts once). Medium step signal.
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - aia.04
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_target:
+    # review 6: the page must be the PARSED OUTPUT DESTINATION (certutil -decode output argument, > / >> target,
+    # Set-Content / Out-File / Add-Content -Path, File.WriteAll* / AppendAllText first argument), not merely named on the line.
+    # review 7: QUOTE-AWARE - anchored at the start, the verb / redirection must be outside quotes (balanced "..." / '...'
+    # prefix, ^-escapes skipped; a powershell -c / -Command "..." or cmd /c "..." wrapper stripped, its '...' strings skipped):
+    # cmd /c echo ">C:\inetpub\wwwroot\status.aspx" only prints text (testlab bn29); unresolvable quoting = no High here
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  selection_worker_parent:
+    ParentImage|endswith:
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\httpd.exe'
+      - '\tomcat9.exe'
+      - '\tomcat10.exe'
+  filter_decode:
+    CommandLine|re: '(?i)(certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode))'
+  filter_deploy:
+    ParentImage|endswith:
+      - '\msdeploy.exe'
+      - '\Tentacle.exe'
+      - '\Agent.Worker.exe'
+  condition: selection_target and selection_worker_parent and not filter_decode and not filter_deploy
+falsepositives:
+  - None expected under a web worker
+level: medium
+---
+title: AIA-04 Base64 Decode Into A Script Page Outside The Web Worker (Hunting)
+id: 6a0d2e94-3f1b-4c7e-9b52-8e4d1a7c0f35
+name: aia04_decode_admin
+status: experimental
+description: >
+  review 2: certutil -decode / FromBase64String writing a script page with NO web-worker lineage - usually an
+  administrator or a deployment. Informational: never High, never containment. Correlate with a change record.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.defense-evasion
+  - attack.t1140
+  - aia.04
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_certutil:
+    - Image|endswith: '\certutil.exe'
+    - OriginalFileName: 'CertUtil.exe'
+  selection_certutil_decode:
+    CommandLine|contains|windash:
+      - '-decode '
+      - '-decodehex '
+  selection_ps:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  selection_ps_decode:
+    CommandLine|contains: 'FromBase64String'
+  selection_target:
+    CommandLine|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)\b'
+  filter_worker:
+    ParentImage|endswith:     # review 3: identity-only (IIS APPPOOL) decodes stay here, as hunting
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\httpd.exe'
+      - '\tomcat9.exe'
+      - '\tomcat10.exe'
+  condition: ((selection_certutil and selection_certutil_decode) or (selection_ps and selection_ps_decode)) and selection_target and not filter_worker
+falsepositives:
+  - Deployments and administrators (expected)
+level: informational

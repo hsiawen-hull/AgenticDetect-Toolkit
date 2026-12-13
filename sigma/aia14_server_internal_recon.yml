@@ -1,0 +1,202 @@
+title: AIA-14 Server Conducts Internal Recon - NETRECON Command Under A Web Worker
+id: 5e2b7d4c-9a1f-4c3e-8b6d-2f4a1c7e9d30
+name: aia14_netrecon_command
+status: experimental
+description: >
+  2026-12-13 (SPEC "Host kill chain + per-host windows", design addition NETRECON): Medium step signal - a shell or
+  tool started by the web worker ran domain / network enumeration (net group|user|view ... /domain, nltest, dsquery,
+  Get-AD*, PowerView-style Get-Net* / Get-Domain*, nmap / masscan / portqry / adfind / sharphound, ping or
+  Test-Connection loops, _ldap._tcp SRV lookups). NETRECON ranks between WRITE and RECON: an event matching a
+  higher-precedence step is that step only, and a NETRECON event is never also RECON (aia02_step_recon excludes it).
+  Alert only (the source is our own server: never an IP block); host containment only through aia_seq_host_sequence.
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.discovery
+  - attack.t1087.002
+  - attack.t1018
+  - attack.t1046
+  - aia.14
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_worker_parent:
+    - ParentImage|endswith:
+        - '\w3wp.exe'
+        - '\php-cgi.exe'
+        - '\php.exe'
+        - '\httpd.exe'
+        - '\nginx.exe'
+        - '\tomcat.exe'
+        - '\tomcat8.exe'
+        - '\tomcat9.exe'
+        - '\tomcat10.exe'
+        - '\tomcat11.exe'
+    - ParentImage|expand: '%aia_java_appserver_images%'
+  selection_step:
+    - CommandLine|re: '(?i)(\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp)'
+    - Image|re: '(?i)[\\/](nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$'
+  filter_key:
+    CommandLine|re: '(?i)(\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*["'']?(system\.web/machinekey|connectionstrings)|''system\.web''\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+"?)aspnet_regiis(\.exe)?"?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b)'
+  filter_privesc:
+    - CommandLine|re: '(?i)(godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow)'
+    - Image|re: '(?i)[\\/](procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$'
+  filter_persist:
+    CommandLine|re: '(?i)(schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b)'
+  filter_impair:
+    CommandLine|re: '(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete)'
+  filter_download:
+    CommandLine|re: '(?i)(certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://)'
+  filter_decode_dest:
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  filter_decode_verb:
+    CommandLine|re: '(?i)(certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode))'
+  filter_write_dest:
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  filter_deploy:
+    ParentImage|endswith:
+      - '\msdeploy.exe'
+      - '\Tentacle.exe'
+      - '\Agent.Worker.exe'
+  condition: selection_worker_parent and selection_step and not (filter_key or filter_privesc or filter_persist or filter_impair or filter_download or (filter_decode_dest and filter_decode_verb) or filter_write_dest) and not filter_deploy
+falsepositives:
+  - Domain administration scripts run by a web application (inventory and allowlist them by CommandLine)
+level: medium
+---
+title: AIA-14 Input - Outbound Connection To An Internal Address (correlation input)
+id: 7c1d9e3a-2b4f-4a6d-9c8e-1f3b5a7d9e21
+name: aia14_in_internal_connection
+status: experimental
+description: >
+  Correlation input of aia14_internal_address_sweep / aia14_internal_port_scan (no alert of its own): a connection or
+  attempt FROM this host (Sysmon 3 Initiated=true) to an internal address (%aia_internal_prefixes%: RFC 1918 + the
+  district's own ranges). Never a source: the allowlisted / scanner / management / DC servers
+  (%aia_netrecon_excluded_hosts% by Computer, %aia_netrecon_excluded_ips% by SourceIp).
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.discovery
+  - attack.t1046
+  - aia.14
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection:
+    Initiated: 'true'
+    DestinationIp|expand|startswith: '%aia_internal_prefixes%'
+  filter_excluded_host:
+    Computer|expand: '%aia_netrecon_excluded_hosts%'
+  filter_excluded_ip:
+    SourceIp|expand: '%aia_netrecon_excluded_ips%'
+  condition: selection and not filter_excluded_host and not filter_excluded_ip
+level: informational
+---
+title: AIA-14 Server Sweeps 20 Or More Internal Addresses In 5 Min (NETRECON)
+id: 3a9e5c1f-6d2b-4e8a-a7c4-9b1d3f5e7a42
+name: aia14_internal_address_sweep
+status: experimental
+description: >
+  NETRECON network-burst form (design decision 2026-12-13): one host (group-by Computer: the host's own timeline, never merged
+  with another host) connects to >= 20 distinct internal addresses inside 5 min. The backend must evaluate the timespan
+  as a SLIDING window (a fixed-interval, non-sliding evaluation can split a burst across a boundary - on such a backend this rule is an
+  alert-only approximation). Medium, alert only: never an IP block (the source is our own server), host containment
+  only through the sequence (EDR platforms; Sigma's aia_seq_host_sequence cannot take this correlation as an input).
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.discovery
+  - attack.t1046
+  - aia.14
+correlation:
+  type: value_count
+  rules:
+    - aia14_in_internal_connection
+  group-by:
+    - Computer
+  timespan: 5m
+  condition:
+    gte: 20
+    field: DestinationIp
+level: medium
+---
+title: AIA-14 Server Probes 15 Or More Ports On One Internal Address In 5 Min (NETRECON)
+id: 9d4f2a6c-1e3b-4c5d-8f7a-6b2e9c1d3a53
+name: aia14_internal_port_scan
+status: experimental
+description: >
+  NETRECON network-burst form: one host (group-by Computer + DestinationIp: per host and per scanned address, never
+  merged across hosts) connects to >= 15 distinct ports of one internal address inside 5 min (sliding; see the sweep
+  rule). Medium, alert only.
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.discovery
+  - attack.t1046
+  - aia.14
+correlation:
+  type: value_count
+  rules:
+    - aia14_in_internal_connection
+  group-by:
+    - Computer
+    - DestinationIp
+  timespan: 5m
+  condition:
+    gte: 15
+    field: DestinationPort
+level: medium
+---
+title: AIA-14 Input - Failed Domain Logon (correlation input)
+id: 2f6a8c1e-4d3b-4a9e-b5c7-8e1d2f3a4b64
+name: aia14_in_logon_failure
+status: experimental
+description: >
+  Correlation input of aia14_auth_spray (no alert of its own): a failed NTLM logon (4625) or Kerberos pre-auth (4771)
+  recorded by a domain controller, with IpAddress = the SOURCE host. Normalise IPv4-mapped addresses (::ffff:a.b.c.d)
+  in the backend so 4625 and 4771 of one host group together. Allowlisted / scanner / management / DC sources excluded.
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.credential-access
+  - attack.t1110.003
+  - aia.14
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID:
+      - 4625
+      - 4771
+  filter_excluded_ip:
+    IpAddress|expand: '%aia_netrecon_excluded_ips%'
+  condition: selection and not filter_excluded_ip
+level: informational
+---
+title: AIA-14 Authentication Spray From One Host - 10 Or More Accounts Fail In 10 Min (NETRECON)
+id: 6b3d1f9a-8c2e-4f7a-9d1b-3e5c7a9f1b75
+name: aia14_auth_spray
+status: experimental
+description: >
+  NETRECON identity form (design decision 2026-12-13): >= 10 distinct accounts fail authentication inside 10 min with one host
+  as the source (group-by IpAddress = that host's own timeline, sliding on the backend). Medium, alert only: the source
+  is our own server - never an IP block; containment only through the sequence on the EDR / SIEM platforms.
+author: AIA detection pack
+date: 2026-12-13
+tags:
+  - attack.credential-access
+  - attack.t1110.003
+  - aia.14
+correlation:
+  type: value_count
+  rules:
+    - aia14_in_logon_failure
+  group-by:
+    - IpAddress
+  timespan: 10m
+  condition:
+    gte: 10
+    field: TargetUserName
+level: medium

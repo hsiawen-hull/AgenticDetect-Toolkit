@@ -1,0 +1,91 @@
+title: AIA-12 Server Talks To An LLM API Or Reseller (Proxy)
+id: a20f0f80-5fb6-4847-8d5b-4c81c16352fa
+name: aia12_proxy_llm_api
+status: experimental
+description: >
+  An internal server (placeholder %aia_server_ips%) reaches an LLM API or model reseller through the proxy: shadow agent
+  use on a server, or an operator's foothold driving its model from the victim. Extend the host list with the
+  resellers in your TI. Endpoints and user workstations are expected to reach these hosts and are excluded by the
+  placeholder. AIA-12 (existing hunt H5).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.command-and-control
+  - attack.t1071.001
+  - attack.t1102
+  - aia.12
+logsource:
+  category: proxy
+detection:
+  selection_dest:
+    cs-host|endswith:
+      - 'api.openai.com'
+      - '.openai.azure.com'
+      - 'api.anthropic.com'
+      - 'generativelanguage.googleapis.com'
+      - 'aiplatform.googleapis.com'
+      - 'openrouter.ai'
+      - 'api.deepseek.com'
+      - 'api.mistral.ai'
+      - 'api.groq.com'
+      - 'api.together.xyz'
+      - 'api.x.ai'
+      - 'api.cohere.com'
+      - 'api.perplexity.ai'
+      - 'api-inference.huggingface.co'
+      - 'api.fireworks.ai'
+      - 'dashscope.aliyuncs.com'
+  selection_src:
+    c-ip|expand: '%aia_server_ips%'
+  condition: all of selection_*
+falsepositives:
+  - Sanctioned server-side AI integrations (inventory and allowlist them by source and destination)
+level: medium
+---
+title: AIA-12 Server Resolves An LLM API Hostname (DNS)
+id: 2b296360-d86a-47cd-a484-353e8a5c792c
+name: aia12_dns_llm_api
+status: experimental
+description: >
+  A server (placeholder %aia_server_hosts% on Computer) resolves an LLM API hostname. Where the DNS event carries the
+  process (Sysmon EID 22 Image), a web worker (w3wp/php-cgi/java) resolving one is a strong signal by itself. AIA-12.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.command-and-control
+  - attack.t1071.004
+  - aia.12
+logsource:
+  category: dns_query
+  product: windows
+detection:
+  selection_dest:
+    QueryName|endswith:
+      - 'api.openai.com'
+      - '.openai.azure.com'
+      - 'api.anthropic.com'
+      - 'generativelanguage.googleapis.com'
+      - 'aiplatform.googleapis.com'
+      - 'openrouter.ai'
+      - 'api.deepseek.com'
+      - 'api.mistral.ai'
+      - 'api.groq.com'
+      - 'api.together.xyz'
+      - 'api.x.ai'
+      - 'api.cohere.com'
+      - 'api.perplexity.ai'
+      - 'api-inference.huggingface.co'
+      - 'api.fireworks.ai'
+      - 'dashscope.aliyuncs.com'
+  selection_server:
+    Computer|expand: '%aia_server_hosts%'
+  selection_worker:
+    Image|endswith:
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\java.exe'
+      - '\httpd.exe'
+  condition: selection_dest and (selection_server or selection_worker)
+falsepositives:
+  - Sanctioned server-side AI integrations
+level: medium

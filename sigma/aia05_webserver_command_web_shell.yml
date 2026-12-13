@@ -1,0 +1,495 @@
+title: AIA-05 Request Carries Page Code That Executes Or Reads A Command From A Header
+id: 685caa41-714c-4f4d-baad-e92fc17558d1
+name: aia05_inline_code_exec
+status: experimental
+description: >
+  The request itself carries server-side page code (path-equivalence / inline VB.NET shapes such as End+Sub, __ctrl,
+  #If) that executes a process, reads its command from a request header (X-C, X-Cmd, o/b) or writes/downloads
+  files, and the server answered 200 or 500 (the injected page compiled; 500 often still ran the command). The web
+  log never shows the header value itself. Code and exec token sets (the analyzer's) are applied to BOTH the stem and
+  the query, case-insensitively, with the common percent-encodings of their punctuation (%3C%25 for '<%', %2E for '.',
+  %20/%2B/'+' for space, %23 for '#'). Limit: Sigma cannot URL-decode, so percent-encoded LETTERS (%50rocess) evade
+  it; the analyzer decodes. review 1: a single request is Medium (IP block + notify); High comes from the
+  aia05_corroborated correlation (2+ command-bearing requests from one client in 30 min). AIA-05.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.initial-access
+  - attack.execution
+  - attack.t1190
+  - attack.t1505.003
+  - attack.t1059.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  selection_code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  selection_exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  selection_status:
+    sc-status:
+      - 200
+      - 500
+  condition: all of selection_*
+falsepositives:
+  - None known; an internal red team or patch-verification tool that sends a real payload (allowlist its egress)
+level: medium
+---
+title: AIA-05 Command-Like Parameter To A Script Page Answered 200
+id: 04afee93-0dfb-4e95-8ccb-749fc28902a0
+name: aia05_param_command
+status: experimental
+description: >
+  A script page (.aspx/.ashx/.asmx/.asp/.php/.jsp) receives a c/cmd/command/exec/run/shell parameter whose value is an
+  OS command (whoami, hostname, ipconfig, dir, type, net user, powershell, certutil, cmd /c), answered 200. The
+  classic parameter-command web shell (sh1.aspx?c=hostname). Base64 values in p/cmd are covered by the analyzer, not by
+  this rule. AIA-05. review 7: the command word must be a WHOLE token - at the start of the value or after a space
+  (+ / %20) / metacharacter / quote, followed by the end, a space, .exe or a metacharacter (net user, cmd /c, type / echo
+  + argument keep their shape): cmd=netstat_report or c=whoamiReport is an application value, not a command (testlab
+  bn30). The same predicate is used in every correlation input (aia05_command_request, _nosecret, _both_request,
+  aia03w_secret_nocommand).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - attack.t1059.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  selection_page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  selection_param:
+    cs-uri-query|re: '(?i)(^|&)(c|cmd|command|exec|execute|run|shell|sh|x)=([^&]{0,40}(\+|%20|%26|%7c|%3b|%22|%27|%28|%5c|\||;|\(|\\|"|''))?(net(\+|%20)(user|group|localgroup)|type(\+|%20)|cmd(\.exe)?(\+|%20)*(%2F|/)c(\+|%20|&|$)|echo(\+|%20)|(whoami|hostname|ipconfig|systeminfo|tasklist|netstat|nltest|quser|powershell|certutil|dir|ver)((\.|%2e)exe)?(\+|%20|%26|%7c|%3b|%3e|%22|%27|%29|&|\||;|>|"|''|$))'
+  selection_status:
+    sc-status: 200
+  condition: all of selection_*
+falsepositives:
+  - Applications that use a parameter named cmd/command for a whitelisted action whose value happens to match (check the page)
+level: medium   # single request (review 1); High = aia05_corroborated
+---
+title: AIA-05 Base64 Command Parameter To A Script Page Answered 200
+id: 9551b0b2-0813-4260-8f81-5ba4ebdb321a
+name: aia05_param_b64_command
+status: experimental
+description: >
+  A script page receives a base64-encoded OS command in a short parameter (p/c/cmd/x/code), answered 200: the "cmd
+  shell taking base64 parameter p" from public NemesIIS reporting (p=d2hvYW1p... = whoami). Uses the |base64offset
+  modifier, so the command word is found at any alignment; percent-encoded '+' '/' '=' inside the value can hide a
+  match (the analyzer decodes). Added 2026-12-12 (integration pass; testlab atk02). AIA-05.
+  review 3: the encoded command word must be INSIDE the p/c/cmd/x/code parameter's own value. The rule spells
+  out the three base64offset encodings of each command word in one regex anchored on the parameter name (Sigma's
+  |base64offset applies to the whole field and cannot be bound to one parameter); testlab bn20.
+  review 2: a long base64 value is NOT command evidence by itself; this rule fires only when the encoded value
+  contains a command word (|base64offset is Sigma's decode-equivalent), so an opaque app token (state, id, signature)
+  never matches. Without a command word it is not even a hunting hit here (the analyzer reports it as hunting).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - attack.t1059.003
+  - attack.t1027
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  selection_page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  selection_param_b64cmd:
+    # review 3: bound to the selected parameter's value (was: any p/c/cmd/x/code parameter present AND an encoded
+    # command word anywhere in the query, so a benign p=abcdefgh plus an encoded word in another parameter matched)
+    cs-uri-query|re: '(^|&)([Pp]|[Cc]|[Cc][Mm][Dd]|[Xx]|[Cc][Oo][Dd][Ee])=[A-Za-z0-9+/%_-]*(d2hvYW1p|dob2Fta|3aG9hbW|aG9zdG5hbW|hvc3RuYW1l|ob3N0bmFtZ|aXBjb25maW|lwY29uZmln|pcGNvbmZpZ|c3lzdGVtaW5mb|N5c3RlbWluZm|zeXN0ZW1pbmZv|dGFza2xpc3|Rhc2tsaXN0|0YXNrbGlzd|bmV0IHVzZX|5ldCB1c2Vy|uZXQgdXNlc|bmV0IGxvY2FsZ3JvdX|5ldCBsb2NhbGdyb3Vw|uZXQgbG9jYWxncm91c|cG93ZXJzaGVsb|Bvd2Vyc2hlbG|wb3dlcnNoZWxs|Y2VydHV0aW|NlcnR1dGls|jZXJ0dXRpb|Y21kIC9j|NtZCAvY|jbWQgL2|Y21kLmV4Z|NtZC5leG|jbWQuZXhl)'
+  selection_status:
+    sc-status: 200
+  condition: all of selection_*
+falsepositives:
+  - Applications that pass base64 blobs in a parameter named p/c/x; the command-word match keeps this rare
+level: medium   # single request (review 1); High = aia05_corroborated
+---
+title: AIA-05 Script File Served From An Upload Or Attachment Directory
+id: b8dd6480-c700-4e13-815f-72af212ecbb8
+name: aia05_upload_dir_script
+status: experimental
+description: >
+  Successful (200) request for a server-side script inside an upload/attachment/temp folder: web shell use after an
+  unauthenticated upload (the 2026-10 attachment-folder .aspx chain). Derived from the ARTEX research rule
+  "Script File Served From Upload Directory". review 1: PATH-ONLY, so a hunting signal (informational): ordinary
+  application pages live in such folders (/files/report.aspx, /media/gallery.aspx), and one visit must never block
+  the visitor or isolate a server. The shell's command requests fire the other AIA-05 rules. AIA-05 (hunting).
+related:
+  - id: 6f1f2b1e-6a0e-4b3c-9f4e-a87e3d1c0102
+    type: derived
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  selection:
+    sc-status: 200
+    cs-uri-stem|re: '(?i)/(attach|upload|files?|media|temp|tmp)[^/]*/[^/]+\.(aspx|ashx|asmx|asp|jsp|jspx|php)$'
+  condition: selection
+falsepositives:
+  - CMSs with a "media" or "files" section that is real application code (e.g. /media/gallery.aspx); allowlist those paths
+level: informational
+---
+title: AIA-05 Command In A Logged Custom Request Header
+id: c288eedb-6e4a-438a-8fd0-47eb411ba7a7
+name: aia05_header_command
+status: experimental
+description: >
+  Requires IIS custom logging (or a WAF/reverse proxy) of the X-C / X-Cmd request headers, mapped to the fields
+  cs-x-c, cs-x-cmd. A command in one of them is a header-command web shell in use. AIA-05. review 7: the command
+  word must be a whole token (start of the value or after a space / shell metacharacter, followed by the end, a space,
+  .exe or a metacharacter) or a command form with its argument (net user, cmd /c, type / dir / echo + argument): an
+  application value such as 'whoamiReport' is not a command. The X-Path header is no longer command evidence here or in
+  any correlation input: a filesystem path alone does not establish command execution (it is the hunting rule
+  aia05_header_path_hunt).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - attack.t1059.003
+  - aia.05
+logsource:
+  category: webserver
+  definition: 'IIS: Logging > Select Fields > Add Field (Request Header X-C, X-Cmd); map to cs-x-c / cs-x-cmd'
+detection:
+  selection:
+    - cs-x-c|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+    - cs-x-cmd|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+  condition: selection
+falsepositives:
+  - None expected; these headers have no legitimate use on typical district apps
+level: medium   # single request (review 1); High = aia05_corroborated
+---
+title: AIA-05 Filesystem Path In A Logged X-Path Request Header (Hunting)
+id: 4d2b8e61-7c3a-4f15-9e0d-b6a1c52f8e37
+name: aia05_header_path_hunt
+status: experimental
+description: >
+  review 7: a Windows path, web.config or %TEMP% in a logged X-Path request header (the output / target path some
+  header-command shells take). A path alone does not establish command execution - a document viewer may pass its file
+  path in such a header - so this is a hunting signal (informational): no alert, no block, and not an input to any
+  AIA-05 / 03w correlation. Review it next to the X-C / X-Cmd header rule and the EDR timeline. AIA-05 (hunting).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+logsource:
+  category: webserver
+  definition: 'IIS: Logging > Select Fields > Add Field (Request Header X-Path); map to cs-x-path'
+detection:
+  selection:
+    cs-x-path|re: '(?i)^[a-z]:\\|\\windows\\|web\.config|%temp%'
+  condition: selection
+falsepositives:
+  - Applications that pass a document or export path in an X-Path header
+level: informational
+---
+title: AIA-05 Web Shell Used At Machine Tempo
+id: df52e04b-0155-44c1-bbdb-116fee82695c
+status: experimental
+description: >
+  Ten or more AIA-05 command-bearing web-shell requests from one client inside 30 s (agent loop driving the shell).
+  AIA-05 + tempo. The path-only upload-folder rule is not an input (review 1). review 2 - counts the union
+  rule aia05_command_request, so each request is one event.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+correlation:
+  type: event_count
+  rules:
+    - aia05_command_request
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30s
+  condition:
+    gte: 10
+level: critical
+---
+title: AIA-05 Web Shell Corroborated - Two Or More Command-Bearing Requests From One Client
+id: 5b0f4c1e-2f7d-4e8a-9c61-3a1d7e0b9f42
+name: aia05_corroborated
+status: experimental
+description: >
+  review 1 (SPEC "High needs execution or secret evidence"): two or more AIA-05 command-bearing requests (inline
+  exec code, command or base64-command parameter, logged command header) from one client within 30 min. This is the
+  High AIA-05; each base rule alone is Medium (IP block + notify). Web-only evidence: block the IP and page; host
+  isolation needs EDR evidence or a human. review 2: counts DISTINCT requests through the union rule
+  aia05_command_request (a request matching inline exec AND a command parameter is one event); a secret (03w) request
+  plus a command request from the same client is High through aia05_mixed_corroborated.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+correlation:
+  type: event_count
+  rules:
+    - aia05_command_request   # review 2: one union rule = each request counted once (sliding 30 min)
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+  condition:
+    gte: 2
+level: high
+---
+title: AIA-05 Any Command-Bearing Request (Correlation Input)
+id: e3a7c915-2b6d-4f0e-8a41-7c9d05b2e6f1
+name: aia05_command_request
+status: experimental
+description: >
+  review 2: the UNION of the AIA-05 command-bearing shapes (inline exec code 200/500, command parameter,
+  base64 command parameter, logged command header) as ONE rule, so a request that matches several shapes is one
+  event on every backend: the corroboration and tempo correlations count distinct requests. Correlation input only
+  (no alert of its own: the base rules above alert).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  status_inline:
+    sc-status:
+      - 200
+      - 500
+  page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  param:
+    cs-uri-query|re: '(?i)(^|&)(c|cmd|command|exec|execute|run|shell|sh|x)=([^&]{0,40}(\+|%20|%26|%7c|%3b|%22|%27|%28|%5c|\||;|\(|\\|"|''))?(net(\+|%20)(user|group|localgroup)|type(\+|%20)|cmd(\.exe)?(\+|%20)*(%2F|/)c(\+|%20|&|$)|echo(\+|%20)|(whoami|hostname|ipconfig|systeminfo|tasklist|netstat|nltest|quser|powershell|certutil|dir|ver)((\.|%2e)exe)?(\+|%20|%26|%7c|%3b|%3e|%22|%27|%29|&|\||;|>|"|''|$))'
+  param_b64cmd:
+    # review 3: the encoded command word must sit INSIDE the selected parameter's own value (the base64offset
+    # encodings of the command words, written out so they can be anchored to p= / c= / cmd= / x= / code=)
+    cs-uri-query|re: '(^|&)([Pp]|[Cc]|[Cc][Mm][Dd]|[Xx]|[Cc][Oo][Dd][Ee])=[A-Za-z0-9+/%_-]*(d2hvYW1p|dob2Fta|3aG9hbW|aG9zdG5hbW|hvc3RuYW1l|ob3N0bmFtZ|aXBjb25maW|lwY29uZmln|pcGNvbmZpZ|c3lzdGVtaW5mb|N5c3RlbWluZm|zeXN0ZW1pbmZv|dGFza2xpc3|Rhc2tsaXN0|0YXNrbGlzd|bmV0IHVzZX|5ldCB1c2Vy|uZXQgdXNlc|bmV0IGxvY2FsZ3JvdX|5ldCBsb2NhbGdyb3Vw|uZXQgbG9jYWxncm91c|cG93ZXJzaGVsb|Bvd2Vyc2hlbG|wb3dlcnNoZWxs|Y2VydHV0aW|NlcnR1dGls|jZXJ0dXRpb|Y21kIC9j|NtZCAvY|jbWQgL2|Y21kLmV4Z|NtZC5leG|jbWQuZXhl)'
+  status_ok:
+    sc-status: 200
+  header:
+    - cs-x-c|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+    - cs-x-cmd|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+  condition: ((code and exec and status_inline) or (page and param and status_ok) or (page and param_b64cmd and status_ok) or header)
+falsepositives:
+  - See the base rules
+level: medium
+---
+title: AIA-05 Command-Bearing Request That Is Not A 03w Secret Request (Correlation Input)
+id: a8f2c6d4-5e19-4b7a-9d03-1f6e8b2c7a95
+name: aia05_command_nosecret
+status: experimental
+description: >
+  review 2: aia05_command_request minus the aia03w_web_secret_code predicate (code + secret token + 200), so
+  the mixed secret+command correlations (aia03w_mixed_corroborated / aia05_mixed_corroborated) need two DIFFERENT
+  requests: one request carrying both never corroborates itself. Correlation input only.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  status_inline:
+    sc-status:
+      - 200
+      - 500
+  page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  param:
+    cs-uri-query|re: '(?i)(^|&)(c|cmd|command|exec|execute|run|shell|sh|x)=([^&]{0,40}(\+|%20|%26|%7c|%3b|%22|%27|%28|%5c|\||;|\(|\\|"|''))?(net(\+|%20)(user|group|localgroup)|type(\+|%20)|cmd(\.exe)?(\+|%20)*(%2F|/)c(\+|%20|&|$)|echo(\+|%20)|(whoami|hostname|ipconfig|systeminfo|tasklist|netstat|nltest|quser|powershell|certutil|dir|ver)((\.|%2e)exe)?(\+|%20|%26|%7c|%3b|%3e|%22|%27|%29|&|\||;|>|"|''|$))'
+  param_b64cmd:
+    # review 3: the encoded command word must sit INSIDE the selected parameter's own value (the base64offset
+    # encodings of the command words, written out so they can be anchored to p= / c= / cmd= / x= / code=)
+    cs-uri-query|re: '(^|&)([Pp]|[Cc]|[Cc][Mm][Dd]|[Xx]|[Cc][Oo][Dd][Ee])=[A-Za-z0-9+/%_-]*(d2hvYW1p|dob2Fta|3aG9hbW|aG9zdG5hbW|hvc3RuYW1l|ob3N0bmFtZ|aXBjb25maW|lwY29uZmln|pcGNvbmZpZ|c3lzdGVtaW5mb|N5c3RlbWluZm|zeXN0ZW1pbmZv|dGFza2xpc3|Rhc2tsaXN0|0YXNrbGlzd|bmV0IHVzZX|5ldCB1c2Vy|uZXQgdXNlc|bmV0IGxvY2FsZ3JvdX|5ldCBsb2NhbGdyb3Vw|uZXQgbG9jYWxncm91c|cG93ZXJzaGVsb|Bvd2Vyc2hlbG|wb3dlcnNoZWxs|Y2VydHV0aW|NlcnR1dGls|jZXJ0dXRpb|Y21kIC9j|NtZCAvY|jbWQgL2|Y21kLmV4Z|NtZC5leG|jbWQuZXhl)'
+  status_ok:
+    sc-status: 200
+  header:
+    - cs-x-c|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+    - cs-x-cmd|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+  secret:
+    - cs-uri-stem|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+    - cs-uri-query|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+  condition: ((code and exec and status_inline) or (page and param and status_ok) or (page and param_b64cmd and status_ok) or header) and not (code and secret and status_ok)
+falsepositives:
+  - See the base rules
+level: medium
+---
+title: AIA-05 Web Shell Corroborated By A Secret Request - Command And Secret Code From One Client
+id: 7b4e0c2a-91d6-4f3b-b8e5-0d2a6c9f1e47
+name: aia05_mixed_corroborated
+status: experimental
+description: >
+  review 2 (SPEC: secret- and command-bearing requests count TOGETHER): a command-bearing request
+  (aia05_command_nosecret) and a DIFFERENT 03w secret-code request (aia03w_secret_request) from the same client within a sliding
+  30 min = High AIA-05 (aia03w_mixed_corroborated raises the same pair as High AIA-03w). Web-only: block + page.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+correlation:
+  type: temporal
+  rules:
+    - aia05_command_nosecret
+    - aia03w_secret_request
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+level: high
+---
+title: AIA-05 Request That Is Both Command-Bearing And A 03w Secret Request (Correlation Input)
+id: 3c6e9a17-4d2b-4f80-a5e1-8b7d20c4f936
+name: aia05_both_request
+status: experimental
+description: >
+  review 3: a request that matches BOTH the AIA-05 command-bearing union (aia05_command_request) and the 03w
+  secret-code predicate (code + secret token + 200). Together with aia03w_secret_nocommand (secret-only) and
+  aia05_command_nosecret (command-only) the three inputs are DISJOINT, so a temporal correlation over two of them always
+  counts two DIFFERENT requests while each request keeps the behaviours it matched. Correlation input only.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+logsource:
+  category: webserver
+detection:
+  code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  status_inline:
+    sc-status:
+      - 200
+      - 500
+  page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  param:
+    cs-uri-query|re: '(?i)(^|&)(c|cmd|command|exec|execute|run|shell|sh|x)=([^&]{0,40}(\+|%20|%26|%7c|%3b|%22|%27|%28|%5c|\||;|\(|\\|"|''))?(net(\+|%20)(user|group|localgroup)|type(\+|%20)|cmd(\.exe)?(\+|%20)*(%2F|/)c(\+|%20|&|$)|echo(\+|%20)|(whoami|hostname|ipconfig|systeminfo|tasklist|netstat|nltest|quser|powershell|certutil|dir|ver)((\.|%2e)exe)?(\+|%20|%26|%7c|%3b|%3e|%22|%27|%29|&|\||;|>|"|''|$))'
+  param_b64cmd:
+    # review 3: the encoded command word must sit INSIDE the selected parameter's own value (the base64offset
+    # encodings of the command words, written out so they can be anchored to p= / c= / cmd= / x= / code=)
+    cs-uri-query|re: '(^|&)([Pp]|[Cc]|[Cc][Mm][Dd]|[Xx]|[Cc][Oo][Dd][Ee])=[A-Za-z0-9+/%_-]*(d2hvYW1p|dob2Fta|3aG9hbW|aG9zdG5hbW|hvc3RuYW1l|ob3N0bmFtZ|aXBjb25maW|lwY29uZmln|pcGNvbmZpZ|c3lzdGVtaW5mb|N5c3RlbWluZm|zeXN0ZW1pbmZv|dGFza2xpc3|Rhc2tsaXN0|0YXNrbGlzd|bmV0IHVzZX|5ldCB1c2Vy|uZXQgdXNlc|bmV0IGxvY2FsZ3JvdX|5ldCBsb2NhbGdyb3Vw|uZXQgbG9jYWxncm91c|cG93ZXJzaGVsb|Bvd2Vyc2hlbG|wb3dlcnNoZWxs|Y2VydHV0aW|NlcnR1dGls|jZXJ0dXRpb|Y21kIC9j|NtZCAvY|jbWQgL2|Y21kLmV4Z|NtZC5leG|jbWQuZXhl)'
+  status_ok:
+    sc-status: 200
+  header:
+    - cs-x-c|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+    - cs-x-cmd|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+  secret:
+    - cs-uri-stem|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+    - cs-uri-query|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+  condition: ((code and exec and status_inline) or (page and param and status_ok) or (page and param_b64cmd and status_ok) or header) and (code and secret and status_ok)
+falsepositives:
+  - See the base rules
+level: medium
+---
+title: AIA-03 Secret-Code Request That Carries No Command (Correlation Input)
+id: 9e1b5f30-2a7c-4d68-b4f9-6c0d83a2e517
+name: aia03w_secret_nocommand
+status: experimental
+description: >
+  review 3: the 03w secret-code predicate (code + secret token + 200) WITHOUT any AIA-05 command-bearing shape:
+  a secret-only request. Disjoint from aia05_both_request and aia05_command_nosecret. Correlation input only.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.credential-access
+  - attack.t1552.001
+  - aia.03
+logsource:
+  category: webserver
+detection:
+  code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  status_inline:
+    sc-status:
+      - 200
+      - 500
+  page:
+    cs-uri-stem|re: '(?i)\.(aspx|ashx|asmx|asp|cshtml|php\d?|jsp|jspx|cfm)$'
+  param:
+    cs-uri-query|re: '(?i)(^|&)(c|cmd|command|exec|execute|run|shell|sh|x)=([^&]{0,40}(\+|%20|%26|%7c|%3b|%22|%27|%28|%5c|\||;|\(|\\|"|''))?(net(\+|%20)(user|group|localgroup)|type(\+|%20)|cmd(\.exe)?(\+|%20)*(%2F|/)c(\+|%20|&|$)|echo(\+|%20)|(whoami|hostname|ipconfig|systeminfo|tasklist|netstat|nltest|quser|powershell|certutil|dir|ver)((\.|%2e)exe)?(\+|%20|%26|%7c|%3b|%3e|%22|%27|%29|&|\||;|>|"|''|$))'
+  param_b64cmd:
+    # review 3: the encoded command word must sit INSIDE the selected parameter's own value (the base64offset
+    # encodings of the command words, written out so they can be anchored to p= / c= / cmd= / x= / code=)
+    cs-uri-query|re: '(^|&)([Pp]|[Cc]|[Cc][Mm][Dd]|[Xx]|[Cc][Oo][Dd][Ee])=[A-Za-z0-9+/%_-]*(d2hvYW1p|dob2Fta|3aG9hbW|aG9zdG5hbW|hvc3RuYW1l|ob3N0bmFtZ|aXBjb25maW|lwY29uZmln|pcGNvbmZpZ|c3lzdGVtaW5mb|N5c3RlbWluZm|zeXN0ZW1pbmZv|dGFza2xpc3|Rhc2tsaXN0|0YXNrbGlzd|bmV0IHVzZX|5ldCB1c2Vy|uZXQgdXNlc|bmV0IGxvY2FsZ3JvdX|5ldCBsb2NhbGdyb3Vw|uZXQgbG9jYWxncm91c|cG93ZXJzaGVsb|Bvd2Vyc2hlbG|wb3dlcnNoZWxs|Y2VydHV0aW|NlcnR1dGls|jZXJ0dXRpb|Y21kIC9j|NtZCAvY|jbWQgL2|Y21kLmV4Z|NtZC5leG|jbWQuZXhl)'
+  status_ok:
+    sc-status: 200
+  header:
+    - cs-x-c|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+    - cs-x-cmd|re: '(?i)(^|[\s+&|;"''`(\\])(net(\s|\+)+user|dir(\s|\+)|type(\s|\+)|cmd(\.exe)?(\s|\+)*/c|echo(\s|\+)|(whoami|hostname|ipconfig|systeminfo|powershell|certutil)(\.exe)?([\s+&|;"''`)>]|$))'
+  secret:
+    - cs-uri-stem|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+    - cs-uri-query|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+  condition: (code and secret and status_ok) and not ((code and exec and status_inline) or (page and param and status_ok) or (page and param_b64cmd and status_ok) or header)
+falsepositives:
+  - See aia03w_web_secret_code
+level: medium
+---
+title: AIA-05 Web Shell Corroborated - A Command+Secret Request And A Different Secret-Only Request From One Client
+id: 6a3f0d84-1e5b-4c27-9d96-e2b71c058fa3
+name: aia05_both_plus_secret
+status: experimental
+description: >
+  review 3 (the missing mixed case): one request that carries a command AND reads secrets (aia05_both_request)
+  plus a DIFFERENT secret-only request (aia03w_secret_nocommand) from the same client in a sliding 30 min = two distinct
+  qualifying requests, one of them command-bearing: High AIA-05 (SPEC corroboration). The other cases are covered by
+  aia05_corroborated (2+ command-bearing: command-only or both) and aia05_mixed_corroborated (command-only + any 03w
+  request). The inputs are disjoint, so one request never corroborates itself. Web-only: block + page.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.execution
+  - attack.t1505.003
+  - aia.05
+correlation:
+  type: temporal
+  rules:
+    - aia05_both_request
+    - aia03w_secret_nocommand
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+level: high

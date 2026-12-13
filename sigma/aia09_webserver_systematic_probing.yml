@@ -1,0 +1,110 @@
+title: AIA-09 Client Error Response (Probe Base Event)
+id: 66bd07f8-e442-4381-af50-acf883ce414e
+name: aia09_client_error
+status: experimental
+description: Base event for AIA-09 - any 4xx answer. Not useful alone; consumed by the value_count correlation.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.t1595.003
+  - aia.09
+logsource:
+  category: webserver
+detection:
+  selection:
+    sc-status:
+      - 400
+      - 401
+      - 403
+      - 404
+      - 405
+      - 406
+  condition: selection
+falsepositives:
+  - Everything; correlation only
+level: informational
+---
+title: AIA-09 Many Distinct Paths Answered 4xx In 5 Minutes
+id: d85de853-ef05-41da-a89d-e78375c7f167
+name: aia09_probe_burst
+status: experimental
+description: >
+  One client gets 4xx answers for 50 or more distinct paths within 5 minutes (wordlist / application walk). The SPEC's
+  ">= 80% 4xx" and "low-variance gaps" conditions are not expressible in Sigma; the analyzer and native KQL apply them.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.t1595.003
+  - aia.09
+correlation:
+  type: value_count
+  rules:
+    - aia09_client_error
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 5m
+  condition:
+    field: cs-uri-stem
+    gte: 50
+level: low
+---
+title: AIA-09 Exploit-Like Path Answered 200
+id: b338c7c3-e39f-4784-b0d9-a9b30913ba05
+name: aia09_exploit_like_200
+status: experimental
+description: Follow-up event for AIA-09 - a 200 on a backup/config/archive file, a script in an upload folder, or an exploit-shaped path.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.collection
+  - attack.t1190
+  - aia.09
+logsource:
+  category: webserver
+detection:
+  selection_status:
+    sc-status: 200
+  selection_path:
+    - cs-uri-stem|re: '(?i)\.(bak|old|orig|config|sql|zip|7z|rar|inc|asa|mdb|hiv|pfx|key|env)$'
+    - cs-uri-stem|re: '(?i)/(attach|upload|files?|media|temp|tmp)[^/]*/[^/]+\.(aspx|ashx|asmx|asp|jsp|jspx|php)$'
+    - cs-uri-stem|contains:
+        - '__ctrl'
+        - 'End+Sub'
+        - '/WinSxS/'
+  filter_site_root:
+    # the site root / default page answers 200 to any query string: never a follow-up
+    cs-uri-stem:
+      - '/'
+      - '/default.aspx'
+      - '/index.html'
+  condition: all of selection_* and not filter_site_root
+falsepositives:
+  - Sites that publish .zip downloads (allowlist those paths)
+level: low
+---
+title: AIA-09 Systematic Probing Followed By An Exploit-Like 200
+id: 38301ae1-095b-4603-aaba-effe64098eb6
+status: experimental
+description: >
+  Probe burst (50+ distinct 4xx paths in 5 min) and then, within 30 min, a 200 on an exploit-like path from the same
+  client. Chains a correlation into a temporal_ordered correlation; check that your backend supports chaining. AIA-09.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - attack.t1595.003
+  - aia.09
+correlation:
+  type: temporal_ordered
+  rules:
+    - aia09_probe_burst
+    - aia09_exploit_like_200
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+level: medium

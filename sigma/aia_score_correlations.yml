@@ -1,0 +1,80 @@
+title: AIA Score - Exploit Tempo Then Web Shell From One Client (Agent Intrusion Likely)
+id: 31546407-671c-4df3-bf60-d8679bc28d2d
+status: experimental
+description: >
+  Approximates the AIA agent score band ">= 60, agent intrusion likely" for the strongest web-log pair: AIA-07 at agent
+  tempo followed by AIA-05 web-shell use from the same client within 30 min. Sigma cannot sum weights; the analyzer and
+  native KQL/LogScale score queries implement the full score. Needs the rule names from the other files in this folder
+  (convert the folder as one collection).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - attack.t1505.003
+  - aia.score
+correlation:
+  type: temporal_ordered
+  generate: true   # referenced rules also alert on their own (High/Medium web detections)
+  rules:
+    - aia07_tempo
+    - aia05_inline_code_exec
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+level: critical
+---
+title: AIA Score - Injected Code Reached Then Command Execution From One Client
+id: 1ff40cda-32f7-4607-9b4b-031aeb33fa65
+status: experimental
+description: >
+  Verify-then-execute: an AIA-08 web-view hit (marker page compiled, 200/500) followed by AIA-05 command execution
+  from the same client within 30 min (score 60).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.initial-access
+  - attack.execution
+  - attack.t1190
+  - aia.score
+correlation:
+  type: temporal_ordered
+  generate: true   # referenced rules also alert on their own (High/Medium web detections)
+  rules:
+    - aia08w_code_reached
+    - aia05_inline_code_exec
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 30m
+level: critical
+---
+title: AIA Score - LLM Endpoint Probe And Web Shell From One Client
+id: 96f19ae0-ef5b-40df-a749-cf8fddca9fe4
+status: experimental
+description: >
+  AIA-10 LLM-endpoint probing and AIA-05 command-parameter shell use from the same client inside 60 min (Sigma temporal
+  needs every listed rule, so clone this rule with aia05_inline_code_exec / aia05_param_b64_command for the other
+  shells; review 1: no longer the path-only upload-folder rule, which is a hunting signal) - the recon checklist of an
+  agent-driven intrusion (the 2026-10 case probed /v1/models 24 min before its first shell request). Wider than the
+  30-min score window on purpose. Weight sum 45 = "agent activity"; triage as High because of AIA-05.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.persistence
+  - attack.t1595.002
+  - attack.t1505.003
+  - aia.score
+correlation:
+  type: temporal
+  generate: true   # referenced rules also alert on their own (High/Medium web detections)
+  rules:
+    - aia10_llm_probe
+    - aia05_param_command
+  group-by:
+    - c-ip
+    - s-ip
+  timespan: 60m
+level: high

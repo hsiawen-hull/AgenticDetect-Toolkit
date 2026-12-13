@@ -1,0 +1,59 @@
+title: AIA-13 Agent Or Tool User-Agent On An Exploit-Like Request (Booster)
+id: 5efe8bcd-c86d-432a-945b-188ff5495f6f
+name: aia13_agent_ua
+status: experimental
+description: >
+  Tool or agent user-agent (python-httpx/aiohttp/requests, Go-http-client, curl, bare "Mozilla/5.0", empty UA, or a
+  tool name such as "(NemesIIS)", "-poc", "Killworld") on an exploit-shaped or LLM-endpoint request. BOOSTER ONLY:
+  never alert on it alone - most agents in observed intrusions used full browser UAs, and UAs are trivially
+  spoofed. Use it to raise the score of a client that already matched AIA-05/07/09/10. AIA-13.
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.reconnaissance
+  - attack.t1595
+  - aia.13
+logsource:
+  category: webserver
+detection:
+  selection_ua_exact:
+    cs-user-agent:
+      - 'Mozilla/5.0'
+      - '-'
+      - ''
+  selection_ua_prefix:
+    cs-user-agent|startswith:
+      - 'python-httpx/'
+      - 'python-requests/'
+      - 'python-urllib'
+      - 'aiohttp/'
+      - 'Go-http-client/'
+      - 'curl/'
+      - 'Wget/'
+      - 'node-fetch'
+      - 'axios/'
+      - 'okhttp/'
+      - 'libwww-perl'
+  selection_ua_tool:
+    cs-user-agent|contains:
+      - 'NemesIIS'
+      - 'nemesiis'
+      - 'Killworld'
+      - '-poc'
+      - 'exploit'
+  selection_target:
+    - cs-uri-stem|contains:
+        - '__ctrl'
+        - 'End+Sub'
+        - '/WinSxS/'
+        - '/.../'
+        - '../'
+        - '..\'
+        - '/v1/models'
+        - '/api/chat'
+        - '/.well-known/ai-plugin.json'
+    - cs-uri-stem|re: '(?i)/(attach|upload|files?|media|temp|tmp)[^/]*/[^/]+\.(aspx|ashx|asmx|asp|jsp|jspx|php)$'
+  condition: 1 of selection_ua_* and selection_target
+falsepositives:
+  - Monitoring and API clients (curl, python) hitting odd paths; this is why it is a booster only
+level: informational

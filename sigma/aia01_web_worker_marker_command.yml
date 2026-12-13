@@ -1,0 +1,72 @@
+title: AIA-01 Web Worker Runs Command Wrapped In Marker Or Sentinel Tokens
+id: a93c4adf-bfa5-4b22-aaa9-6c509c902ad5
+name: aia01_web_worker_marker_command
+status: experimental
+description: >
+  A web worker process (IIS w3wp, PHP, Apache, Tomcat, nginx) starts a shell whose command line wraps the real command
+  in marker or sentinel tokens (echo 5f1c9a2e & cmd & echo 5f1c9a2e, *-END, *:OK, ENDNMSS, __X_DONE__, hex-suffixed
+  sentinels, whoami & echo X & set /a canaries). Ordinary words (echo Converting ... echo Done) do not count. AI agents and exploit kits add these so they can cut the command output out of an HTML response.
+  2026-12-13 (SPEC "High = sequence"): a Medium VERIFY step signal - it never drives a host action on its own; three
+  distinct steps on one host in 60 min = aia_seq_host_sequence (High). Part of the AIA pack (AIA-01).
+references:
+  - https://attack.mitre.org/techniques/T1505/003/
+author: AIA detection pack
+date: 2026-12-12
+modified: 2026-12-13
+tags:
+  - attack.persistence
+  - attack.execution
+  - attack.t1505.003
+  - attack.t1059.003
+  - aia.01
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_parent:
+    ParentImage|endswith:
+      - '\w3wp.exe'
+      - '\php-cgi.exe'
+      - '\php.exe'
+      - '\httpd.exe'
+      - '\nginx.exe'
+      - '\tomcat.exe'
+      - '\tomcat8.exe'
+      - '\tomcat9.exe'
+      - '\tomcat10.exe'
+  selection_marker:
+    # Revised 2026-12-12: only sentinel-like tokens after echo/Write-Output/Write-Host, next to a delimiter
+    # (UPPER/digit/_ token >= 4 chars ending -END/_END/:OK/:FAIL, ...END-<hex>, ENDNMSS, NEMESIIS*, __X_DONE__,
+    # mixed hex >= 4 chars), or 'whoami & echo X & set /a'. Case-sensitive on purpose. The old generic
+    # 'echo X & cmd & echo Y' clause fired on benign batch wrappers (echo Converting & conv.exe & echo Done).
+    CommandLine|re: '\b([Ee][Cc][Hh][Oo]|[Ww][Rr][Ii][Tt][Ee]-([Oo][Uu][Tt][Pp][Uu][Tt]|[Hh][Oo][Ss][Tt]))\s+["'']?([A-Z0-9_][A-Z0-9_-]{3,}(-END|_END|:OK|:FAIL)|[A-Za-z0-9_-]*END-[0-9A-Fa-f]{4,}|ENDNMSS|[Nn][Ee][Mm][Ee][Ss][Ii][Ii][Ss][A-Za-z0-9_:-]*|__[A-Z0-9_]{3,}_(DONE|END|START|BEGIN)__|([0-9A-Fa-f]{2,}([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]*|[0-9A-Fa-f]([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]+|([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]{2,}))["'']?\s*([&;|"'')]|$)|[Ww][Hh][Oo][Aa][Mm][Ii]\s*&\s*[Ee][Cc][Hh][Oo]\s+\S*\s*&\s*[Ss][Ee][Tt]\s+/[Aa]'
+  # review 9: SPEC precedence (one event = one step) - a marker on a line that is also a higher step (KEY .. RECON)
+  # is that step's signal only (aia02_step_* / aia03 / aia04); same filters as aia_seq_in_verify
+  filter_key:
+    CommandLine|re: '(?i)(\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*["'']?(system\.web/machinekey|connectionstrings)|''system\.web''\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+"?)aspnet_regiis(\.exe)?"?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b)'
+  filter_privesc:
+    - CommandLine|re: '(?i)(godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow)'
+    - Image|re: '(?i)[\\/](procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$'
+  filter_persist:
+    CommandLine|re: '(?i)(schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b)'
+  filter_impair:
+    CommandLine|re: '(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete)'
+  filter_download:
+    CommandLine|re: '(?i)(certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://)'
+  filter_decode_dest:
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  filter_decode_verb:
+    CommandLine|re: '(?i)(certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode))'
+  filter_write_dest:
+    CommandLine|re: '(?i)^(([^"''^]|\^.|"[^"]*"|''[^'']*'')*|[^"'']*\s[-/](c|command)\s+"([^"'']|''[^'']*'')*)([-/]decode(hex)?\s+(-f\s+)?("[^"]*"|''[^'']*''|[^\s"'']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&"'']|"[^"]*"|''[^'']*'')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)("[^"]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^"]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)"|''[^'']*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^'']*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx)''|[^\s"''<>|&;]*\\(inetpub|wwwroot|htdocs|webapps|www)\\[^\s"''<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php|jsp|jspx))([\s"'');&|,]|$)'
+  filter_recon:
+    - CommandLine|re: '(?i)(\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b)'
+    - Image|re: '(?i)[\\/](ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$'
+  filter_netrecon:
+    - CommandLine|re: '(?i)(\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp)'
+    - Image|re: '(?i)[\\/](nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$'
+  condition: selection_parent and selection_marker and not (filter_key or filter_privesc or filter_persist or filter_impair or filter_download or (filter_decode_dest and filter_decode_verb) or filter_write_dest or filter_netrecon or filter_recon)
+falsepositives:
+  - 'Not expected: benign wrapper "cmd.exe /c echo Converting & conv.exe in.docx out.pdf & echo Done" must not match (testlab bn11)'
+  - Administrative scripts launched from a web application that echo banner text (rare on servers; baseline in audit mode)
+level: medium

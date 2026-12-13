@@ -1,0 +1,38 @@
+title: AIA-08 Injected Page Code Reached The Compiler (Web View)
+id: 2d429e9a-a7c5-444c-a15d-669e05c95fbb
+name: aia08w_code_reached
+status: experimental
+description: >
+  Web-log view of AIA-08: a request carrying inline page code (End+Sub / __ctrl / #If shapes) was answered 200 or 500,
+  so ASP.NET compiled the injected page (App_Web_* under Temporary ASP.NET Files) and usually ran it: marker probes
+  such as X-Marker or NEMESIIS-RCE. A patched server answers IIS's short 400 instead. Requests whose code executes
+  commands or reads secrets are excluded (AIA-05 / AIA-03 cover them), so the verify-then-execute correlation needs two
+  different requests. Confirms the host is vulnerable and was reached. Added: it separated successful
+  single-shot probes from failed ones. review 1: the code / exec / secret token sets are applied to stem AND
+  query, case-insensitively, with common punctuation encodings (the analyzer's sets).
+author: AIA detection pack
+date: 2026-12-12
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - aia.08
+logsource:
+  category: webserver
+detection:
+  selection_code:
+    - cs-uri-stem|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+    - cs-uri-query|re: '(?i)(end(\+|%20|%2b|\s)+sub|sub(\+|%20|%2b|\s)+new|__ctrl|(#|%23)(if|const)(\+|%20|%2b|\s)|httpcontext|(<|%3c)(%|%25)(@|=|#|\$|:|\+|\s|%20|%2b|%40|%3d|%23|%24|%3a)|runat(=|%3d)|response(\.|%2e)write|system(\.|%2e)(io|diagnostics|net|web|reflection)(\.|%2e))'
+  selection_status:
+    sc-status:
+      - 200
+      - 500
+  filter_exec:
+    - cs-uri-stem|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+    - cs-uri-query|re: '(?i)(wscript(\.|%2e)shell|process(\.|%2e)start|processstartinfo|(\.|%2e)exec(\(|%28)|writeallbytes|writealltext|appendalltext|readalltext|readallbytes|file(\.|%2e)(delete|copy|move)(\(|%28)|response(\.|%2e)writefile|transmitfile|webclient|downloadfile|downloadstring|frombase64string|request(\.|%2e)headers(\(|%28)|mappath|appdomainapppath|directory(\.|%2e)(getfiles|getdirectories|enumerate)|cmd((\.|%2e)exe)?(\+|%20|%2b|\s)*(/|%2f)c|powershell)'
+  filter_secret:
+    - cs-uri-stem|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+    - cs-uri-query|re: '(?i)(machinekey|validationkey|decryptionkey|connectionstrings|web(\.|%2e)config)'
+  condition: all of selection_* and not 1 of filter_*
+falsepositives:
+  - Authorized patch-verification tools that send a benign marker payload (allowlist their egress)
+level: medium
