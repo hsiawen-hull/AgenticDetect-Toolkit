@@ -1,5 +1,7 @@
 # CrowdStrike Falcon
 
+> **New here? Start with [QUICKSTART.md](QUICKSTART.md)**: a plain, step-by-step walkthrough that is safe to follow in production.
+
 ## The effective workflow
 
 **Next-Gen SIEM / LogScale is the focal point.** Falcon endpoint telemetry and IIS logs flow into it, because a host
