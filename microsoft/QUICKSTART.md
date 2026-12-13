@@ -25,7 +25,23 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
 - **Licences:** Defender for Endpoint P2 (or Defender for Servers P2) on the IIS servers, and a Sentinel workspace.
   Sentinel onboarded to the unified Microsoft Defender portal makes notifications simpler.
 - **Pilot servers:** pick two or three internet-facing IIS servers that are **not** critical (class C or D in
-  step 3). **Not Exchange servers:** Exchange runs on IIS and normally starts many programs from the web server, so
+  step 3). To list the IIS servers Defender sees, run this read-only search in Defender **Advanced hunting**, with a
+  short window and within the capacity budget (it may also list developer PCs running IIS: those are never pilot hosts,
+  and the pilot filter in step 5 keeps them out):
+
+  ```kusto
+  DeviceProcessEvents
+  | where Timestamp > ago(1d)
+  | where FileName =~ "w3wp.exe"
+  | extend AppPool = extract(@'-ap "([^"]+)"', 1, ProcessCommandLine)
+  | summarize LastSeen = max(Timestamp), AppPools = make_set(AppPool, 30) by DeviceName, DeviceId
+  | join kind=leftouter (DeviceInfo | where Timestamp > ago(1d)
+      | summarize arg_max(Timestamp, PublicIP, OSPlatform, MachineGroup) by DeviceId) on DeviceId
+  | project DeviceName, PublicIP, OSPlatform, MachineGroup, AppPools, LastSeen
+  | order by DeviceName asc
+  ```
+
+  **Not Exchange servers:** Exchange runs on IIS and normally starts many programs from the web server, so
   it is noisy for these rules.
 - **Reverse proxy or load balancer in front?** Ask the server or network owner whether anything in front of the IIS
   servers (proxy, load balancer, firewall VIP, CDN) rewrites the client address, and list every such address. If your IIS servers are published through a proxy, load balancer or
@@ -222,7 +238,8 @@ current row, not just the new ones, or classes and scanner entries disappear. Ch
 
 ## Step 4: Run the rules as searches first
 
-**Add the same final pilot filter you'll use in step 5** (inputs stay unfiltered), so the results show the pilot
+**Search only the five rules this guide covers** (the four starter rules in step 5 plus `AIA-SEQ`); other rules need
+their own documented and tested pilot scope first (see step 5). **Add the same final pilot filter you'll use in step 5** (inputs stay unfiltered), so the results show the pilot
 rule's likely volume. For `AIA-SEQ`, which runs only as a search for now, review the results of each search run by
 hand (see step 5). **Fill in the placeholders first** (see "Placeholders first" in step 5), with the same values you'll use in the
 enabled rule, so the search tests the same thing. Only search with rules whose prerequisites you have: their tables (step 2) and their watchlists (step 3; for
@@ -231,8 +248,10 @@ example `AIA-11` also needs `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`). Each Senti
 copy every indented line, without `query: |-` itself, and stop at the next line that isn't indented (the next
 setting, such as `entityMappings:`). Run it in the workspace's **Logs**: in the Azure portal, open your **Log
 Analytics workspace → Logs** (this works whether or not Sentinel is onboarded to the unified Defender portal, where the
-Sentinel menu has no Logs page). Prefer this over Defender **Advanced hunting**: there, Defender tables use `Timestamp`
-instead of `TimeGenerated`, and a blank line ends the query, so a copied query can silently run only in part.
+Sentinel menu has no Logs page). In a unified-portal tenant, Defender **Advanced hunting** can also run these
+queries (`TimeGenerated` on `Device*` tables has been seen to work there), but check first: run
+`DeviceInfo | where TimeGenerated > ago(1h) | take 1`, and if it errors, use the Azure portal route. In Advanced hunting
+a **blank line ends the query**, so remove blank lines from a copied query or it can silently run only in part.
 
 - **Before the first search,** get the workspace owner's agreement on a capacity budget
   ([PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md) step 2). Run one query at a time, at a quiet time, and note how
@@ -272,11 +291,29 @@ this quickstart.)
 How:
 - **NRT rules:** Analytics → Create → **NRT query rule**.
 - **Scheduled rules:** Analytics → Create → **Scheduled query rule**, using the frequency and lookback from the file.
-- **Placeholders first.** Rule queries contain placeholders such as `__AIA_WEBROOT_1__` (extra site-root folders) or
+- **Placeholders first.** To see which folders your pilot servers' web server writes pages into (candidates for
+  `__AIA_WEBROOT_n__`, or for `__AIA_EXCLUDE_CMS_FOLDER_n__` if a CMS writes them legitimately), run this read-only
+  search in Defender Advanced hunting:
+
+  ```kusto
+  DeviceFileEvents
+  | where Timestamp > ago(7d)
+  | where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")
+  | where InitiatingProcessFileName =~ "w3wp.exe"
+  | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asax|ascx|cshtml|vbhtml|php|jsp)$"
+  | where FolderPath !has @"\Temporary ASP.NET Files\"
+  | summarize Writes = count(), Files = dcount(FileName), Example = take_any(FileName), LastWrite = max(Timestamp)
+      by DeviceName, FolderPath
+  | order by Writes desc
+  | take 200
+  ```
+
+  A folder with regular page writes is either a CMS doing its job (an exclusion candidate, after you've confirmed it)
+  or something to investigate. Don't exclude a folder just because it appears here.
+  Rule queries contain placeholders such as `__AIA_WEBROOT_1__` (extra site-root folders) or
   `__AIA_EXCLUDE_CMS_FOLDER_1__` (folders a CMS legitimately writes pages into); `AIA-04a` and `AIA-SEQ` use them; the rule file's header explains each one. Fill them in with your
   own values: if your pilot servers' site roots aren't the default `inetpub` paths, `AIA-04a` silently misses page
-  writes there. Even then, one part of `AIA-04a` (pages written by a downloader or decoder) only checks the default
-  roots: on servers with custom site roots, treat that part as a known gap.
+  writes there.
 
   In both kinds of placeholder, **write every backslash twice**, for different reasons: `__AIA_EXCLUDE_CMS_FOLDER_n__`
   sits in an ordinary KQL string, where a backslash starts an escape, and `__AIA_WEBROOT_n__` sits in a regular
