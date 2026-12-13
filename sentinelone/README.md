@@ -1,5 +1,7 @@
 # SentinelOne
 
+> **New here? Start with [QUICKSTART.md](QUICKSTART.md)**: a plain, step-by-step walkthrough that is safe to follow in production.
+
 ## The effective workflow
 
 **SentinelOne sees the server; your SIEM is the focal point for the full kill chain.** SentinelOne records what
