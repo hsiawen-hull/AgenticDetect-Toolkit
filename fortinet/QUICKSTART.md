@@ -521,7 +521,8 @@ Simulation for this step.
 - **Review every pilot incident (the `AIA-` incidents from your pilot rules) for a few weeks.** Expect content
   systems and deployments that write pages, and admin tools.
   Exclude them narrowly, **in the new pilot rules only** (for example `<APPWRITE>` or `<DEPLOYID>` in `AIA-04a`,
-  written and tested as in step 4; scanner addresses in `AIA-Allowlist`). Clear each pilot incident with a reason; leave every other incident to its owner. Never add
+  written and tested as in step 4; scanner addresses in `AIA-Allowlist`). Investigate each pilot incident first, and clear it (with a reason) only once it's confirmed benign; escalate anything
+  that isn't; leave every other incident to its owner. Never add
   exclusions to existing rules, FortiEDR exclusions, policies or playbooks. The
   [agent tuning guide](../docs/TUNING-WITH-AN-AGENT.md) shows how to do this safely.
 - **Widen the scope** (more servers, then the remaining rules, then the `<LINEAGE-JOIN>` form of `AIA-03a`) one step
