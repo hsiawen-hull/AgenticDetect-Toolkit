@@ -6,8 +6,8 @@
 ## 0.1.0-test - 2026-12-13
 
 First **test release**, for the Microsoft web stack (Windows Server, IIS, ASP.NET / .NET Framework). **Move into
-testing before going live:** run everything in a lab or non-production environment first, with automated responses
-off. Use it in production, or turn on blocking, kill, quarantine or isolation, only after you have validated it in
+testing before going live:** run everything in a lab, a non-production environment or a watch-only production pilot
+(docs/PRODUCTION-PILOT.md) first, with automated responses off. Use it in production, or turn on blocking, kill, quarantine or isolation, only after you have validated it in
 your own environment. Every platform ships in **Audit** mode.
 
 - **docs/:** `SPEC.md` (current-state specification: behaviour catalogue, step model, cross-platform rules, host
