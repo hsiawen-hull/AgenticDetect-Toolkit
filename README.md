@@ -17,7 +17,7 @@ to what the server is.
 
 | Vendor | Products | Folder |
 |---|---|---|
-| Microsoft | Defender XDR, Sentinel | [microsoft/](microsoft/) |
+| Microsoft | Defender XDR, Sentinel | [microsoft/](microsoft/) · [quickstart](microsoft/QUICKSTART.md) |
 | CrowdStrike | Falcon custom IOA, Fusion, LogScale | [crowdstrike/](crowdstrike/) |
 | Fortinet | FortiEDR, FortiSIEM, FortiGate | [fortinet/](fortinet/) |
 | SentinelOne | Singularity (STAR rules) | [sentinelone/](sentinelone/) |
