@@ -3,6 +3,9 @@
 Detection and response for AI-agent-driven intrusions against Windows Server / IIS / ASP.NET web servers, built on
 **Microsoft Defender XDR** and **Microsoft Sentinel**.
 
+> **New here? Start with [QUICKSTART.md](QUICKSTART.md)**: a plain, step-by-step walkthrough that is safe to follow in
+> production.
+
 ## The effective workflow
 
 **Sentinel is the focal point.** Endpoint and web-server evidence flow into it, because a host kill chain is only
