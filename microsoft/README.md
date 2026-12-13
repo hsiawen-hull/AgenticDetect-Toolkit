@@ -93,6 +93,23 @@ testing. Defender's own detections don't depend on it.
 | **[Defender XDR](defender/)** | Sees what happens **on the web server** and can contain it. | **Advanced hunting** custom detection rules (continuous and scheduled); **device groups and tags** for asset classes; native **response actions** (isolate device, collect investigation package, quarantine file) after validation; built-in **email notifications** |
 | **[Sentinel](sentinel/)** | **Connects endpoint, web and firewall evidence into one host kill chain** and routes incidents by asset class. | **Analytics rules** (NRT and scheduled); **watchlists** for asset classes, allowlists and rollout mode; **automation rules** to tag and route; an optional **playbook** for firewall blocking, disabled by default |
 
+### Known limits
+
+- **Activity entirely inside the web server process.** Some NemesIIS exploitation runs .NET code inside `w3wp.exe`
+  without starting a process. Page writes are normally visible as Defender file events where Defender for Endpoint is deployed and reporting, but a key read done purely in
+  process shows only as suspicious IIS requests. That is request evidence, not proof of execution. Such a host can
+  stay at **Medium** in Sentinel, because High needs at least one step seen by Defender. Treat a Medium with
+  key-bearing requests (AIA-03w) as urgent and investigate by hand.
+- **Defender's own automatic attack disruption** is a separate Microsoft feature. It can contain devices and users
+  on its own, outside this toolkit's asset tiers, and the toolkit's "never automatically" rule for classes A and B
+  does not govern it. Review how it is configured in your tenant and what Microsoft documents about it, and decide
+  separately whether that is acceptable for identity and critical servers. See
+  [automatic attack disruption](https://learn.microsoft.com/en-us/defender-xdr/automatic-attack-disruption).
+- **Slow operations.** The post-exploit steps of the host kill chain must fall within 60 minutes (a targeted
+  fingerprint may come up to 24 hours earlier, and a proven key read is High on its own). An operator who spreads the
+  post-exploit steps over many hours raises separate Medium alerts instead of one High; review repeated Mediums on the
+  same server together.
+
 Defender ships in two response variants, a strict default and an optional near-real-time variant. Sentinel and
 Defender share the same asset classes, so both platforms respond consistently. All thresholds still need validation
 in your own environment.
