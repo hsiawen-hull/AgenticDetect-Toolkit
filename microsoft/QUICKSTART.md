@@ -22,11 +22,14 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
 
 ## Step 1: Check what you have (no changes)
 
+- **Agree a capacity budget first.** Before running **any** query in the workspace (including the checks in this
+  guide), agree with the workspace owner how much searching is acceptable, and keep every check to the pilot servers
+  and a short time range.
 - **Licences:** Defender for Endpoint P2 (or Defender for Servers P2) on the IIS servers, and a Sentinel workspace.
   Sentinel onboarded to the unified Microsoft Defender portal makes notifications simpler.
 - **Pilot servers:** pick two or three internet-facing IIS servers that are **not** critical (class C or D in
-  step 3). To list the IIS servers Defender sees, run this read-only search in Defender **Advanced hunting**, with a
-  short window and within the capacity budget (it may also list developer PCs running IIS: those are never pilot hosts,
+  step 3). To list the IIS servers Defender sees (optional; the server owners' own list is fine), run this read-only search in
+  Defender **Advanced hunting**, with a short window and only once the capacity budget above is agreed (it may also list developer PCs running IIS: those are never pilot hosts,
   and the pilot filter in step 5 keeps them out):
 
   ```kusto
@@ -58,18 +61,18 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
   W3CIISLog
   | where TimeGenerated > ago(1d)
   | where tolower(Computer) in ("web-pilot01.corp.example", "web-pilot02.corp.example")   // exactly as Computer shows them
-  | summarize Requests = count() by Computer, cIP
+  | extend Src = replace_string(cIP, "::ffff:", "")
+  | where Src != "::1" and not(Src startswith "127.")   // leave out the server's own local calls (health checks)
+  | summarize Requests = count() by Computer, cIP = Src
   | summarize Total = sum(Requests), arg_max(Requests, cIP) by Computer
   | extend TopSharePercent = round(100.0 * Requests / Total, 1)
   ```
 
-  No rows means the names didn't match or no logs arrived: the check is inconclusive, not clear. A high share is a
+  Loopback (`127.x`, `::1`) is left out: that's the server calling itself, for example a local health check, not a
+  proxy. No rows means the names didn't match or no logs arrived: the check is inconclusive, not clear. A high share is a
   strong hint of a proxy, but a low share doesn't clear one (there may be several proxy addresses, or a public one),
   so the owner's answer decides.
 - **Your scanners:** note the IP addresses of your vulnerability scanners and any contracted scanning vendor.
-- **Agree a capacity budget first.** Before running **any** query in the workspace (including the checks in this
-  guide), agree with the workspace owner how much searching is acceptable, and keep every check to the pilot servers
-  and a short time range.
 - **What already acts on alerts or pages people.** Ask the owner of each to confirm, in writing, that it **cannot act
   on or page for** new alerts and incidents from this pack. Check broad conditions too: rules that match on severity,
   on any new incident, or on all alerts, not only names starting with `AIA-`. Look at:
@@ -143,6 +146,11 @@ requests that may have reached code inside the web server without starting a pro
 
    No rows means the names didn't match or the data isn't arriving: check with the server or connector owner. Quiet
    tables (certificate info, logon failures, firewall) don't need recent rows; they only need to exist.
+
+   **If the `Device*` tables aren't streamed** (an `AIA-05`-only Sentinel pilot), check only `W3CIISLog` here, and
+   verify server names in `W3CIISLog` only. Run the endpoint checks (the `DeviceProcessEvents` and `DeviceInfo`
+   queries in this guide) in Defender Advanced hunting instead, and only if you use the optional Defender detections
+   in step 6.
 
 ## Step 3: Add the watchlists
 
@@ -270,7 +278,9 @@ a **blank line ends the query**, so remove blank lines from a copied query or it
 > 10,000 characters of query. `AIA-SEQ` (the attack-chain rule) and `AIA-14` are longer than that **even without their
 > comments**, so they **can't be created as analytics rules yet**: run them only as searches (step 4) until a fix
 > release splits them. `AIA-05`, `AIA-03b` and `AIA-07` fit only once you **delete the lines that start with `//`**
-> (comment lines) from the copied query; deleting comment lines doesn't change what the rule does.
+> (comment lines) from the copied query; deleting comment lines doesn't change what the rule does. Your filled-in
+> placeholders and the pilot filter also count, so check the **final** query's length before saving it (the rule
+> wizard refuses anything over the limit); if it's still too long, leave that rule as a search.
 
 Start with the four that matter most and are quietest:
 
@@ -292,7 +302,7 @@ How:
 - **NRT rules:** Analytics → Create → **NRT query rule**.
 - **Scheduled rules:** Analytics → Create → **Scheduled query rule**, using the frequency and lookback from the file.
 - **Placeholders first.** To see which folders your pilot servers' web server writes pages into (candidates for
-  `__AIA_WEBROOT_n__`, or for `__AIA_EXCLUDE_CMS_FOLDER_n__` if a CMS writes them legitimately), run this read-only
+  `__AIA_WEBROOT_n__`), run this read-only
   search in Defender Advanced hunting:
 
   ```kusto
@@ -308,21 +318,20 @@ How:
   | take 200
   ```
 
-  A folder with regular page writes is either a CMS doing its job (an exclusion candidate, after you've confirmed it)
+  A folder with regular page writes is either a CMS doing its job (note it; CMS exclusions wait for the fix release)
   or something to investigate. Don't exclude a folder just because it appears here.
   Rule queries contain placeholders such as `__AIA_WEBROOT_1__` (extra site-root folders) or
   `__AIA_EXCLUDE_CMS_FOLDER_1__` (folders a CMS legitimately writes pages into); `AIA-04a` and `AIA-SEQ` use them; the rule file's header explains each one. Fill them in with your
   own values: if your pilot servers' site roots aren't the default `inetpub` paths, `AIA-04a` silently misses page
   writes there.
 
-  In both kinds of placeholder, **write every backslash twice**, for different reasons: `__AIA_EXCLUDE_CMS_FOLDER_n__`
-  sits in an ordinary KQL string, where a backslash starts an escape, and `__AIA_WEBROOT_n__` sits in a regular
-  expression. So a CMS folder `D:\Sites\Portal\uploads\` becomes `D:\\Sites\\Portal\\uploads\\` there. The rule uses KQL `has_any`, which matches whole terms
-  rather than a literal piece of text, so test it both ways with a search: it must match files in the intended folder,
-  and must **not** match a neighbouring folder (for example `uploads2` or `uploads-old`). If you can't get both
-  results, leave the exclusion out and accept the alerts. For a web root, the regular expression also needs every
+  **Leave `__AIA_EXCLUDE_CMS_FOLDER_n__` as it is for now** (unused, it matches nothing): the rule matches it by whole
+  words rather than by an exact folder, so an exclusion could also silence alerts in other folders. A fix release will
+  change that; until then, accept the CMS's alerts and review them. For a web root, write every backslash twice, and the regular expression also needs every
   **regex special character** in the path escaped with a backslash (`.` `(` `)` `[` `]` `+` `$` `^` and so on), on top
-  of the doubled backslashes, and it must be tested against the intended folder and a neighbouring one. A site root `D:\Sites\Portal\` becomes
+  of the doubled backslashes, and it must be tested against the intended folder and a neighbouring one. Even with
+  the web root added, one part of `AIA-04a` may still miss some page writes in a custom site root until the fix
+  release: treat `AIA-04a`'s coverage of custom roots as partial. A site root `D:\Sites\Portal\` becomes
   `D:\\Sites\\Portal\\` in place of `__AIA_WEBROOT_1__`. Check it with a search before enabling the rule:
 
   ```kusto
@@ -428,7 +437,8 @@ For each one:
    and placeholders. All three of these detections are **Continuous (NRT)**; use whatever frequency the header states,
    and count its recurring load in the budget.
 2. **Fill in its placeholders**, so you test the query you'll enable:
-   - web-root folders and approved writer exclusions (for example `AIA-04a`), written as described in step 5;
+   - web-root folders (for example `AIA-04a`), written as described in step 5. **Leave the CMS / approved-writer
+     exclusion placeholders unchanged**, as in step 5;
    - `__aia_allow_host_n__`: Defender can't read Sentinel watchlists, so the `Host` entries of your `AIA_Allowlist`
      are typed in here, as **lower-case short names** (`cms01`, not `CMS01.corp.example`). Leave an unused one as it
      is (it matches nothing). Without them, hosts you allowlisted in Sentinel still alert in Defender. If your pilot servers' site roots aren't the default
@@ -447,7 +457,8 @@ Don't move devices into new device groups: that can change their protection and 
 
 - **Review every alert for a few weeks.** Expect apps that start other programs (PDF and report generators,
   diagnostic pages) and content systems that write pages. Exclude them narrowly, **in the new
-  pilot rules only**. Never add exclusions to existing Defender policies, AV/ASR exclusions, device groups or other
+  pilot rules only**, and not through the CMS-folder exclusion placeholders until the fix release changes how they
+  match. Never add exclusions to existing Defender policies, AV/ASR exclusions, device groups or other
   rules. The [agent tuning guide](../docs/TUNING-WITH-AN-AGENT.md) shows how to do this safely.
 - **Widen the scope** (more servers, then the remaining rules) one step at a time, repeating the step 1 checks and
   the capacity check each time.
