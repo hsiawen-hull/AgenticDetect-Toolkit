@@ -28,7 +28,7 @@ to what the server is.
 | Microsoft | Defender XDR, Sentinel | [microsoft/](microsoft/) · [quickstart](microsoft/QUICKSTART.md) |
 | CrowdStrike | Falcon custom IOA, Fusion, LogScale | [crowdstrike/](crowdstrike/) · [quickstart](crowdstrike/QUICKSTART.md) |
 | Fortinet | FortiEDR, FortiSIEM, FortiGate | [fortinet/](fortinet/) · [quickstart](fortinet/QUICKSTART.md) |
-| SentinelOne | Singularity (STAR rules) | [sentinelone/](sentinelone/) |
+| SentinelOne | Singularity (STAR rules) | [sentinelone/](sentinelone/) · [quickstart](sentinelone/QUICKSTART.md) |
 | Any SIEM | Sigma rules | [sigma/](sigma/) |
 | No SIEM | Python analyzer for raw IIS and firewall logs | [analyzer/](analyzer/) |
 
