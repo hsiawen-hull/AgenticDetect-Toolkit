@@ -160,7 +160,11 @@ Notes:
 - **Web-only rules never contain a host** (SPEC, review 1): a High web detection blocks the client IP and pages;
   isolation / kill needs EDR evidence or a human.
 - **What a district may automate from these rules (review 3).** Sigma itself acts on nothing; the district's SIEM
-  does. Notify on every level except informational. **Automated IP block** only from a High or Medium webserver /
+  does. Notify on every level except informational. **Role hosting = alert only (design decision 2026-12-13): automate
+  nothing - no block, hold, kill, quarantine or containment - for an alert whose target (any alias: `cs-host`, `s-ip`,
+  the endpoint host) has an inventory Role holding the whole role `hosting` (`;`-separated, any case)** (shared / student web hosting: users upload
+  and run code; coursework `shell_exec` looks like a web shell), whatever the mode or class; notify and page only, and
+  revoke an active block whose target became hosting. **Automated IP block** only from a High or Medium webserver /
   firewall rule, and only when the SIEM has computed `block_ok` for the alert: exactly one candidate (`c-ip`, or the
   trusted-proxy client), a **public unicast** address (reject loopback, link-local, multicast, reserved, documentation,
   CGNAT, private and missing), not a proxy / load balancer / own server / allowlisted address, and every targeted host
@@ -381,3 +385,11 @@ process_creation has no grandparent: `w3wp -> cmd -> aspnet_regiis` is KEY PROVE
 join; without one it pages through `aia03_key_expression`. `aia_seq_in_key` is unchanged.
 
 **Known limits (residual risk, documented):** a printed key string inside a larger script (a mixed statement, a here-string, a comment, a double-quoted `$x.ValidationKey`) still matches KEY EXPRESSION and still counts as **one KEY step** in AIA-SEQ. A sequence High also needs two other distinct steps on the same host within 60 min, at least one EDR-seen; the KEY step alone never acts.
+
+## Role hosting = alert only (design decision 2026-12-13)
+
+The district automation guidance ("What a district may automate") now says: automate nothing for an alert whose target
+has an inventory Role containing `hosting` (shared / student web hosting servers), in any mode or class; the rules
+themselves are unchanged. Test lab S17 (`action_model/sigma.yaml` `hosting_cap`).
+
+**Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).
