@@ -108,6 +108,17 @@ If your filter box wants escaped backslashes, double every `\`.
   person who releases an automated block (any class; § 6 of `aia_response_fortisiem.md`) adds the address to
   `AIA-Released`, and that address is **notify-only from then on** (old or replayed evidence can never re-block it;
   genuinely newer evidence notifies, and a person re-blocks or removes it from `AIA-Released` after reviewing it).
+  **Role hosting block address (review 4, 2026-12-13).** Every `[block]` copy also carries
+  `AND NOT srcIpAddr IN Group:AIA-Hosting-Addresses` (`AIA-11o [block]`: `destIpAddr`): the address about to be blocked is
+  resolved through every inventory alias, not only the incident's affected host. `AIA-Hosting-Addresses` (Resources →
+  Networks / IP watch list) = every **address** key of `aia_hosting_keys.csv` (`../../crowdstrike/gen_hosting_keys.py`: the alias
+  closure over all inventory rows), re-imported with every inventory change, and it always holds the marker address
+  `192.0.0.170/32` (IETF-reserved, never an attacker). **Role hosting server address (review 21, 2026-12-13).**
+  Every web `[block]` copy (grouped by `srcIpAddr, hostName, destIpAddr`, <ONECLASS>) also carries
+  `AND NOT destIpAddr IN Group:AIA-Hosting-Addresses`: the incident's own server address, so a hosting server logged
+  under a virtual host name that the CMDB does not know (the Affected Items exclusion resolves `hostName` only) is
+  still alert only. **If the list cannot be kept in step, or the marker is missing, no
+  `[block]` copy may carry `[R]` / `[D]` (block nothing, notify only)** - § 2 / § 7 of `aia_response_fortisiem.md`.
   `AIA-Proxies` = your reverse proxies, load balancers, CDN / WAF egress and NAT addresses; `AIA-Proxied-Sites` = IIS
   hosts whose `c-ip` is a proxy (unless your IIS parser puts a **verified** X-Forwarded-For client into `srcIpAddr`
   from a trusted proxy only, tested end to end). Only the `[block]` copies get `[R]`; the plain rule notifies. An

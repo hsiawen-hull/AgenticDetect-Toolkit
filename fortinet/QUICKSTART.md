@@ -177,6 +177,11 @@ Leave the other groups the response files describe (`AIA-Class-A`, `-B`, `-E`, `
 `AIA-Class-Not-*`, `AIA-Internal-Nets`, `AIA-Non-Public`, `AIA-Released`, `AIA-Block-Hold`, `AIA-QZ-Dest` …) for later:
 they serve the response stages, which come after DEPLOY's tests.
 
+**Shared or student web servers** (users upload and run their own code) get the role `hosting`: in the later rollout
+they go into the CMDB group `AIA-Hosting` (and, with FortiEDR, the Collector Group `AIA-Hosting`), which means
+**alert only, never any automated action**, whatever their class. For the pilot, just write them down; nothing acts on
+any server in the pilot anyway.
+
 **Check each group** after creating it: open it and confirm every member, with no example or test entries left. Later,
 to change members, edit them one by one and check again. If you ever fill a group by importing a file (check in your
 console whether your version can), treat the file as the **complete** list: keep it as your master copy, because an

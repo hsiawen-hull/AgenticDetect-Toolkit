@@ -164,6 +164,34 @@ FortiEDR's own detections keep their existing handling, and set only the cells b
 - **File quarantine** (matrix A–D High): FortiEDR documents none (only Delete file): not available; a person handles
   the dropped page.
 - Contain-light = the optional AIA-03 Terminate on; isolation is a person's decision. Full = + isolation on C/D/E.
+- **Role hosting = alert only (design decision 2026-12-13; redesigned after review 8 - never weaken existing protection).**
+  A shared / student web hosting server (users upload and run code; coursework calling `shell_exec` looks like a web shell)
+  **stays in its own Collector Group with its own playbook and security policies**: the pack moves nothing, so FortiEDR's
+  own detections and the district's playbook actions on that device are exactly as before. A separate hosting group with
+  a notify-only playbook (the first design) would have switched off isolate / terminate for FortiEDR's OWN detections
+  there - withdrawn.
+  **Trade-off, stated plainly:** FortiEDR cannot cap the AIA actions for chosen devices without touching playbook
+  behaviour - playbooks act on the event's classification per Collector Group (no per-rule or per-device trigger), and
+  the AIA-03 Terminate is a query option that cannot be scoped. So the pack picks the option that never changes existing
+  protection: **FortiEDR: keep AIA actions off district-wide while any hosting device exists.** Concretely, in a district
+  with any Role `hosting` device: the `AIA-03` query is saved with Classification **Suspicious** (not Malicious) and its
+  Terminate Process unticked, in every mode - so no AIA query can reach a playbook's Malicious (isolation) column and no
+  AIA query terminates anything, on any device. Every AIA query still raises its event (severity / notifications
+  unchanged). AIA containment on C/D/E then comes only from the optional FortiSIEM isolate remediation (§ 5), which is
+  scoped per device and **never** runs for a host in CMDB `AIA-Hosting`. FortiEDR's own Malicious events and the
+  district's playbook actions are untouched everywhere.
+  **Trigger Playbook Actions OFF under the cap (review 16).** A district's own playbook may act on Suspicious too (its
+  Suspicious column is the district's, not the pack's), and every AIA query is Suspicious or Malicious, so while any Role
+  hosting device exists **every AIA scheduled query is saved with Trigger Playbook Actions unticked**, in every mode: an
+  AIA event then reaches no playbook on any device (no isolate, terminate, block or any other playbook action), while the
+  district's playbooks keep acting on FortiEDR's OWN detections exactly as before. **Notifications then come from
+  FortiSIEM**, not from the playbook (the playbook's email and Send Syslog no longer run for AIA events): FortiSIEM
+  collects the AIA query events through its FortiEDR integration and its class notification policies mail / page as for
+  every other AIA incident **[ASSUMPTION: your FortiSIEM receives FortiEDR security events without a playbook syslog
+  action - e.g. the FortiEDR API event collection. Test before relying on it: with the trigger unticked, run the AIA-01
+  test command on a lab device and confirm the FortiSIEM incident and its mail. If it does not arrive, AIA FortiEDR events
+  are visible only in the FortiEDR Event Viewer: do not enable the cap's trigger-off on that tenant until a notification
+  path is in place - escalate]**.
 
 ## 5. AIA-SEQ High → FortiEDR isolation
 
@@ -178,7 +206,8 @@ The sequence incident is raised by **FortiSIEM** (`AIA-SEQ High: 3 distinct step
    your version, or the district adds one through its FortiEDR API integration - not verified; shipped disabled].** If
    enabled, it runs **only** from the `AIA-SEQ` incident, **only** in Full, **only** when the incident's host resolves to
    exactly one CMDB class among **C, D, E** (`<ONECLASS>`, `../fortisiem/aia_rules_fortisiem.md` Conventions; a
-   conflicted, untagged or A/B host = notify only), and it records the action in the incident (who, what, why, undo).
+   conflicted, untagged or A/B host = notify only), **never** for a host in CMDB `AIA-Hosting` (Role hosting = alert only,
+   2026-12-13), and it records the action in the incident (who, what, why, undo).
    Keep it off if the FortiEDR events reach FortiSIEM with the syslog arrival time instead of the activity time (the
    FortiSIEM rule's [ASSUMPTION]): a 15-min query schedule could then join steps more than 60 min apart.
 
@@ -191,6 +220,8 @@ The sequence incident is raised by **FortiSIEM** (`AIA-SEQ High: 3 distinct step
   FortiEDR integration, app name `enSilo`; 6514/TCP recommended). FortiEDR Cloud may send from any egress IP of its
   cluster: allow-list them. Syslog configured in both the Hoster view and the organization sends two copies.
 - FortiSIEM's Notification Policies route the AIA-SEQ / AIA-03 incidents by CMDB class (`../fortisiem/README.md`).
+- **Under the hosting cap (review 16): FortiSIEM is the notification path for every AIA FortiEDR event** - the AIA
+  queries run with Trigger Playbook Actions unticked, so the playbook notifications above no longer run for them (§ 4).
 - No webhooks, no custom connector scripts (SPEC: native notifications only).
 
 ## 7. What FortiEDR can't do natively (SPEC gaps)
@@ -335,3 +366,12 @@ FortiSIEM sliding window is exact. Test lab: atk63 / atk64 now reach `AIA-SEQ` a
 before the fix), atk65 (only 3-step set spans 65 min) stays Medium. Incident guidance: AIA-03 (Malicious, KEY PROVEN) =
 key compromise, rotate; AIA-03s (Suspicious, KEY EXPRESSION / SEARCH approximation) = verify, rotate when confirmed or
 unresolved.
+
+## Role hosting = alert only (design decision 2026-12-13)
+
+Hosting devices stay in their own Collector Group and playbook (existing protection unchanged). FortiEDR cannot cap AIA
+actions per device, so while any hosting device exists the AIA actions are off district-wide: `AIA-03` saved as
+**Suspicious** with Terminate unticked (§4); AIA containment only through the FortiSIEM remediation, which excludes CMDB
+`AIA-Hosting` (§5). Detections unchanged. Test lab S17 (district-wide cap).
+
+**Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).

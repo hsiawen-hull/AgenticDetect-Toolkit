@@ -125,6 +125,14 @@ end
     with a **positive, single** class B, C or D membership, checked against the CMDB / inventory when the address is
     added. Class A, untagged, ambiguously classified and **conflicted** destinations are never in it: they sit behind
     `AIA-Inbound-Web-LogOnly` (entry 1 `action pass`, no quarantine; class A may use the request-drop form below).
+    **Role hosting (design decision 2026-12-13):** a shared / student web hosting server (CMDB `AIA-Hosting`, inventory Role
+    `hosting`) is **never** in `AIA-QZ-Dest`, whatever its class: it sits behind `AIA-Inbound-Web-LogOnly` (log only, no
+    quarantine, no request drop - no automated network action of any kind). The daily conflict report also lists any
+    `AIA-QZ-Dest` member that is in `AIA-Hosting` (a stop, like a conflict).
+    **Quarantine sources (review 4):** the address the sensor would quarantine is the SOURCE; a hosting server's own
+    address (any alias: `AIA-Hosting-Addresses`, generated from the inventory alias closure) must never be quarantined, so
+    it is on the sensor's exempt list together with `AIA-Allowlist` and `AIA-Non-Public`. Without a maintained
+    `AIA-Hosting-Addresses` (marker `192.0.0.170/32` present) entry 1 of the quarantining policy stays `action pass`.
   - **Change procedure (the check at action time):** the group is the classification the FortiGate acts on, so a
     server is removed from `AIA-QZ-Dest` **before** its class changes and re-added only after the new single class
     is verified, **and every quarantine already created for traffic to it is revalidated** (review 5: removing

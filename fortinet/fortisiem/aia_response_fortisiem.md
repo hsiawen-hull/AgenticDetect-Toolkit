@@ -17,6 +17,7 @@ checked against Fortinet documentation.
 | `AIA-Class-E` | endpoints | workstation groups |
 | `AIA-Servers` | union of A–D (used by AIA-11o / 11n / 12) | nested groups: **positive A–D membership only**, never "everything not in E" |
 | `AIA-Class-Conflict` | conflicting memberships (review 2) | devices in more than one class group, moved here from the daily conflict report; excluded from every action policy |
+| `AIA-Hosting` | **Role hosting** (design decision 2026-12-13): shared / student web hosting servers, alert only | devices whose inventory Role contains `hosting`. Not a class: the device **also** stays in its one class group (notification routing and severity unchanged). **Excluded from every action policy** (`AIA-NP-*-Block`: `[R]` / `[D]`), from the optional FortiEDR isolate remediation (`../fortiedr/README.md` § 5) and from `AIA-QZ-Dest` (`../fortigate/fortigate_t0.md`) |
 | `AIA-Class-All`, `AIA-Class-Not-A` … `AIA-Class-Not-D` | rule-side class resolution (review 7) | nested groups only: `All` = A-E + `AIA-Class-Conflict`; `Not-X` = the four other class groups + `AIA-Class-Conflict`. Used by `<ONECLASS>` (`aia_rules_fortisiem.md` Conventions): a `[block]` copy matches only when the target's host name and every destination address, combined, are exactly one class A-D (or both untagged = B) |
 
 **Membership is mutually exclusive; any conflict fails closed (reviews 1 and 2).** A device belongs to exactly
@@ -206,7 +207,19 @@ credential if confirmed or unresolved" in the email body; **AIA-03a** (KEY PROVE
 machineKey and every connection-string credential" (review 12).
 
 Every action policy names **exactly one class** in Affected Items and excludes the other four class groups **and**
-`AIA-Class-Conflict` (§ 1). "Excl. others" below means exactly that. Without exclude support, the action columns
+`AIA-Class-Conflict` (§ 1). "Excl. others" below means exactly that. **Since 2026-12-13 (design decision: Role hosting =
+alert only) every `AIA-NP-*-Block` policy also excludes `AIA-Hosting`**: an incident on a shared / student web hosting
+server reaches its class's notification policies (email / page, unchanged severity) and **no** `[R]` / `[D]` or containment
+trigger, in every mode and class. **Outbound (review 2026-12-13):** the `AIA-11o [block]` incident's host is the
+**source** server, so `[D]` (block the listed remote address) is never run for a hosting source - blocking the remote cuts
+that server's own traffic. Keep every alias of a hosting server (each name and address the CMDB knows, old names
+included) in `AIA-Hosting`, so the exclusion holds whichever alias an incident carries.
+**Block address (review 4):** the policy exclusion covers the incident's affected host only, so every `[block]`
+copy also refuses a block **address** (`srcIpAddr`; `[D]`: `destIpAddr`) in `AIA-Hosting-Addresses` - every address of
+every inventory alias of a hosting server, generated from the inventory alias closure (`aia_rules_fortisiem.md`,
+Conventions). A hosting server's public address seen as the remote party of an incident on ANOTHER host is never blocked.
+**No resolution, no block:** if `AIA-Hosting-Addresses` is not maintained from the generated list (or its marker
+`192.0.0.170/32` is missing), the `AIA-NP-*-Block` policies carry no `[R]` / `[D]` in any mode (notification only). Without exclude support, the action columns
 below are empty in every mode (§ 1, review 3).
 
 | Policy | Rules | Affected items | Audit | Contain-light / Full |
@@ -308,6 +321,11 @@ combined) against the current CMDB groups and revoke when:
 - the targets are now class E only;
 - a quarantine (expiring) block has a target that is now class A, untagged, or no longer in `AIA-QZ-Dest`;
 - an `AIA-Block-Hold` member's target is no longer exactly class A (the hold exists only for class A);
+- **Role hosting (review 6):** any stored target is now in `AIA-Hosting` (every alias re-resolved), **or the blocked
+  address itself** is now in `AIA-Hosting-Addresses` - revoke (an `AIA-Block-Hold` member included: a hold never outlives
+  the role);
+- `AIA-Hosting-Addresses` is empty or its marker `192.0.0.170/32` is missing - revoke **every** AIA block (the role
+  cannot be resolved: fail closed);
 - the block has no recorded target (cannot be revalidated).
 Revoke = FortiGate **Quarantine Monitor → delete** (or `diagnose user quarantine delete src4 <ip>` / `POST
 /api/v2/monitor/user/banned/clear_users`) for the quarantine; **Remediate Incident → Unblock** (or delete the member and
