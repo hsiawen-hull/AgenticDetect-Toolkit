@@ -1,5 +1,8 @@
 # Rules guide: what each Microsoft rule means
 
+**Project:** [AgenticDetect-Toolkit on GitHub](https://github.com/hsiawen-hull/AgenticDetect-Toolkit)
+(https://github.com/hsiawen-hull/AgenticDetect-Toolkit), test release v0.1.1-test.
+
 A plain-language guide to the Microsoft rules in this pack: the Sentinel analytics rules in
 [microsoft/sentinel/rules/](../microsoft/sentinel/rules/) and the Defender XDR custom detections in
 [microsoft/defender/aia_custom_detections.kql](../microsoft/defender/aia_custom_detections.kql). It is written for
@@ -13,6 +16,65 @@ own folder with its own README. The meaning of an ID is the same everywhere; wha
 > [quickstart](../microsoft/QUICKSTART.md)), every rule only raises alerts. Never tick a response action, never change
 > an existing protection policy, device group, exclusion or automation rule because of an alert. Containment during a
 > pilot is a decision a person makes, following [DEPLOY.md](DEPLOY.md) section 7.
+
+## What this project is for
+
+**The problem.** Attackers now run intrusions with AI agents. An agent can probe a web server, exploit it, check that
+the exploit worked, drop a web shell, steal the server's keys and set up persistence on its own, often within minutes
+and without waiting for a person. Public reporting on AI-assisted intrusions against web servers in
+December 2026 describes whole chains finishing in about 90 seconds. Single alerts arrive too fast and too fragmented for
+an analyst to piece together in time, and the attacker's address often changes between steps.
+
+**The approach.** AgenticDetect-Toolkit treats an intrusion as a **chain of steps on one server** rather than a pile of
+unrelated alerts:
+
+- Each rule recognises one kind of step an agent takes (probing the server, running a first command, looking around,
+  writing a web page, decoding or downloading tools, escalating, persisting, switching off defences, reading the
+  server's secret keys).
+- A single step is typically a **Medium**-confidence signal for an analyst (a few rules are Low; on platforms that can see
+  the asset class at alert time, identity and class-conflict servers get their severity raised one level, so route
+  notifications by both severity and asset class or group rather than relying on severity alone).
+- The main **High** paths are: **three different steps on the same server**, at least one seen by the endpoint
+  security tool, with the post-exploit steps inside a 60-minute window (one targeted probe of that server can count
+  from up to 24 hours earlier); and the web server
+  running the key tool in a way the pack treats as **key compromise** (KEY PROVEN). In the Microsoft rules, some other alerts are
+  also High without ever acting on the server (other platforms differ; see their folders). Examples, not a complete
+  list: a PowerShell key read pages but
+  never acts on its own (it can still count
+  as one step in a three-step chain), and web-log evidence confirmed by repeated requests
+  can page and, outside Audit mode and when eligible, block the attacker's address, but never isolate or stop
+  anything on the server; the agent score at 60 or more and a class-conflict alert are High for triage only. Section 2 has the
+  details.
+- Response follows **what the server is**: after validation, lower-impact servers can be isolated automatically;
+  identity and critical servers are **never isolated automatically** (a person decides), though narrower validated
+  actions such as stopping one process can apply to them outside Audit mode, as the
+  [response matrix](RESPONSE-MATRIX.md) sets out.
+
+**Built on the tools districts already own.** The rules are written natively for Microsoft Defender XDR and
+Sentinel, CrowdStrike Falcon, Fortinet (FortiSIEM, FortiEDR, FortiGate) and SentinelOne, with Sigma rules for other
+SIEMs and a small analyzer for sites without one. Each platform's version is adapted to what that product can see:
+endpoint-only tools can't see web requests, so the full chain that joins web-server logs with endpoint evidence runs
+in the SIEMs (Sentinel, CrowdStrike Next-Gen SIEM / LogScale, FortiSIEM). It does need the right data flowing: endpoint
+telemetry from the web servers (essential: endpoint evidence is what any automated host containment rests on; some
+platforms also have their own inline prevention for single steps) and their IIS logs; each vendor folder lists what to onboard. This is independent community work, not
+affiliated with or endorsed by any vendor. It has been tested against synthetic scenarios and rule emulations, and not every
+rule has been tested in a live tenant yet: platform field names and behaviour marked as assumptions in the rule files must be checked in
+your own environment.
+
+**Where it comes from.** The rules grew out of the CCC Security Center's own work on AI-driven attacks: incident
+response on AI-assisted intrusions against IIS / ASP.NET servers (case details stay confidential), the public
+[NemesIIS-Project](https://github.com/hsiawen-hull/NemesIIS-Project) hunts and IOCs, and the
+[ARTEX research](https://cccsecuritycenter.org/artex_blocklist.html) into exposed AI attack consoles. Public reporting
+from other researchers describes the same pattern (see the repo README's "Related work").
+
+**Who it is for and how it is used.** Districts and other defenders deploy it in their own tenants. It is a **test
+release**: rules ship watch-only, are tried first as searches and then in a small pilot, and only add detections:
+they must never weaken existing protection or act automatically while you test. The first release covers the
+Microsoft web stack (Windows Server, IIS, ASP.NET); other stacks are in progress.
+
+**What this guide does.** It explains, in plain words, what each Microsoft rule looks for, why that step matters in an
+AI-driven intrusion, what the rule ignores, the data it needs, how severe its alerts are, what to do first when it
+fires, and where it is blind. The full technical definition is in [SPEC.md](SPEC.md).
 
 ## 1. Words you will see
 
