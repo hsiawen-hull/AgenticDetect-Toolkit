@@ -6,6 +6,8 @@ An LLM-driven agent can exploit a web server, drop a web shell, steal keys and p
 toolkit follows each server's kill chain across the security platforms defenders already run, and responds according
 to what the server is.
 
+**What "AIA" means.** Every rule in this toolkit has an ID starting with **AIA**, short for **AI-agent attack**: an intrusion carried out by an AI agent (an LLM-driven attack tool) rather than a person typing commands. AIA-01, AIA-03 and so on are the individual rules; AIA-SEQ is the rule that joins their steps into one attack chain.
+
 > **Status: test release v0.1.1-test (2026-12-13).** Rules, the analyzer and the synthetic test lab are
 > published for testing. **Move into testing before going live:** run everything in a lab, a non-production
 > environment, or a **production pilot in Audit mode** (watch-only, a small pilot group, every automated action off;
