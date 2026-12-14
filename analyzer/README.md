@@ -343,3 +343,30 @@ Design decisions 2026-12-13 (SPEC "Host kill chain + per-host windows"):
 SPEC "Cross-platform rules": the KEY tiers (KEY PROVEN = the `aspnet_regiis.exe` image; KEY EXPRESSION =
 page only) concern EDR process events. The analyzer reads web and firewall logs only (AIA-03w: injected page code that ran,
 IP block + page, never a host action), so nothing changes here; selftest OK.
+
+## Role hosting = alert only (design decision 2026-12-13, v0.19.0)
+
+`assets.csv` column `Role` (optional): a targeted host whose Role holds the whole role `hosting` (`;`-separated, trimmed, any case, any row of the
+host, aliases resolved: shared / student web hosting servers) gets **no block, no hold and no block candidate** in any
+mode or class; the source is still scored and reported with its behaviours and confidence, `response.hosting = true`,
+`no_block_reason = "hosting: alert only"`. An active block whose target becomes hosting is revoked on the next `analyze`
+run and by `refresh --assets`. Selftest: four new checks in round 4. Test lab S17.
+
+**Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).
+
+Review 8: the NETRECON role exclusion compares each `;`-separated Role value whole (`dc;hosting` is still
+`dc`); adding `hosting` to a row never changes a detection.
+
+Review 10: every parsed address is canonicalised (`canon_ip`: IPv6 compressed, IPv4-mapped -> IPv4) in the
+hosting keys, the targets, the block address and revalidation; selftest +1.
+
+Review 12: `load_roles()` unions the whole Role values of every row and alias of a host (a `dc` row plus a
+`hosting` row is `dc;hosting`); selftest +1.
+
+Review 18: per detection - a detection on a Role hosting target never supports a block, but a source that
+also has a qualifying detection on a non-hosting server is blocked on that evidence; revalidation revokes only when every
+stored target is hosting (or the blocked address is). Selftest +1.
+
+Review 19: blocks rest on per-target evidence. The block decision uses only qualifying non-hosting targets
+(their own score, confidence, class and newest supporting event); every block stores that evidence per target and
+revalidation keeps it only while a non-hosting target still qualifies on its own evidence. Selftest +3.

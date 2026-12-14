@@ -61,7 +61,7 @@ import tempfile
 import urllib.parse
 import zipfile
 
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 UTC = dt.timezone.utc
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -139,6 +139,23 @@ MATRIX = {
 }
 CLASS_RANK = {"A": 5, "B": 4, "C": 3, "D": 2, "E": 1}
 NEVER_AUTOMATIC = "never automatic on any class: disabling accounts, deleting files, wiping"
+
+
+# 2026-12-13 (design decision): inventory Role hosting (shared / student web hosting: users upload and run code; coursework
+# shell_exec looks like a web shell) = ALERT ONLY: no automated host or network action of any kind, any mode / class
+def role_values(v):
+    """review 8 2026-12-13: the Role cell as its set of whole values (split on ';', trimmed, lower case): `dc;hosting` is
+    still `dc` (adding `hosting` to a row never changes a detection)."""
+    return {x.strip().lower() for x in str(v or "").split(";") if x.strip()}
+
+
+def role_is_hosting(v):
+    """review 2026-12-13: the Role cell is split on ';', each role trimmed and compared WHOLE, case-insensitive,
+    to `hosting` (` Hosting ;iis` = hosting; `non-hosting`, `webhosting` = not)."""
+    return any(x.strip().lower() == "hosting" for x in str(v or "").split(";"))
+
+
+HOSTING_ALERT_ONLY = "hosting: alert only"
 
 DEFAULT_INTERNAL_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8",
                          "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"]
@@ -823,25 +840,114 @@ class SourceAcc:
 
 def load_roles(path):
     """2026-12-13: the inventory Role column (scanner / management / dc = never a NETRECON source), keyed by host and IP
-    (lower case). A missing column = no roles."""
+    (lower case). A missing column = no roles. review 12: the whole values of EVERY row of the same host / IP and of
+    its aliases are unioned (a `dc` row plus a separate `hosting` row is `dc;hosting`, never just the last row's role)."""
     out = {}
     if not path:
         return out
+    links, vals = collections.defaultdict(set), collections.defaultdict(set)
     with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
         for row in csv.DictReader(fh):
             r = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-            role = (r.get("role") or "").lower()
-            if role:
-                for k in ("ip", "host"):
-                    if r.get(k):
-                        out[r[k].lower()] = role
+            keys = [r[k].lower() for k in ("ip", "host") if r.get(k)]
+            for k in keys:
+                links[k].update(keys)
+                vals[k] |= role_values(r.get("role"))
+    for k in links:
+        seen, todo = set(), [k]
+        while todo:
+            x = todo.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            todo.extend(links.get(x, ()))
+        union = set().union(*(vals.get(x, set()) for x in seen))
+        if union:
+            out[k] = ";".join(sorted(union))
     return out
+
+
+def _is_ip(v):
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
+def canon_ip(v):
+    """review 10 2026-12-13: one spelling per address - ipaddress's canonical text (lower case, IPv6 compressed), an
+    IPv4-mapped IPv6 address as its IPv4 form (2001:0DB8:0:0:0:0:0:1 -> 2001:db8::1, ::ffff:192.0.2.1 -> 192.0.2.1)."""
+    a = ipaddress.ip_address(v)
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return str(a)
+
+
+def name_keys(v):
+    """review 2026-12-13 (Role hosting resolution, as gen_hosting_keys.py): a host / alias value as its lookup
+    keys - lower case, trailing dot stripped, and a DNS name also as its short name (web1.example.org -> web1); an address is
+    itself."""
+    v = (v or "").strip().lower().rstrip(".")
+    if not v:
+        return []
+    if _is_ip(v):                            # review 3: a real address parse (ipaddress), never a hex-and-dots guess
+        return [canon_ip(v)]                 # review 10: canonical spelling (IPv6 compressed, IPv4-mapped -> IPv4)
+    if "." not in v:
+        return [v]
+    return [v, v.split(".")[0]]
+
+
+def load_hosting(path):
+    """2026-12-13 (design decision): keys (host name / IP, lower case) of every inventory row whose Role is `hosting` (a whole
+    ;-separated role, any case, whatever its Class), plus every alias of them (rows sharing a Host or an IP), so a Role on
+    the IP row reaches the name and the reverse. Names are normalised and linked full <-> short (name_keys). A missing Role
+    column = no hosting hosts."""
+    if not path:
+        return frozenset()
+    links, seeds = collections.defaultdict(set), set()
+    with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
+        for row in csv.DictReader(fh):
+            r = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+            keys = [x for k in ("ip", "host") for x in name_keys(r.get(k))]
+            for k in keys:
+                links[k].update(keys)
+            if role_is_hosting(r.get("role")):
+                seeds.update(keys)
+    seen, todo = set(), list(seeds)
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        todo.extend(links.get(x, ()))
+    return frozenset(seen)
+
+
+def load_hosting_from_rows(rows):
+    """Selftest helper: load_hosting() over in-memory rows (dicts with host / ip / role)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Host", "IP", "Class", "Role"])
+        for r in rows:
+            w.writerow([r.get("host", ""), r.get("ip", ""), r.get("class", ""), r.get("role", "")])
+    try:
+        return load_hosting(fh.name)
+    finally:
+        os.unlink(fh.name)
+
+
+def hosting_targets(targets, hosting):
+    """2026-12-13: the targets (alias-joined `name|ip` strings) with any alias in the hosting key set (each alias normalised
+    and also tried as its short name: name_keys)."""
+    return [h for h in targets or [] if any(k in hosting for x in str(h).split(ALIAS_SEP) for k in name_keys(x))]
 
 
 class Analyzer:
     def __init__(self, cfg, opts):
         self.cfg = cfg
         self.opts = opts
+        self.hosting = frozenset()    # 2026-12-13 (design decision): Role hosting keys (alert only)
         self.src = {}
         self.internal_flows = collections.defaultdict(list)   # 2026-12-13: internal src -> [(ts, dst, dport, label)]
         self.roles = {}
@@ -980,7 +1086,7 @@ class Analyzer:
         c = NETRECON
         W5 = c["window_min"] * 60
         for src, flows in self.internal_flows.items():
-            if self.allow.match(src) or self.roles.get(src.lower()) in NETRECON_EXCLUDED_ROLES:
+            if self.allow.match(src) or role_values(self.roles.get(src.lower())) & set(NETRECON_EXCLUDED_ROLES):
                 continue
             flows.sort()
             i, last = 0, None
@@ -1212,6 +1318,7 @@ class Analyzer:
             return base
         ttd30 = ttd60 = None
         best = (-1, None, set(), False, {}, None)
+        best_by_h = {}          # review 19: each target host's own best window (score, confs) - per-target evidence
         for hh in sorted({h for v in hits.values() for _t, h in v}):
             htimes = {b: sorted(t for t, h in v if h == hh) for b, v in hits.items()}
             htimes = {b: v for b, v in htimes.items() if v}
@@ -1232,6 +1339,8 @@ class Analyzer:
                     sc += w["AIA-13"] if "AIA-13" in present else 0
                 if sc > best[0]:
                     best = (sc, t, present, tempo, confs, hh)
+                if sc > best_by_h.get(hh, (-1,))[0]:
+                    best_by_h[hh] = (sc, confs)
                 if sc >= self.cfg["bands"]["activity"] and (ttd30 is None or t < ttd30):
                     ttd30 = t
                 if sc >= self.cfg["bands"]["likely"] and (ttd60 is None or t < ttd60):
@@ -1265,8 +1374,18 @@ class Analyzer:
             if conf_of(b, t, h) not in ("High", "Medium"):
                 return False
             hc = self.asset_class([self.host_names[h]])
+            if hosting_targets([self.host_names[h]], self.hosting):
+                return False             # review 18: a detection on a Role hosting target never supports a block
             return not hc.startswith("conflict:") and hc != "E"
         last_event = max((t for b, v in hits.items() for t, h in v if supports(b, t, h)), default=None)
+        # review 19: per-target qualifying evidence - each target host's own best score / confidence and its newest
+        # SUPPORTING event (hosting targets, Low / booster-only and class E / conflicted targets never support)
+        per_host = {}
+        for hh, (sc_h, confs_h) in best_by_h.items():
+            sup = [t for b, v in hits.items() for t, h in v if h == hh and supports(b, t, h)]
+            core_h = [c for b, c in confs_h.items() if BEHAVIOURS[b][1] != "Booster"]
+            per_host[self.host_names[hh]] = {"score": sc_h, "last_support": max(sup) if sup else None,
+                                             "confidence": max(core_h, key=lambda c: CONF_RANK[c], default=None)}
         # review 4: every behaviour's reported confidence = its highest confidence at any of its OWN hit times
         # (was: the best-window value, else the catalogue value - a lone command request outside the best window was
         # reported as High because AIA-05's catalogue confidence is High)
@@ -1290,6 +1409,7 @@ class Analyzer:
             conf_all[b] = max((conf_of(b, t, h_) for t, h_ in v), key=lambda c: CONF_RANK[c], default=BEHAVIOURS[b][1])
         return {
             "confidences_all": conf_all,
+            "per_host": per_host,
             "last_event": last_event,
             "score": score, "window_end": tend, "present": present, "tempo": tempo, "confidence": conf,
             "confidences": confs,
@@ -1320,13 +1440,48 @@ class Analyzer:
     def respond(self, ip, r, as_of):
         band = band_of(r["score"], self.cfg)
         conf = r["confidence"]
-        cls = self.asset_class(r.get("all_hosts") or r["hosts"])
-        out = {"band": band, "confidence": conf, "asset_class": cls, "matrix_actions": [], "mode": self.opts.mode,
+        hosted = hosting_targets(r.get("all_hosts") or r["hosts"], self.hosting)
+        # review 18 (per detection): the class / block decision rests only on the NON-hosting targets; detections on a
+        # Role hosting target never support a block (supports() drops them from last_event)
+        nonhost = [h for h in (r.get("all_hosts") or r["hosts"]) if h not in hosted]
+        # review 19: the ACTION decision (score, confidence, class, supporting time) rests on qualifying NON-hosting
+        # evidence only - each target's own best window and newest supporting event; the source-wide score / confidence
+        # stay for detection and reporting. (No hosting target = the same evidence as source-wide.)
+        ev = {h: e for h, e in (r.get("per_host") or {}).items() if h not in hosted and e.get("last_support") is not None}
+        aconf, bscore, blast = conf, r["score"], r.get("last_event")
+        if hosted:
+            nonhost = sorted(ev)
+            bscore = max((e["score"] for e in ev.values()), default=0)
+            aconf = max((e["confidence"] for e in ev.values() if e.get("confidence")), key=lambda c: CONF_RANK[c],
+                        default=None)
+            blast = max((e["last_support"] for e in ev.values()), default=None)
+        cls = self.asset_class(nonhost or r.get("all_hosts") or r["hosts"])
+        # review 20: detection / reporting / paging keep the class of EVERY target (a class A target stays class A when it
+        # is also hosting); `action_class` (the non-hosting targets) drives the block decision only
+        report_cls = self.asset_class(r.get("all_hosts") or r["hosts"])
+        out = {"band": band, "confidence": conf, "asset_class": report_cls, "action_class": cls, "matrix_actions": [],
+               "mode": self.opts.mode,
                "recommended_now": [], "block": False, "block_candidate": False, "block_expiry_utc": None,
                "notes": []}
         if not conf:
             out["notes"].append("boosters only: no response")
             out["no_block_reason"] = "boosters only"
+            return out
+        if hosted:
+            out["hosting_targets"] = hosted[:5]
+            out["notes"].append("%s for Role hosting target(s) %s: their detections never support a block" % (
+                HOSTING_ALERT_ONLY, ", ".join(hosted[:3])))
+        if hosted and (not nonhost or blast is None or not aconf):
+            # 2026-12-13 (design decision): a targeted host with inventory Role hosting = alert only, whatever the mode or class:
+            # no block (EDL or hold), no candidate, no host action. Detection, confidence and score are unchanged.
+            # review 18: only when no detection on a NON-hosting target independently supports a block
+            out["hosting"] = True
+            out["matrix_actions"] = ["notify (%s: no automated action of any kind)" % HOSTING_ALERT_ONLY]
+            out["recommended_now"] = ["%s: targeted host(s) %s have inventory Role hosting (shared / student web "
+                                      "hosting) - no block, kill, quarantine or isolation is automated; a person decides"
+                                      % (HOSTING_ALERT_ONLY, ", ".join(hosted[:3])), NEVER_AUTOMATIC]
+            out["notes"].append("%s (Role hosting on %s)" % (HOSTING_ALERT_ONLY, ", ".join(hosted[:3])))
+            out["no_block_reason"] = HOSTING_ALERT_ONLY
             return out
         if cls.startswith("conflict:"):
             # review 2 (SPEC rule 4): conflicting class membership of ANY combination fails closed
@@ -1338,7 +1493,7 @@ class Analyzer:
             out["notes"].append("asset class conflict %s: fail closed (notify only)" % cls[9:])
             out["no_block_reason"] = "asset class conflict %s" % cls[9:]
             return out
-        acts = MATRIX[cls][conf]
+        acts = MATRIX[cls][aconf]
         out["matrix_actions"] = acts
         wants_block = any("block source IP" in x for x in acts)
         if "AIA-14" in (r.get("present") or ()) or "AIA-14" in (r.get("hits") or {}):
@@ -1354,6 +1509,10 @@ class Analyzer:
         # (documentation, CGNAT, private, multicast, reserved, link-local, loopback and missing are all rejected)
         odd = not public_unicast(ip, self.lab_public)
         ours = ip.lower() in self.assets
+        if hosting_targets([ip], self.hosting):
+            # review 2026-12-13: a hosting server's own address as the source = never blocked (alert only)
+            ours = True
+            out["notes"].append("%s: the source address is a Role hosting server" % HOSTING_ALERT_ONLY)
         proxy = ip in self.opts.trusted_proxy
         unattributed = ip.startswith("xff-unattributed")
         if unattributed:
@@ -1372,14 +1531,22 @@ class Analyzer:
         if internal:
             out["notes"].append("internal/private source: not blockable at the edge; if this is a reverse proxy or "
                                 "SNAT address, log X-Forwarded-For and re-run with --xff-field")
-        if r["score"] < self.cfg["block"]["min_score"]:
-            out["notes"].append("score %d below block.min_score %d: triage only" % (r["score"],
+        if bscore < self.cfg["block"]["min_score"]:
+            out["notes"].append("score %d below block.min_score %d: triage only" % (bscore,
                                                                                    self.cfg["block"]["min_score"]))
         block_ok = False
-        block_ok = bool(wants_block and not allow and not internal and r["score"] >= self.cfg["block"]["min_score"])
-        if block_ok and conf == "Low":
+        block_ok = bool(wants_block and not allow and not internal and bscore >= self.cfg["block"]["min_score"])
+        if block_ok and aconf == "Low":
             block_ok = False                    # review 3: Low (e.g. inbound AIA-11 alone) never blocks
-        last = r.get("last_event")
+        last = blast
+        # review 19: the qualifying evidence PER TARGET, stored with the block for revalidation
+        days_ = self.cfg["block"]["expiry_days"]
+        out["block_evidence"] = {h: {"class": self.asset_class([h]), "confidence": e.get("confidence"),
+                                     "score": e["score"], "last_utc": iso_ts(e["last_support"]),
+                                     "expiry_utc": "never" if self.asset_class([h]) == "A" else
+                                     iso(dt.datetime.fromtimestamp(e["last_support"], UTC) + dt.timedelta(days=days_))}
+                                 for h, e in ev.items()
+                                 if e.get("confidence") in ("High", "Medium") and e["score"] >= self.cfg["block"]["min_score"]}
         exp_t = None if last is None else dt.datetime.fromtimestamp(last, UTC) + \
             dt.timedelta(days=self.cfg["block"]["expiry_days"])
         if block_ok and last is None:
@@ -1547,6 +1714,7 @@ def run(opts):
     load_list(opts.allowlist, an.allow)
     an.assets = load_assets(opts.assets, cfg["default_asset_class"])
     an.roles = load_roles(opts.assets)
+    an.hosting = load_hosting(opts.assets)
     inputs = []
     for label, text in iter_text_sources(opts.iis or [], opts.member_glob, opts.max_member_mb):
         st = InputStats(label, "iis-w3c")
@@ -1649,8 +1817,10 @@ def build_report(an, results, inputs, as_of, cfg):
         "hosts": an.host_scores(results),
         # actionable (contain-light / full only); empty in audit
         "blocklist": [{"ip": s["ip"], "expiry_utc": s["response"]["block_expiry_utc"], "score": s["score"],
-                       "asset_class": s["response"]["asset_class"], "behaviours": s["behaviours_in_best_window"],
-                       "last_event_utc": s["response"].get("last_event_utc"), "targets": s["all_targeted_hosts"]}
+                       "asset_class": s["response"].get("action_class") or s["response"]["asset_class"],
+                       "behaviours": s["behaviours_in_best_window"],
+                       "last_event_utc": s["response"].get("last_event_utc"), "targets": s["all_targeted_hosts"],
+                       "evidence": s["response"].get("block_evidence") or {}}
                       for s in block],
         # audit only: what contain-light / full WOULD block (never written as a loadable list)
         "audit_block_candidates": [{"ip": s["ip"], "would_expire_utc": s["response"]["block_expiry_utc"],
@@ -1685,7 +1855,8 @@ def write_outputs(rep, opts, an=None):
         revoked = revalidate_state(state, an.assets if an else load_assets(opts.assets, "B"),
                                    an.cfg["default_asset_class"] if an else "B", as_of, state_path,
                                    {x["ip"]: x.get("all_targeted_hosts") or [] for x in rep["sources"]},
-                                   {b["ip"]: b for b in rep["blocklist"]})
+                                   {b["ip"]: b for b in rep["blocklist"]},
+                                   an.hosting if an else load_hosting(opts.assets))
         if revoked:
             rep["meta"]["revoked_on_revalidation"] = revoked
             rep["blocklist"] = [b for b in rep["blocklist"] if b["ip"] not in revoked]
@@ -1836,6 +2007,11 @@ def merge_state(st, blocklist, as_of, mode, allow, state_path):
                 audit_log(state_path, "renew", ip, "newer qualifying event %s" % new_last,
                           "aia_analyze.py release --block-state %s --ip %s" % (state_path, ip))
             cur["targets"] = sorted(set(cur.get("targets") or []) | set(b.get("targets") or []))
+            ev_ = dict(cur.get("evidence") or {})
+            for t_, e_ in (b.get("evidence") or {}).items():       # review 19: newest evidence per target
+                if t_ not in ev_ or (e_.get("last_utc") or "") > (ev_[t_].get("last_utc") or ""):
+                    ev_[t_] = e_
+            cur["evidence"] = ev_
             if new_exp == "never" and old != "never":
                 # review 7: NEWER qualifying class A evidence (this run's own decision) turns an expiring entry
                 # into a human-release hold through the normal decision path - audited, with the hold marker
@@ -1849,7 +2025,8 @@ def merge_state(st, blocklist, as_of, mode, allow, state_path):
         else:
             st["entries"][ip] = {"first_blocked_utc": iso(as_of), "last_seen_utc": iso(as_of), "expiry_utc": new_exp,
                                  "last_event_utc": new_last, "asset_class": b.get("asset_class"), "score": b["score"],
-                                 "behaviours": b["behaviours"], "mode": mode, "targets": sorted(b.get("targets") or [])}
+                                 "behaviours": b["behaviours"], "mode": mode, "targets": sorted(b.get("targets") or []),
+                                 "evidence": dict(b.get("evidence") or {})}
             if not st["entries"][ip]["expiry_utc"] or st["entries"][ip]["expiry_utc"] == "never":
                 st["entries"][ip]["hold"] = "class A: human release only"
             audit_log(state_path, "block", ip, "score %d, %s, mode %s" % (b["score"], ",".join(b["behaviours"]),
@@ -1872,7 +2049,7 @@ def classes_of(targets, assets, default_class):
     return best or default_class, ""
 
 
-def revalidate_state(st, assets, default_class, as_of, state_path, seen=None, fresh=None):
+def revalidate_state(st, assets, default_class, as_of, state_path, seen=None, fresh=None, hosting=None):
     """review 4: an active block is only as good as the classification it was made under. Every analyze run (and
     `refresh --assets`) re-resolves each ACTIVE entry's targets (stored at block time, plus the hosts this run saw the
     source reach) against the CURRENT asset list. A target now in two classes (any combination) or a target set that
@@ -1904,6 +2081,32 @@ def revalidate_state(st, assets, default_class, as_of, state_path, seen=None, fr
             revoke(ip, "entry has no stored targets: its class cannot be re-checked (notification only)")
             continue
         e["targets"] = tg
+        if hosting_targets([ip], hosting or frozenset()):
+            # review 3 2026-12-13: the BLOCKED address itself now resolves to a Role hosting host
+            revoke(ip, "%s - the blocked address itself is a Role hosting host (no automated action of any kind)"
+                   % HOSTING_ALERT_ONLY)
+            continue
+        evd = e.get("evidence")
+        if evd:
+            # review 19: recompute from the stored per-target evidence - keep the block only while at least one
+            # NON-hosting target still independently qualifies on its OWN evidence (High / Medium, not expired);
+            # targets that never justified the block (a weak unrelated event) do not keep it alive
+            asof_s = iso(as_of)
+            qual = [t for t, x in evd.items() if not hosting_targets([t], hosting or frozenset())
+                    and x.get("confidence") in ("High", "Medium")
+                    and (x.get("expiry_utc") == "never" or (x.get("expiry_utc") or "") > asof_s)]
+            if not qual:
+                revoke(ip, "%s - no non-hosting target still qualifies on its own evidence (no automated action of any "
+                           "kind for the hosting targets)" % HOSTING_ALERT_ONLY)
+                continue
+            tg = sorted(qual)
+        elif len(hosting_targets(tg, hosting or frozenset())) == len(tg):
+            # 2026-12-13 (design decision): every target now has Role hosting = alert only: the block goes (any class).
+            # review 18 (per detection): a block that a NON-hosting target still justifies stays
+            revoke(ip, "%s - a targeted host now has inventory Role hosting (no automated action of any kind)"
+                   % HOSTING_ALERT_ONLY)
+            continue
+        tg = [t for t in tg if t not in hosting_targets(tg, hosting or frozenset())] or tg
         cls, why = classes_of(tg, assets, default_class)
         if cls == "conflict":
             revoke(ip, "a targeted host is now in a class conflict (%s): notification only" % why)
@@ -2380,7 +2583,11 @@ def selftest_round4(d):
             ln(1000, "10.9.7.1", "/files/t.aspx", "c=whoami", "203.0.113.183", 200),
             ln(1000 + 1860, "10.9.7.2", "/x.aspx", "a=%3C%25+MachineKey+%25%3E+End+Sub", "203.0.113.183", 200),
             ln(1000 + 1890, "10.9.7.2", "/x.aspx", "a=%3C%25+ConnectionStrings+%25%3E+End+Sub", "203.0.113.183", 200),
-            ln(1000 + 4000, "10.9.7.2", "/files/t.aspx", "c=hostname", "203.0.113.183", 200)])) + "\n")
+            ln(1000 + 4000, "10.9.7.2", "/files/t.aspx", "c=hostname", "203.0.113.183", 200),
+            # review 19 (b): .186 - a corroborated High on web1 and a lone Medium command request on web2
+            ln(6000, "10.9.7.1", "/files/t.aspx", "c=whoami", "203.0.113.186", 200),
+            ln(6060, "10.9.7.1", "/files/t.aspx", "c=hostname", "203.0.113.186", 200),
+            ln(6200, "10.9.7.2", "/files/t.aspx", "c=whoami", "203.0.113.186", 200)])) + "\n")
     a1 = os.path.join(base, "assets1.csv")
     with open(a1, "w", encoding="utf-8") as fh:
         fh.write("Host,IP,Class\nweb1,10.9.7.1,C\nweb2,10.9.7.2,C\nws3,10.9.7.3,E\n")
@@ -2428,6 +2635,117 @@ def selftest_round4(d):
     rc = main(["refresh", "--block-state", st2, "--assets", a2, "--as-of", "2026-03-06T00:00:00"])
     check(rc == 0 and "203.0.113.182" not in load_state(st2)["entries"],
           "refresh --assets revokes an entry whose target is now conflicted")
+    # 2026-12-13 (design decision): Role hosting = alert only. The same log with web1 marked Role hosting (on its IP row only):
+    # the source still scores and keeps its behaviours / confidence, but no block, no candidate, reason "hosting"
+    a3 = os.path.join(base, "assets3.csv")
+    with open(a3, "w", encoding="utf-8") as fh:
+        fh.write("Host,IP,Class,Role\nweb1,10.9.7.1,C,iis;Hosting\nweb2,10.9.7.2,C,\nws3,10.9.7.3,E,\n")
+    st = os.path.join(base, "state3.json")
+    rep3, S3 = go(a3, [log], "2026-03-05T12:00:00", "h")
+    h180 = S3.get("203.0.113.180") or {}
+    check(bool(h180.get("behaviours")) and not h180.get("response", {}).get("block") and
+          not h180.get("response", {}).get("block_candidate") and h180.get("response", {}).get("hosting") and
+          h180.get("response", {}).get("no_block_reason") == HOSTING_ALERT_ONLY,
+          "Role hosting target: detected, no block / candidate (%s)" % h180.get("response", {}).get("no_block_reason"))
+    check(h180.get("score") == S.get("203.0.113.180", {}).get("score"), "Role hosting leaves the score unchanged")
+    # review 19 (b): .186's high score comes from web1 (hosting in assets3); web2's lone Medium is below the block score
+    # on its own: blocked without the role, NOT blocked with it (the action decision uses non-hosting evidence only)
+    cfg30 = os.path.join(base, "min30.json")
+    with open(cfg30, "w", encoding="utf-8") as fh:
+        fh.write('{"block": {"min_score": 30}}')
+
+    def go30(assets, prefix):
+        args = ["analyze"] + _LAB + ["--mode", "full", "--iis", log, "--assets", assets, "--internal-nets", "10.0.0.0/8",
+                                     "--out-dir", os.path.join(base, "out"), "--prefix", prefix, "--as-of",
+                                     "2026-03-05T12:00:00", "--block-state", os.path.join(base, "st_%s.json" % prefix),
+                                     "--config", cfg30]
+        return {x["ip"]: x for x in run(parse_args(args))["sources"]}
+    b30, h30 = go30(a1, "m30a"), go30(a3, "m30h")
+    blk = lambda S_: bool((S_.get("203.0.113.186") or {}).get("response", {}).get("block"))   # noqa: E731
+    check(blk(b30) and not blk(h30),
+          "block.min_score 30: hosting web1 supplies the score (40), web2's lone Medium (20) is below it - blocked "
+          "without the role, NOT with it (%s / %s)" % (blk(b30), blk(h30)))
+    # review 18 (per detection): .183 hit web1 (now hosting) AND web2 (non-hosting, its own High secret pair): the web2
+    # evidence still blocks it, exactly as without the role
+    m183, b183 = S3.get("203.0.113.183") or {}, S.get("203.0.113.183") or {}
+    check(bool(b183.get("response", {}).get("block")) and bool(m183.get("response", {}).get("block")) and
+          "web1" not in str(m183.get("response", {}).get("block_reason", "")),
+          "mixed source (hosting web1 + non-hosting web2): blocked on the web2 evidence (%s / %s)" % (
+              b183.get("response", {}).get("block"), m183.get("response", {}).get("block")))
+    check("203.0.113.180" not in load_state(st)["entries"] and "203.0.113.181" in load_state(st)["entries"],
+          "Role hosting: no state entry for the hosting target; the non-hosting server's block is unchanged")
+    st3 = os.path.join(base, "state4.json")
+    save_state(st3, {"format": "aia-block-state/1", "entries": {"203.0.113.184": {
+        "expiry_utc": "2026-03-12T00:00:00Z", "last_event_utc": "2026-03-05T00:00:00Z", "targets": ["10.9.7.1"],
+        "behaviours": ["AIA-05"], "score": 40}}})
+    rc = main(["refresh", "--block-state", st3, "--assets", a3, "--as-of", "2026-03-06T00:00:00"])
+    check(rc == 0 and "203.0.113.184" not in load_state(st3)["entries"],
+          "refresh --assets revokes an entry whose target now has Role hosting")
+    # review 2026-12-13: a whole ;-separated role only - `non-hosting` is NOT hosting, ` Hosting ;iis` is
+    for nm, role, want_block in (("nonh", "non-hosting", True), ("spc", " Hosting ;iis", False)):
+        an_ = os.path.join(base, "assets_%s.csv" % nm)
+        with open(an_, "w", encoding="utf-8") as fh:
+            fh.write("Host,IP,Class,Role\nweb1,10.9.7.1,C,%s\nweb2,10.9.7.2,C,\nws3,10.9.7.3,E,\n" % role)
+        st = os.path.join(base, "state_%s.json" % nm)
+        _r, Sx = go(an_, [log], "2026-03-05T12:00:00", nm)
+        got = bool((Sx.get("203.0.113.180") or {}).get("response", {}).get("block"))
+        check(got == want_block, "Role %r on the target: block %s (want %s)" % (role, got, want_block))
+    # review 3: revalidation also checks the BLOCKED address itself (a hosting host's own address, linked by its row)
+    st5 = os.path.join(base, "state5.json")
+    save_state(st5, {"format": "aia-block-state/1", "entries": {"198.51.100.185": {
+        "expiry_utc": "2026-03-12T00:00:00Z", "last_event_utc": "2026-03-05T00:00:00Z", "targets": ["10.9.7.2"],
+        "behaviours": ["AIA-05"], "score": 40}}})
+    a7 = os.path.join(base, "assets7.csv")
+    with open(a7, "w", encoding="utf-8") as fh:
+        fh.write("Host,IP,Class,Role\n198.51.100.185,10.9.7.9,,\nstu9,10.9.7.9,B,hosting\nweb2,10.9.7.2,C,\n")
+    rc = main(["refresh", "--block-state", st5, "--assets", a7, "--as-of", "2026-03-06T00:00:00"])
+    check(rc == 0 and "198.51.100.185" not in load_state(st5)["entries"],
+          "refresh --assets revokes a block whose ADDRESS is (linked to) a Role hosting host")
+    # review 3: an address only when it parses as one - dead.beef.cafe is a DNS name (short key dead)
+    check(name_keys("dead.beef.cafe.") == ["dead.beef.cafe", "dead"] and name_keys("2001:db8::1") == ["2001:db8::1"],
+          "name_keys: real address parse (hex-only DNS name keeps its short key)")
+    # review 20: web1 is class A AND hosting, web2 class C; .183 touched both. The reported class stays A (all targets);
+    # the block decision uses the action class C (web2's own evidence) -> an expiring block, not an A hold
+    aAC = os.path.join(base, "assets_ac.csv")
+    with open(aAC, "w", encoding="utf-8") as fh:
+        fh.write("Host,IP,Class,Role\nweb1,10.9.7.1,A,hosting\nweb2,10.9.7.2,C,\nws3,10.9.7.3,E,\n")
+    st = os.path.join(base, "state_ac.json")
+    _r, Sac = go(aAC, [log], "2026-03-05T12:00:00", "ac")
+    rac = (Sac.get("203.0.113.183") or {}).get("response", {})
+    check(rac.get("asset_class") == "A" and rac.get("action_class") == "C" and rac.get("block") and
+          not str(rac.get("block_expiry_utc") or "").startswith("never"),
+          "reported class keeps every target (A); block decided on the action class C (%s / %s, expiry %s)" % (
+              rac.get("asset_class"), rac.get("action_class"), rac.get("block_expiry_utc")))
+    # review 19 (a): A (web1) justified the block; web2 only had a weak event (no qualifying evidence). web1 turns hosting:
+    # the block is revoked (web2 does not keep it alive); the control without the role keeps it
+    for nm, assets_, want in (("a_host", a3, False), ("a_ctrl", a1, True)):
+        stx = os.path.join(base, "state_%s.json" % nm)
+        save_state(stx, {"format": "aia-block-state/1", "entries": {"203.0.113.187": {
+            "expiry_utc": "2026-03-12T00:00:00Z", "last_event_utc": "2026-03-05T00:00:00Z", "targets": ["web1", "web2"],
+            "evidence": {"web1": {"class": "C", "confidence": "High", "score": 40, "last_utc": "2026-03-05T00:00:00Z",
+                                  "expiry_utc": "2026-03-12T00:00:00Z"}},
+            "behaviours": ["AIA-05"], "score": 40}}})
+        rc = main(["refresh", "--block-state", stx, "--assets", assets_, "--as-of", "2026-03-06T00:00:00"])
+        kept = "203.0.113.187" in load_state(stx)["entries"]
+        check(rc == 0 and kept == want, "revalidation from per-target evidence: A justified, A %s, B weak -> %s" % (
+            "turns hosting" if nm == "a_host" else "stays", "kept" if kept else "revoked"))
+    # review 12: roles of every row of one host are unioned (a dc row plus a separate hosting row is still dc)
+    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as fh:
+        fh.write("Host,IP,Class,Role\ndc7,10.9.7.70,A,dc\ndc7,,A,hosting\n,10.9.7.70,A,\n")
+    try:
+        rl = load_roles(fh.name)
+    finally:
+        os.unlink(fh.name)
+    check("dc" in role_values(rl.get("dc7")) and "dc" in role_values(rl.get("10.9.7.70")) and
+          "hosting" in role_values(rl.get("10.9.7.70")), "roles unioned over rows / aliases (%s)" % rl)
+    # review 10: two spellings of one IPv6 address (and an IPv4-mapped form) resolve to the same hosting key
+    hk6 = load_hosting_from_rows([{"host": "stu6", "ip": "2001:0DB8:0:0:0:0:0:1", "role": "hosting"},
+                                  {"host": "stu4", "ip": "::ffff:198.51.100.44", "role": "hosting"}])
+    check(bool(hosting_targets(["-|2001:db8::1"], hk6)) and bool(hosting_targets(["198.51.100.44"], hk6)),
+          "IPv6 spellings canonicalised (2001:0DB8:0:0:0:0:0:1 = 2001:db8::1; ::ffff:198.51.100.44 = 198.51.100.44)")
+    # names: lower case, trailing dot stripped, full <-> short (the event names web1, the inventory web1.example.org.)
+    check(bool(hosting_targets(["WEB1|-"], load_hosting_from_rows([{"host": "web1.example.org.", "role": "hosting"}]))),
+          "inventory web1.example.org. (no IP) protects an event naming WEB1")
     return ok
 
 def selftest_round5(d):
@@ -2970,7 +3288,8 @@ def main(argv=None):
             prune_state(st, as_of, load_list(o.allowlist, NetList()), o.block_state)
             if getattr(o, "assets", None):
                 dflt = PROFILES["tuned"]["default_asset_class"] if "tuned" in PROFILES else "B"
-                rv = revalidate_state(st, load_assets(o.assets, dflt), dflt, as_of, o.block_state)
+                rv = revalidate_state(st, load_assets(o.assets, dflt), dflt, as_of, o.block_state,
+                                      hosting=load_hosting(o.assets))
                 for ip, why in sorted(rv.items()):
                     print("revoked %s: %s" % (ip, why))
             else:
