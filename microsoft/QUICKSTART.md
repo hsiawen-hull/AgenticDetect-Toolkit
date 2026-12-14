@@ -4,7 +4,7 @@ A plain, step-by-step start for defenders running Microsoft Defender XDR and Mic
 environment: it is written to be safe in production because **nothing is allowed to act** and every step only adds.
 For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY.md) and
 [docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md).
-For what each rule means when it fires, see [docs/RULES-GUIDE.md](../docs/RULES-GUIDE.md).
+For what each rule means when it fires, see [docs/RULES-GUIDE.md](../docs/RULES-GUIDE.md). Rule IDs start with **AIA**, short for **AI-agent attack** (an intrusion run by an AI agent rather than a person).
 
 > **The one rule: don't break anything.** You only **add** logs, watchlists and rules. Never change an existing
 > protection policy, device group, automation rule or notification route, and never turn on an automated action while
