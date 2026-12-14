@@ -9,6 +9,8 @@ A plain-language guide to the Microsoft rules in this pack: the Sentinel analyti
 analysts who have to read an alert and decide what to do next. The full definitions are in [SPEC.md](SPEC.md); where
 this guide and SPEC differ, SPEC wins.
 
+**What "AIA" means.** Every rule in this toolkit has an ID starting with **AIA**, short for **AI-agent attack**: an intrusion carried out by an AI agent (an LLM-driven attack tool) rather than a person typing commands. AIA-01, AIA-03 and so on are the individual rules; AIA-SEQ is the rule that joins their steps into one attack chain.
+
 The same AIA IDs exist on the other platforms (CrowdStrike, Fortinet, SentinelOne, Sigma and the analyzer), each in its
 own folder with its own README. The meaning of an ID is the same everywhere; what each platform can see and do differs.
 
@@ -77,6 +79,10 @@ AI-driven intrusion, what the rule ignores, the data it needs, how severe its al
 fires, and where it is blind. The full technical definition is in [SPEC.md](SPEC.md).
 
 ## 1. Words you will see
+
+**AIA (AI-agent attack).** The prefix on every rule ID. An AI-agent attack is an intrusion carried out by an AI agent
+(an LLM-driven attack tool) rather than a person: it probes, exploits, checks its own work and moves on in seconds.
+The rules are named after what they catch, not after any one tool.
 
 **Web worker.** The program that runs a website's code on the server. On Windows IIS it is `w3wp.exe` (one per
 application pool). The rules also treat PHP (`php-cgi.exe`, `php.exe`, `php-fpm`), Apache (`httpd`, `apache2`),

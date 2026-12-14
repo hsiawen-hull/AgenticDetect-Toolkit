@@ -2,7 +2,7 @@
 
 Many organisations don't have a separate lab or non-production tenant for their EDR and SIEM. This guide is the safe
 path for them: prove the rules offline and on historical data first, then run them in production **watch-only**,
-on a small pilot group, before anything is allowed to act.
+on a small pilot group, before anything is allowed to act. Rule IDs start with **AIA**, short for **AI-agent attack** (an intrusion run by an AI agent rather than a person).
 
 The risk is controlled by **scope and by keeping every automated action off**, not by a separate environment.
 
