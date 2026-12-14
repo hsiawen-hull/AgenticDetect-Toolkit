@@ -6,7 +6,7 @@ An LLM-driven agent can exploit a web server, drop a web shell, steal keys and p
 toolkit follows each server's kill chain across the security platforms defenders already run, and responds according
 to what the server is.
 
-> **Status: first test release, v0.1.0-test (2026-12-13).** Rules, the analyzer and the synthetic test lab are
+> **Status: test release v0.1.1-test (2026-12-13).** Rules, the analyzer and the synthetic test lab are
 > published for testing. **Move into testing before going live:** run everything in a lab, a non-production
 > environment, or a **production pilot in Audit mode** (watch-only, a small pilot group, every automated action off;
 > see [docs/PRODUCTION-PILOT.md](docs/PRODUCTION-PILOT.md)). Turn on blocking, kill, quarantine or isolation only after
@@ -118,7 +118,7 @@ No rule text is copied from these projects.
 
 ## Roadmap
 
-- **v0.1.0-test (this release):** Microsoft web stack, all platforms above, the synthetic [test lab](testlab/) and
+- **v0.1.0-test and v0.1.1-test (published):** Microsoft web stack, all platforms above, the synthetic [test lab](testlab/) and
   the [deployment guide](docs/DEPLOY.md), for testing.
 - **Next:** fixes from testing feedback.
 - **In progress:** Linux, Apache and Nginx, PHP and WordPress, and Tomcat. These need their own key-theft steps (such
