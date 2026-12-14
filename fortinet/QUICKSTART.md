@@ -4,7 +4,7 @@ A plain, step-by-step start for defenders running FortiSIEM, with FortiEDR and F
 assumes no test environment: it is written to be safe in production because **nothing is allowed to act** and every
 step only adds. For the full detail, see [README.md](README.md), [fortisiem/README.md](fortisiem/README.md),
 [fortiedr/README.md](fortiedr/README.md), [docs/DEPLOY.md](../docs/DEPLOY.md) and
-[docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md).
+[docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md). Rule IDs start with **AIA**, short for **AI-agent attack** (an intrusion run by an AI agent rather than a person).
 
 > **The one rule: don't break anything.** You only **add** log collection, CMDB and Resources groups, FortiSIEM
 > rules and **one new** Notification Policy that sends email. Never change an existing Notification Policy, rule,
