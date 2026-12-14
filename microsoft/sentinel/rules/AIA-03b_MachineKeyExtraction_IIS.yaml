@@ -61,6 +61,7 @@ kind: Scheduled
 status: Available
 tactics:
 - CredentialAccess
+- InitialAccess
 relevantTechniques:
 - T1552
 - T1190

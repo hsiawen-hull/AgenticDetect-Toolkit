@@ -58,6 +58,8 @@ tactics:
 - Persistence
 - CredentialAccess
 - DefenseEvasion
+- Discovery
+- CommandAndControl
 relevantTechniques:
 - T1505
 - T1059

@@ -22,7 +22,8 @@
         "suppressionDuration": "PT5H",
         "suppressionEnabled": false,
         "tactics": [
-          "CredentialAccess"
+          "CredentialAccess",
+          "InitialAccess"
         ],
         "techniques": [
           "T1552",

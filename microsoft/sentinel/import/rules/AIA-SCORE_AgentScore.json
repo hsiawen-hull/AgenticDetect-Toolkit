@@ -23,7 +23,8 @@
         "suppressionEnabled": false,
         "tactics": [
           "InitialAccess",
-          "Execution"
+          "Execution",
+          "Persistence"
         ],
         "techniques": [
           "T1190",

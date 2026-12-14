@@ -4,6 +4,7 @@ A plain, step-by-step start for defenders running Microsoft Defender XDR and Mic
 environment: it is written to be safe in production because **nothing is allowed to act** and every step only adds.
 For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY.md) and
 [docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md).
+For what each rule means when it fires, see [docs/RULES-GUIDE.md](../docs/RULES-GUIDE.md).
 
 > **The one rule: don't break anything.** You only **add** logs, watchlists and rules. Never change an existing
 > protection policy, device group, automation rule or notification route, and never turn on an automated action while
@@ -559,7 +560,7 @@ the functions from step 4a exist (otherwise the import is refused). Then open ea
 it before enabling: the query ends with the right pilot filter, your placeholder values are in, the schedule and
 severity match the rule file, and alert grouping is off.
 
-**The rule IDs in the import files are fixed.** That has two consequences:
+**The rule IDs in the import files are fixed.** That has three consequences:
 
 1. **Importing a newer version updates the same rule and overwrites your local edits** (pilot filter, placeholder
    values, thresholds, incident grouping), and the shipped files also set the rule back to disabled. So never import
@@ -569,6 +570,8 @@ severity match the rule file, and alert grouping is off.
 2. **If a rule came from an earlier import, importing it again updates it in place.** A rule you created by hand in
    the wizard has a random ID, so importing the same rule **adds a second rule** next to it: disable or delete the
    hand-made one first (only ever one you created for this pilot).
+3. **Every import leaves the rule disabled, including updates.** Re-importing onto a rule that was live switches that
+   detection **off**. After every import, open the rule and check it shows **Enabled** again where it should be.
 
 ### 5e. Fallback: the rule wizard
 

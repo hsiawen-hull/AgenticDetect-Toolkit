@@ -56,4 +56,8 @@ The shipped rule files carry the rule ID from the YAML, so:
    importing the file **adds a second rule** next to it: disable or delete the hand-made one first, or you'll get
    duplicate alerts. Use `--fresh-ids` if you deliberately want a separate copy.
 
+3. **Every rule file arrives disabled.** Re-importing an update onto a rule that is already live (same ID) therefore
+   **turns that live detection off**. After every import, including updates, open the rule and check that it shows
+   **Enabled** again where it was enabled before.
+
 Saved functions are always deployed under their function alias: redeploying updates the function.

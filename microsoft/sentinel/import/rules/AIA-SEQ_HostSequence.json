@@ -25,7 +25,9 @@
           "Execution",
           "Persistence",
           "CredentialAccess",
-          "DefenseEvasion"
+          "DefenseEvasion",
+          "Discovery",
+          "CommandAndControl"
         ],
         "techniques": [
           "T1505",

@@ -45,6 +45,25 @@ COPY_KEYS = ("entityMappings", "customDetails", "alertDetailsOverride", "eventGr
 DEFAULT_SUPPRESSION = ("PT5H", False)     # Sentinel's own defaults (5 h, suppression off); both are required properties
 
 
+
+# ATT&CK technique -> parent tactics (Sentinel tactic names) for every technique the pack uses.
+TECHNIQUE_TACTICS = {
+    "T1003": ["CredentialAccess"], "T1016": ["Discovery"], "T1018": ["Discovery"], "T1021": ["LateralMovement"],
+    "T1027": ["DefenseEvasion"], "T1033": ["Discovery"], "T1036": ["DefenseEvasion"], "T1046": ["Discovery"],
+    "T1047": ["Execution"], "T1053": ["Execution", "Persistence", "PrivilegeEscalation"], "T1057": ["Discovery"],
+    "T1059": ["Execution"], "T1068": ["PrivilegeEscalation"], "T1070": ["DefenseEvasion"],
+    "T1071": ["CommandAndControl"], "T1078": ["DefenseEvasion", "Persistence", "PrivilegeEscalation", "InitialAccess"],
+    "T1082": ["Discovery"], "T1083": ["Discovery"], "T1087": ["Discovery"], "T1090": ["CommandAndControl"],
+    "T1102": ["CommandAndControl"], "T1105": ["CommandAndControl"], "T1110": ["CredentialAccess"],
+    "T1112": ["DefenseEvasion"], "T1136": ["Persistence"], "T1140": ["DefenseEvasion"],
+    "T1190": ["InitialAccess"], "T1204": ["Execution"], "T1505": ["Persistence"],
+    "T1543": ["Persistence", "PrivilegeEscalation"], "T1547": ["Persistence", "PrivilegeEscalation"],
+    "T1552": ["CredentialAccess"], "T1558": ["CredentialAccess"], "T1562": ["DefenseEvasion"],
+    "T1567": ["Exfiltration"], "T1569": ["Execution"], "T1570": ["LateralMovement"], "T1583": ["ResourceDevelopment"],
+    "T1588": ["ResourceDevelopment"], "T1590": ["Reconnaissance"], "T1592": ["Reconnaissance"],
+    "T1595": ["Reconnaissance"],
+}
+
 def _find_miniyaml():
     d = HERE
     for _ in range(6):
@@ -119,6 +138,15 @@ def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False):
     bad_t = [t for t in p["techniques"] if not re.fullmatch(r"T\d{4}", str(t))]
     if bad_t:     # apiVersion 2023-02-01-preview takes parent techniques only (no sub-technique field)
         raise ValueError("%s: techniques must be parent IDs (Txxxx): %s" % (y["name"], bad_t))
+    # Sentinel refuses an import unless every technique has at least one of its ATT&CK parent tactics in `tactics`
+    # ("No valid tactic corresponding to the technique ... was provided"). Unknown techniques must be added to the table.
+    for t in p["techniques"]:
+        parents = TECHNIQUE_TACTICS.get(str(t))
+        if parents is None:
+            raise ValueError("%s: technique %s is not in TECHNIQUE_TACTICS; add its ATT&CK parent tactics" % (y["name"], t))
+        if not any(x in p["tactics"] for x in parents):
+            raise ValueError("%s: technique %s needs one of the tactics %s in `tactics` (Sentinel rejects the import)"
+                             % (y["name"], t, parents))
     if kind == "Scheduled":
         p["queryFrequency"] = iso(y["queryFrequency"])
         p["queryPeriod"] = iso(y["queryPeriod"])

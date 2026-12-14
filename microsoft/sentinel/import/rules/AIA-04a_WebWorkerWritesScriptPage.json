@@ -22,7 +22,8 @@
         "suppressionDuration": "PT5H",
         "suppressionEnabled": false,
         "tactics": [
-          "Persistence"
+          "Persistence",
+          "CommandAndControl"
         ],
         "techniques": [
           "T1505",

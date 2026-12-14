@@ -32,6 +32,7 @@ kind: NRT
 status: Available
 tactics:
 - Persistence
+- CommandAndControl
 relevantTechniques:
 - T1505
 - T1105

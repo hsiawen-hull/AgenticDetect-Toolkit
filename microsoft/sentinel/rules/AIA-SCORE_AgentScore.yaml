@@ -39,6 +39,7 @@ status: Available
 tactics:
 - InitialAccess
 - Execution
+- Persistence
 relevantTechniques:
 - T1190
 - T1505
