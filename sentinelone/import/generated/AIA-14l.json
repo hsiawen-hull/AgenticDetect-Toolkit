@@ -1,0 +1,26 @@
+{
+ "data": {
+  "name": "AIA-14l Medium: LDAP enumeration burst from the web worker's children [step=NETRECON]",
+  "description": "AgenticDetect-Toolkit rule AIA-14l (AIA = AI-agent attack: an intrusion run by an AI agent rather than a person).",
+  "queryType": "scheduled",
+  "queryLang": "2.0",
+  "severity": "Medium",
+  "status": "Draft",
+  "expirationMode": "Permanent",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "scheduledParams": {
+   "query": "dataSource.name = 'SentinelOne' AND event.type = 'IP Connect' AND event.network.direction = 'OUTGOING' AND dst.ip.address matches '^(10\\\\.|172\\\\.(1[6-9]|2[0-9]|3[01])\\\\.|192\\\\.168\\\\.|__AIA_INTERNAL_PREFIX_1__|__AIA_INTERNAL_PREFIX_2__)' AND !(endpoint.name in:anycase ('__aia_allow_host_1__', '__aia_allow_host_2__')) AND !(src.ip.address in ('__aia_allow_ip_1__', '__aia_allow_ip_2__')) AND dst.port.number in ('389', '636', '3268', '3269') AND src.process.parent.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe')\n| group n = count() by agent.uuid, endpoint.name\n| filter n >= 30\n| limit 100",
+   "runIntervalMinutes": 1,
+   "lookbackWindowMinutes": 5,
+   "entityMappings": [
+    "agent.uuid"
+   ]
+  }
+ },
+ "filter": {
+  "siteIds": [
+   "__AIA_SITE_ID__"
+  ]
+ }
+}

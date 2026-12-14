@@ -154,6 +154,9 @@ matches, and group membership can change policies and notification routing. So:
 - **Later, before creating any `AIA-Class-…` tag or group** (DEPLOY, not this quickstart): have the console owner
   confirm that no existing dynamic group filter, exclusion, automation or notification already reads those names, and
   review the effect of the new groups on every endpoint's policy and routing first.
+- **Shared or student web servers** (users upload and run their own code): write them down with the role `hosting`.
+  In the later rollout they get a hosting tag and group, and **never any automated action** (alert only), whatever
+  their class. In the pilot nothing acts on any server anyway.
 
 ## Step 4: Run the rules as Event Searches first
 
@@ -277,8 +280,8 @@ pilot.
 
 ### Create each rule
 
-Create each rule in the console's STAR custom-rule editor (check in your console where it is). This quickstart doesn't
-use the API templates in the rules file.
+Create each rule in the console's STAR custom-rule editor (check in your console where it is), or load them with the
+loader (below, "Or: load the rules with the loader").
 
 | Rule | Body (step 4) | Severity | Cool-off |
 |---|---|---|---|
@@ -306,6 +309,38 @@ For every rule:
 - **Length:** your filled-in web root and the pilot filter count towards each regular expression's 1,000-byte limit
   and the body's length; if the editor refuses the body, don't shorten the shipped text: leave the rule as a search and
   report it.
+
+### Or: load the rules with the loader (dry run first)
+
+Instead of creating the four rules by hand, you can load them with the loader in [import/](import/). Read
+[import/README.md](import/README.md) first: it is the full guide, and it lists the field shapes still to confirm on
+your first run.
+
+**The safety model in two lines:** nothing is sent until you add `--apply` (the default is a dry run that only prints
+the plan). Every rule is created as **Draft**, alert only, with **Treat as Threat off and Network Quarantine off**, in a
+site or an **existing** group you name, and the loader **never** enables a rule: you Simulate and activate each one by
+hand, below.
+
+1. **Fill your web root first, if you need one** (`AIA-04a`, step 4). The loader sends the rules exactly as generated,
+   placeholders included (an unused one matches nothing). To fill one, put the value in your copy of
+   [aia_star_rules.md](aia_star_rules.md) and run `python3 -I sentinelone/import/gen_s1_import.py` again.
+2. **Dry run and review the plan.** The default selection is exactly this quickstart's four rules (`AIA-03`,
+   `AIA-03e`, `AIA-02k`, `AIA-04a`); `--pilot-host` adds the pilot filter, with the names exactly as step 2 showed them:
+
+   ```
+   python3 -I sentinelone/import/s1_loader.py --site-id <site id> --pilot-host web-pilot01 --pilot-host web-pilot02 --write-payloads ./review
+   ```
+
+   Read what it prints, and the rule bodies it wrote to `./review`.
+3. **First run: one rule.** Put an API token for a user who can manage STAR rules (the least role that allows it) in
+   the environment variable `S1_API_TOKEN`, without it landing in your shell history. Then load only `AIA-03`: add
+   `--console https://<your console> --rules AIA-03 --apply` to the line above. In the console, open the rule and check:
+   Draft, S1QL 2.0, Treat as Threat off, Network Quarantine off, the right scope, the pilot filter at the end. Then load
+   the other three the same way.
+4. The loader keeps a **creation record** on your machine and will only list, disable or delete rules that record says
+   it created: keep the record, and run the loader from one place at a time. `--list` shows what it created.
+
+Then continue below exactly as for hand-made rules.
 
 Then, one rule at a time:
 

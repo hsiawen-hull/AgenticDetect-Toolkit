@@ -1,0 +1,22 @@
+{
+ "data": {
+  "name": "AIA-02k Medium: KEY search step under a web worker [step=KEY]",
+  "description": "AgenticDetect-Toolkit rule AIA-02k (AIA = AI-agent attack: an intrusion run by an AI agent rather than a person).",
+  "queryType": "events",
+  "queryLang": "2.0",
+  "severity": "Medium",
+  "status": "Draft",
+  "expirationMode": "Permanent",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "s1ql": "dataSource.name = 'SentinelOne' AND event.type = 'Process Creation' AND (src.process.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.name starts_with 'php-fpm' OR (src.process.name in:anycase ('java.exe', 'javaw.exe', 'java') AND src.process.cmdline contains ('catalina', 'tomcat', 'jboss', 'wildfly', 'weblogic', 'websphere')) OR src.process.parent.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.parent.name starts_with 'php-fpm') AND !(tgt.process.name in:anycase ('vbc.exe', 'csc.exe', 'conhost.exe', 'cvtres.exe', 'VBCSCompiler.exe', 'WerFault.exe')) AND !(tgt.process.name in:anycase ('where.exe') AND tgt.process.cmdline contains 'dotnet') AND !(endpoint.name in:anycase ('__aia_allow_host_1__', '__aia_allow_host_2__')) AND (tgt.process.cmdline matches '\\\\b(powershell|pwsh)(_ise)?(\\\\.exe)?\\\\b.*(\\\\bmachinekeysection\\\\b.*\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(|\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(.*\\\\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\\\\b|(\\\\$[\\\\w:]+|\\\\))\\\\.(validationkey|decryptionkey)\\\\b|getsection\\\\(\\\\s*[\"\\']?(system\\\\.web/machinekey|connectionstrings)|\\'system\\\\.web\\'\\\\.machinekey|configurationmanager\\\\]?(::|\\\\.)connectionstrings)|(^|[\\\\\\\\/]|[&|;(]\\\\s*|\\\\s/[ck]\\\\s+\"?)aspnet_regiis(\\\\.exe)?\"?\\\\s+(.*\\\\s)?[-/]p(d|df|x)\\\\b|\\\\b(findstr|select-string|sls|grep)\\\\b.*\\\\b(machinekey|validationkey|decryptionkey|connectionstrings?)\\\\b.*(\\\\b(web|machine)|\\\\*)\\\\.config\\\\b|\\\\b(web|machine)\\\\.config\\\\b.*\\\\|\\\\s*(findstr|select-string|sls|grep)\\\\b.*\\\\b(machinekey|validationkey|decryptionkey|connectionstrings?)\\\\b' AND !(tgt.process.cmdline matches '(^|\\\\s[-/]c(ommand)?\\\\s+)[\"\\']?\\\\s*(echo|write-(host|output|verbose)|out-host)(\\\\s+(\\'[^\\']*\\'|\"[^\"$]*\"|[^\\'\"$&|<>;()]*))?\\\\s*[\"\\']?\\\\s*$')) AND !(tgt.process.cmdline matches '\\\\b(powershell|pwsh)(_ise)?(\\\\.exe)?\\\\b.*(\\\\bmachinekeysection\\\\b.*\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(|\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(.*\\\\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\\\\b|(\\\\$[\\\\w:]+|\\\\))\\\\.(validationkey|decryptionkey)\\\\b|getsection\\\\(\\\\s*[\"\\']?(system\\\\.web/machinekey|connectionstrings)|\\'system\\\\.web\\'\\\\.machinekey|configurationmanager\\\\]?(::|\\\\.)connectionstrings)|(^|[\\\\\\\\/]|[&|;(]\\\\s*|\\\\s/[ck]\\\\s+\"?)aspnet_regiis(\\\\.exe)?\"?\\\\s+(.*\\\\s)?[-/]p(d|df|x)\\\\b')",
+  "coolOffSettings": {
+   "renotifyMinutes": 60
+  }
+ },
+ "filter": {
+  "siteIds": [
+   "__AIA_SITE_ID__"
+  ]
+ }
+}

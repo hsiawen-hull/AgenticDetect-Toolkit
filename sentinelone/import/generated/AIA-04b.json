@@ -1,0 +1,22 @@
+{
+ "data": {
+  "name": "AIA-04b Medium: decode / write into a script page [step=DECODE]",
+  "description": "AgenticDetect-Toolkit rule AIA-04b (AIA = AI-agent attack: an intrusion run by an AI agent rather than a person).",
+  "queryType": "events",
+  "queryLang": "2.0",
+  "severity": "Medium",
+  "status": "Draft",
+  "expirationMode": "Permanent",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "s1ql": "dataSource.name = 'SentinelOne' AND event.type = 'Process Creation' AND (src.process.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.name starts_with 'php-fpm' OR (src.process.name in:anycase ('java.exe', 'javaw.exe', 'java') AND src.process.cmdline contains ('catalina', 'tomcat', 'jboss', 'wildfly', 'weblogic', 'websphere')) OR src.process.parent.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.parent.name starts_with 'php-fpm') AND ((tgt.process.name in:anycase ('certutil.exe') AND tgt.process.cmdline matches '(?i)[-/]decode(hex)?\\\\b.*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\\\b') OR tgt.process.cmdline matches '(?i)(frombase64string|base64\\\\s+(-d|--decode)|[-/]decode).*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\\\b' OR tgt.process.cmdline matches '(?i)\\\\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\\\\b.*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\\\b') AND tgt.process.cmdline matches ('(?i)^(([^\"\\'^]|\\\\^.|\"[^\"]*\"|\\'[^\\']*\\')*|[^\"\\']*\\\\s[-/](c|command)\\\\s+\"([^\"\\']|\\'[^\\']*\\')*)([-/]decode(hex)?\\\\s+(-f\\\\s+)?(\"[^\"]*\"|\\'[^\\']*\\'|[^\\\\s\"\\']+)\\\\s+|>{1,2}\\\\s*)(\"[^\"]*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\"]*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\"|\\'[^\\']*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\\']*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\'|[^\\\\s\"\\'<>|&;]*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\\\\s\"\\'<>|&;]*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\\\\s\"\\');&|,]|$)', '(?i)^(([^\"\\'^]|\\\\^.|\"[^\"]*\"|\\'[^\\']*\\')*|[^\"\\']*\\\\s[-/](c|command)\\\\s+\"([^\"\\']|\\'[^\\']*\\')*)(\\\\b(set-content|out-file|add-content)\\\\s+(-(path|filepath|literalpath)\\\\s+)?|\\\\b(set-content|out-file|add-content)\\\\b([^|;&\"\\']|\"[^\"]*\"|\\'[^\\']*\\')*\\\\s-(path|filepath|literalpath)\\\\s+|\\\\b(writeallbytes|writealltext|appendalltext)\\\\s*\\\\(\\\\s*)(\"[^\"]*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\"]*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\"|\\'[^\\']*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\\']*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\'|[^\\\\s\"\\'<>|&;]*(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\\\\s\"\\'<>|&;]*\\\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\\\\s\"\\');&|,]|$)') AND !(src.process.name in:anycase ('__AIA_DEPLOY_TOOL_1__', '__AIA_DEPLOY_TOOL_2__')) AND !(tgt.process.cmdline contains ('__AIA_EXCLUDE_DEPLOY_FOLDER_1__', '__AIA_EXCLUDE_DEPLOY_FOLDER_2__')) AND !(endpoint.name in:anycase ('__aia_allow_host_1__', '__aia_allow_host_2__'))",
+  "coolOffSettings": {
+   "renotifyMinutes": 60
+  }
+ },
+ "filter": {
+  "siteIds": [
+   "__AIA_SITE_ID__"
+  ]
+ }
+}

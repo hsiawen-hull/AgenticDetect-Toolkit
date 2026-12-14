@@ -128,6 +128,8 @@ All content ships in **Audit** mode first. See [docs/DEPLOY.md](../docs/DEPLOY.m
 
 ## Contents
 
+**AIA = AI-agent attack:** an intrusion run by an AI agent rather than a person (AgenticDetect-Toolkit).
+
 This folder holds the SentinelOne part of the AI-agent intrusion detection and
 response pack. The spec is `../docs/SPEC.md`. Districts deploy it in their own console (account / site). Nothing here has
 been run against a console: run each body in Event Search, create the rule as **Draft**, Simulate it, then activate.
@@ -136,6 +138,7 @@ Authored 2026-12-13. Items marked **[ASSUMPTION]** are unverified (list in § 9)
 | File | What it is |
 |---|---|
 | `aia_star_rules.md` | 18 STAR rules: single-event (S1QL 2.0) AIA-01, 02v/r/d/x/p/i, 03, 04a, 04b; correlation AIA-06a/06b, **AIA-SEQ-c1/c2/c3**; scheduled PowerQuery **AIA-SEQ-ep/sl** and the AIA-SEQ-cap health check. Each with its settings, paste-in body and per-class copies |
+| `import/` | v0.1.2-test easy import: generated STAR rule API bodies (Draft, alert only, Treat as Threat / Network Quarantine off) and a dry-run-by-default loader; see `import/README.md` |
 | `README.md` | This guide: asset classes (ranked dynamic groups), rule copies, response per mode, notifications, undo, what S1 can't do natively, rollout, research basis |
 
 S1 has no web-request log: AIA-05, 07, 09, 10, the web views AIA-03w / 08w, AIA-11 / 11o / 12 (network / LLM API) and the
@@ -175,9 +178,13 @@ The SPEC classes are A (identity/core), B (critical single-instance), C (redunda
 | Rank | Group | Filter | Policy |
 |---|---|---|---|
 | 1 | `AIA-Class-A` | tag `AIA-Class-A` | the site's policy (unchanged) |
+| 1b | `AIA-Class-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | tag `AIA-Hosting-B` | unchanged |
 | 2 | `AIA-Class-B` | tag `AIA-Class-B` | unchanged |
+| 2b | `AIA-Class-Hosting-C` (immediately above `AIA-Class-C`) | tag `AIA-Hosting-C` | unchanged |
 | 3 | `AIA-Class-C` | tag `AIA-Class-C` | unchanged |
+| 3b | `AIA-Class-Hosting-D` (immediately above `AIA-Class-D`) | tag `AIA-Hosting-D` | unchanged |
 | 4 | `AIA-Class-D` | tag `AIA-Class-D` | unchanged |
+| 4b | `AIA-Class-Hosting-E` (immediately above `AIA-Class-E`) | tag `AIA-Hosting-E` | unchanged |
 | 5 | `AIA-Class-E` | tag `AIA-Class-E` | unchanged |
 | last | Default Group | (built in) | unchanged = class B |
 
@@ -194,6 +201,22 @@ The SPEC classes are A (identity/core), B (critical single-instance), C (redunda
   group `AIA-Conflict` (filter: any two `AIA-Class-*` tags) with only alert copies: then every conflict is notify only
   **[ASSUMPTION: multi-tag filter]**. Either way run the weekly conflict check: Sentinels → filter by tag, export, and
   list devices with two `AIA-Class-*` tags; fix the tag.
+- **Role hosting = alert only (design decision 2026-12-13).** Shared / student web hosting servers (users upload and run code;
+  coursework calling `shell_exec` looks like a web shell; a compromised student account is a ready-made one) carry the
+  tag `AIA-Hosting-<class>` **as well as** their class tag (`AIA-Hosting-C` + `AIA-Class-C`). The dynamic groups
+  `AIA-Class-Hosting-B` / `-C` / `-D` / `-E` are each ranked **immediately above its own class group** (review 11), and a
+  hosting device is tagged `AIA-Hosting-<X>` for **every** class tag `X` it carries: it lands exactly where it would without
+  hosting, one step up into that class's hosting twin (a B+C hosting device lands in `AIA-Class-Hosting-B`, as B+C lands in
+  B; a C+D one in `AIA-Class-Hosting-C`), so routing equals its non-hosting behaviour and it never sits in a C/D/E group whose
+  copies may quarantine; a hosting A device stays in A (alert only there anyway).
+  **Detection stays class-specific (review 2026-12-13):** `AIA-Class-Hosting-X` is added to the scope of
+  **exactly the copies that include `AIA-Class-X`** (B: with the Default Group), so a hosting device raises the same alerts
+  and severity as its real class, never more - except the copies that can act (the C / D / E copies of `AIA-03` and
+  `AIA-SEQ-c1/c2/c3`): for those create alert-only twins `<rule>-H<X>` (the C / D / E copy's settings with
+  `networkQuarantine` false, `treatAsThreat` `UNDEFINED`) scoped to `AIA-Class-Hosting-X`. **Never** scope a hosting group
+  into a copy with `networkQuarantine: true`. (`import/s1_loader.py` takes one site or group id per run: load the copies
+  once more per hosting group.) The weekly tag check also lists `AIA-Hosting*` devices that sit in a C/D/E group (a stop
+  before Full).
 - Policies: the AIA groups keep the site's existing threat policy. The pack never changes Detect / Protect modes (it
   never uses Treat as Threat, § 4), so a group's policy mode does not affect the AIA rules.
 
@@ -254,6 +277,7 @@ About 45 rule copies. Scheduled rules may be capped at 50 per scope (third-party
 | C | alert | alert (isolation needs a human) | **`networkQuarantine: true`** on AIA-03 and AIA-SEQ-c1/c2/c3 |
 | D | alert | alert | **`networkQuarantine: true`** on AIA-03 and AIA-SEQ-c1/c2/c3 |
 | E | alert | alert | **`networkQuarantine: true`** on AIA-03 and AIA-SEQ-c1/c2/c3 |
+| Hosting (groups `AIA-Class-Hosting-<class>`: the copies its class has, acting copies as alert-only twins) | alert | alert | alert (Role hosting = alert only, 2026-12-13: never quarantined) |
 
 - **Audit** = every copy at `treatAsThreat` `UNDEFINED`, `networkQuarantine` false (Draft → Simulate → Active, about
   two weeks). **Contain-light** = the same on S1: the matrix's automatic kill / quarantine have no safe per-rule form
@@ -417,3 +441,13 @@ AIA-03e response notes in `aia_star_rules.md`): **AIA-03 = KEY PROVEN**
 (aspnet_regiis image) is treated as key compromise - rotate machineKey and connection strings; **AIA-03e (KEY EXPRESSION)
 and AIA-02k (KEY SEARCH)** are verified first (an executed read, or a printed / searched string?), treated as a potential
 exposure, and rotated when confirmed or unresolved.
+
+## Role hosting = alert only (design decision 2026-12-13)
+
+Tags `AIA-Hosting-<class>` + dynamic groups `AIA-Class-Hosting-B` / `-C` / `-D` / `-E`, each ranked immediately above its own class,
+scoped exactly like their class but only into alert-only copies (§2, §4): never Network Quarantine. Detections unchanged. Test lab S17.
+
+**Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).
+
+Review 11: each `AIA-Class-Hosting-<class>` group is ranked immediately above its own class group (tag
+`AIA-Hosting-<X>` for every class tag `X`), so a hosting device routes exactly as without hosting (§2).

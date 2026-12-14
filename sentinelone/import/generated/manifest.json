@@ -1,0 +1,274 @@
+{
+ "pack": "AgenticDetect-Toolkit v0.1.2-test",
+ "version": "v0.1.2-test",
+ "generator": "sentinelone/import/gen_s1_import.py",
+ "source": "sentinelone/aia_star_rules.md",
+ "source_sha256": "045797852489b1c88a1735bdd3359129d710fddc81c00e1945bb8c2ed81ff42c",
+ "scope_placeholder": "__AIA_SITE_ID__",
+ "every_rule": {
+  "status": "Draft",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "queryLang": "2.0",
+  "response_actions": "none"
+ },
+ "limits": {
+  "correlation_subquery_chars": 8192,
+  "regex_bytes": 1000,
+  "scheduled_query_chars_ASSUMPTION": 32768
+ },
+ "starter": [
+  "AIA-03",
+  "AIA-03e",
+  "AIA-02k",
+  "AIA-04a"
+ ],
+ "rules": [
+  {
+   "rule": "AIA-01",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 5540,
+   "file": "AIA-01.json",
+   "sha256": "9d367f06b01f4d57460b657bc990034b282c2dbab46d859b16e08a6503ad7b4c"
+  },
+  {
+   "rule": "AIA-02v",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 5330,
+   "file": "AIA-02v.json",
+   "sha256": "be24832a6e409bb4de3f9757a4229cefce2af158b5723237a93d291c480f2db5"
+  },
+  {
+   "rule": "AIA-02r",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 5165,
+   "file": "AIA-02r.json",
+   "sha256": "0886efe9c047420a68a16a8b173f437c57cbdc2c4537b70ef901f10a43fa47b4"
+  },
+  {
+   "rule": "AIA-02d",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 3386,
+   "file": "AIA-02d.json",
+   "sha256": "1fac6042847038de310277902fcc65e14f8bb38389464c67c45a1ba6c8a98470"
+  },
+  {
+   "rule": "AIA-02x",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 2369,
+   "file": "AIA-02x.json",
+   "sha256": "13fa87c14cdbe6ef76407330a5a18a1ab96d867be0fb0e70d5c0872f211f3baa"
+  },
+  {
+   "rule": "AIA-02p",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 2639,
+   "file": "AIA-02p.json",
+   "sha256": "529a8e74432584d1d23ad54290ca6aaba6c0bb10bfd74003f578deacb63af552"
+  },
+  {
+   "rule": "AIA-02i",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 3099,
+   "file": "AIA-02i.json",
+   "sha256": "61ecbe78023fb32ba2f4646a2dd5d655e4664eaf93a5eef5eb8738950ed73693"
+  },
+  {
+   "rule": "AIA-02k",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 2719,
+   "file": "AIA-02k.json",
+   "sha256": "90744f9f685f2f9d90c4913b15f15faaf08f6fdccb0f06e9843c9c077eab2f0d"
+  },
+  {
+   "rule": "AIA-03",
+   "type": "events",
+   "severity": "High",
+   "chars": 929,
+   "file": "AIA-03.json",
+   "sha256": "226725bc9d68290066aaef9bb4424975dd76cee90db7a8caf49b4d0ea486d7b0"
+  },
+  {
+   "rule": "AIA-03e",
+   "type": "events",
+   "severity": "High",
+   "chars": 1518,
+   "file": "AIA-03e.json",
+   "sha256": "a7818d4d8a3be0070d1ebbc67b771948c742abb118c71c468d09caf3c06f9a4d"
+  },
+  {
+   "rule": "AIA-04a",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 1377,
+   "file": "AIA-04a.json",
+   "sha256": "870bd1f5cf4d470fa1f66014250b18123136ae855edea29e2225bd07a7918b9f"
+  },
+  {
+   "rule": "AIA-04b",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 3196,
+   "file": "AIA-04b.json",
+   "sha256": "b9e3471eb5e481bf0769ae293acd0c029aebc4339b25f128c43dc04aa7687fe2"
+  },
+  {
+   "rule": "AIA-14c",
+   "type": "events",
+   "severity": "Medium",
+   "chars": 4563,
+   "file": "AIA-14c.json",
+   "sha256": "8cdf7352b80ba810232d66a60a1e307fd1c568367797ef8699e0ca0b76c33cc4"
+  },
+  {
+   "rule": "AIA-06a",
+   "type": "correlation",
+   "severity": "Medium",
+   "chars": [
+    5357,
+    1194
+   ],
+   "file": "AIA-06a.json",
+   "sha256": "16c8a66ab1e386531102d9f398c9e78c54d473ebbe29c4e68d550e1879dec90f"
+  },
+  {
+   "rule": "AIA-06b",
+   "type": "correlation",
+   "severity": "Medium",
+   "chars": [
+    4581,
+    1194
+   ],
+   "file": "AIA-06b.json",
+   "sha256": "ae420c5b78b196755068b8b0004a8dec9c584f24858d2faceb957e6335bc9e0a"
+  },
+  {
+   "rule": "AIA-SEQ-c1",
+   "type": "correlation",
+   "severity": "High",
+   "chars": [
+    3266,
+    7541,
+    5909
+   ],
+   "file": "AIA-SEQ-c1.json",
+   "sha256": "de41707448f0250a5f867de8a4e02018aeb18a15f7966b44e071e2e6a083e6d8"
+  },
+  {
+   "rule": "AIA-SEQ-c2",
+   "type": "correlation",
+   "severity": "High",
+   "chars": [
+    7702,
+    5167,
+    5917
+   ],
+   "file": "AIA-SEQ-c2.json",
+   "sha256": "c8ab99e968457671dc47373865a85957e1c7887d60c1db5dd47d84adbf883241"
+  },
+  {
+   "rule": "AIA-SEQ-c3",
+   "type": "correlation",
+   "severity": "High",
+   "chars": [
+    3388,
+    7545,
+    5909
+   ],
+   "file": "AIA-SEQ-c3.json",
+   "sha256": "76161c2c00b21d4463abe54865596c408c6a1925bf1284a2b34c1d500ebc60c7"
+  },
+  {
+   "rule": "AIA-14i",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 548,
+   "scope": "site only",
+   "file": "AIA-14i.json",
+   "sha256": "d94e5f786fd1e2dae7e9a71e921fc9fe2f5de6765eeac5e7b8120b53851dd1e7"
+  },
+  {
+   "rule": "AIA-14p",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 585,
+   "scope": "site only",
+   "file": "AIA-14p.json",
+   "sha256": "fae01bfc19b8c312f24cea19ac772dafc8134107ceb524dde77e012a20cdce69"
+  },
+  {
+   "rule": "AIA-14l",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 728,
+   "scope": "site only",
+   "file": "AIA-14l.json",
+   "sha256": "49dcf5fb3e92e167079e5700ef856d94dd9ac5c59525a2b3465a43e4635c2cb0"
+  },
+  {
+   "rule": "AIA-SEQ-ep",
+   "type": "scheduled",
+   "severity": "High",
+   "chars": 28666,
+   "scope": "site only",
+   "file": "AIA-SEQ-ep.json",
+   "sha256": "536e93a7ea07a2075daa416b2708a90d4b77666513bdbe306cfbd13e9c9ab92b"
+  },
+  {
+   "rule": "AIA-SEQ-sl",
+   "type": "scheduled",
+   "severity": "High",
+   "chars": 28822,
+   "scope": "site only",
+   "file": "AIA-SEQ-sl.json",
+   "sha256": "8ab851f1cb91595162d4f5edf4355dfc90304427f4abdc1bb05fb85a2a849105"
+  },
+  {
+   "rule": "AIA-SEQ-cap-1a",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 14096,
+   "scope": "site only",
+   "file": "AIA-SEQ-cap-1a.json",
+   "sha256": "93c0ae896b8187be12c0236f941b653fc8de2e3ef1b595d927396e0e40613139"
+  },
+  {
+   "rule": "AIA-SEQ-cap-1b",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 28333,
+   "scope": "site only",
+   "file": "AIA-SEQ-cap-1b.json",
+   "sha256": "982c70d6ec4cc0ee29c4c041d7f740896973acd6729f035b17512ed92521244b"
+  },
+  {
+   "rule": "AIA-SEQ-cap-2",
+   "type": "scheduled",
+   "severity": "Medium",
+   "chars": 28709,
+   "scope": "site only",
+   "file": "AIA-SEQ-cap-2.json",
+   "sha256": "e70c6d577a5d4d3143c4e859f728fdc633a097a4e622853002f30b0b0f406636"
+  }
+ ],
+ "skipped": [],
+ "assumptions": [
+  "POST /web/api/v2.1/cloud-detection/rules with body {data: {...}, filter: {siteIds|groupIds: [id]}} (rules file request templates; not checked against vendor docs)",
+  "queryLang \"2.0\" is accepted on create for events, correlation and scheduled rules (rules file section 9 row 1: a third party says newer consoles reject the field)",
+  "status \"Draft\" is accepted on create and keeps the rule inactive until a person activates it",
+  "treatAsThreat \"UNDEFINED\" = Treat as Threat off; networkQuarantine false = Network Quarantine off",
+  "a free-text \"description\" field exists on a STAR rule (the loader's ownership marker lives there)",
+  "correlationParams {entity, customEntity, matchInOrder, timeWindow.windowMinutes, subQueries[{matchesRequired, subQuery}]}; customEntity key name (rules file section 9 row 3)",
+  "scheduledParams {query, runIntervalMinutes, lookbackWindowMinutes, entityMappings} and a site scope for scheduled rules (rules file section 9 rows 7, 10, 13); runIntervalMinutes 1 for AIA-14i/p/l",
+  "coolOffSettings.renotifyMinutes on events / correlation rules",
+  "a scheduled PowerQuery of about 30,500 characters (join form) is accepted; guard 32768"
+ ]
+}

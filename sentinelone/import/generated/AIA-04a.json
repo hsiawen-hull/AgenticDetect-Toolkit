@@ -1,0 +1,22 @@
+{
+ "data": {
+  "name": "AIA-04a Medium: page written into a web root [step=WRITE]",
+  "description": "AgenticDetect-Toolkit rule AIA-04a (AIA = AI-agent attack: an intrusion run by an AI agent rather than a person).",
+  "queryType": "events",
+  "queryLang": "2.0",
+  "severity": "Medium",
+  "status": "Draft",
+  "expirationMode": "Permanent",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "s1ql": "dataSource.name = 'SentinelOne' AND event.type in ('File Creation', 'File Modification', 'File Rename') AND tgt.file.path matches '(?i)\\\\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$' AND !(tgt.file.path contains '\\\\Temporary ASP.NET Files\\\\') AND !(tgt.file.path matches '(?i)[\\\\\\\\/]work[\\\\\\\\/]Catalina[\\\\\\\\/]') AND (src.process.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.name starts_with 'php-fpm' OR (src.process.name in:anycase ('java.exe', 'javaw.exe', 'java') AND src.process.cmdline contains ('catalina', 'tomcat', 'jboss', 'wildfly', 'weblogic', 'websphere')) OR src.process.parent.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.parent.name starts_with 'php-fpm') AND tgt.file.path matches '(?i)(\\\\\\\\inetpub\\\\\\\\|\\\\\\\\wwwroot\\\\\\\\|\\\\\\\\htdocs\\\\\\\\|\\\\\\\\webapps\\\\\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)' AND !(tgt.file.path starts_with '__AIA_EXCLUDE_CMS_FOLDER_1__\\\\') AND !(tgt.file.path starts_with '__AIA_EXCLUDE_CMS_FOLDER_2__\\\\') AND !(endpoint.name in:anycase ('__aia_allow_host_1__', '__aia_allow_host_2__'))",
+  "coolOffSettings": {
+   "renotifyMinutes": 60
+  }
+ },
+ "filter": {
+  "siteIds": [
+   "__AIA_SITE_ID__"
+  ]
+ }
+}

@@ -1,0 +1,22 @@
+{
+ "data": {
+  "name": "AIA-03e High: machineKey / config-secret expression under a web worker (KEY EXPRESSION, page only) [step=KEY]",
+  "description": "AgenticDetect-Toolkit rule AIA-03e (AIA = AI-agent attack: an intrusion run by an AI agent rather than a person).",
+  "queryType": "events",
+  "queryLang": "2.0",
+  "severity": "High",
+  "status": "Draft",
+  "expirationMode": "Permanent",
+  "treatAsThreat": "UNDEFINED",
+  "networkQuarantine": false,
+  "s1ql": "dataSource.name = 'SentinelOne' AND event.type = 'Process Creation' AND (src.process.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.name starts_with 'php-fpm' OR (src.process.name in:anycase ('java.exe', 'javaw.exe', 'java') AND src.process.cmdline contains ('catalina', 'tomcat', 'jboss', 'wildfly', 'weblogic', 'websphere')) OR src.process.parent.name in:anycase ('w3wp.exe', 'php-cgi.exe', 'php.exe', 'httpd.exe', 'httpd', 'apache2', 'nginx', 'nginx.exe', 'tomcat.exe', 'tomcat8.exe', 'tomcat9.exe', 'tomcat10.exe', 'tomcat11.exe') OR src.process.parent.name starts_with 'php-fpm') AND (tgt.process.cmdline matches '\\\\b(powershell|pwsh)(_ise)?(\\\\.exe)?\\\\b.*(\\\\bmachinekeysection\\\\b.*\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(|\\\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\\\s*\\\\(.*\\\\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\\\\b|(\\\\$[\\\\w:]+|\\\\))\\\\.(validationkey|decryptionkey)\\\\b|getsection\\\\(\\\\s*[\"\\']?(system\\\\.web/machinekey|connectionstrings)|\\'system\\\\.web\\'\\\\.machinekey|configurationmanager\\\\]?(::|\\\\.)connectionstrings)' AND !(tgt.process.cmdline matches '(^|\\\\s[-/]c(ommand)?\\\\s+)[\"\\']?\\\\s*(echo|write-(host|output|verbose)|out-host)(\\\\s+(\\'[^\\']*\\'|\"[^\"$]*\"|[^\\'\"$&|<>;()]*))?\\\\s*[\"\\']?\\\\s*$')) AND !(endpoint.name in:anycase ('__aia_allow_host_1__', '__aia_allow_host_2__'))",
+  "coolOffSettings": {
+   "renotifyMinutes": 0
+  }
+ },
+ "filter": {
+  "siteIds": [
+   "__AIA_SITE_ID__"
+  ]
+ }
+}
