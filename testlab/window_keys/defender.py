@@ -13,7 +13,7 @@ ENTRIES = {
                              "| where isnull(LastSeqAlert) or Timestamp >= LastSeqAlert + 60m"],
                 "note": "60-min window per DeviceId ending at each step; IMPAIR anchor 30 min; rolling 60-min de-dup; NETRECON bursts below"},
     "AIA-14": {"window": "sliding", "source": F,
-               "literals": ["| join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId",
+               "literals": ["| join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild, K2 = EvKey) on DeviceId",
                             "| where T2 between ((Timestamp - 5m) .. Timestamp)",
                             "| join kind=inner (Fails | project SrcName, T2 = Timestamp, A2 = Account) on SrcName",
                             "| where T2 between ((Timestamp - 10m) .. Timestamp)",

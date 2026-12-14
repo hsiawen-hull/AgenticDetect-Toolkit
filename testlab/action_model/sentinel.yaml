@@ -23,12 +23,12 @@ notify_only:
   AIA-03e: '| AIA-03e_MachineKeyExpression_Process (new, review 11) | 03 | High (KEY EXPRESSION: a PowerShell key expression; **page only**, never an automated action alone; a KEY step for AIA-SEQ) | NRT | DeviceProcessEvents |'
   AIA-04: '| AIA-04a_WebWorkerWritesScriptPage | 04 | Medium (WRITE step signal, 2026-12-13) | NRT | DeviceFileEvents |'
   AIA-06: '| AIA-06_DefenceImpairmentAfterWebExploit | 06 | Medium (IMPAIR step signal after any step signal of the host, 2026-12-13; was High after a High endpoint anchor) | 10m / 2h | SecurityAlert, DeviceProcessEvents, DeviceEvents, DeviceFileCertificateInfo |'
-  AIA-SEQ: '| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 2h (105-min step lookback) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, W3CIISLog |'
+  AIA-SEQ: '| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 26h (105-min step lookback, FINGERPRINT 24 h; calls saved functions, §4b) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, DeviceNetworkEvents, DeviceInfo, W3CIISLog, CommonSecurityLog, SecurityEvent, SecurityAlert |'
   AIA-08: '| AIA-08_ReachedCodeWithoutExecution | 08 | Medium | 30m / 2h | DeviceFileEvents, DeviceProcessEvents, DeviceEvents, W3CIISLog |'
   AIA-10: '| AIA-10_LLMEndpointProbing | 10 | Low | 1h / 1h | W3CIISLog, CommonSecurityLog |'
   AIA-11: '| AIA-11_KnownAgenticInfrastructure | 11 inbound = Low; **AIA-11o** server outbound = Medium (High weight when paired, via the score) | 1h / 1h | CommonSecurityLog, W3CIISLog, DeviceNetworkEvents + watchlists |'
   AIA-12: '| AIA-12_ServerTalksToLLMAPI | 12 | Medium | 1h / 7d (events 1h) | DeviceNetworkEvents, DeviceInfo, CommonSecurityLog |'
-  AIA-14: '| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |'
+  AIA-14: '| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback; calls saved functions, §4b) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |'
 entries:
   - id: sent-playbook-quarantine-bcd
     rules: [AIA-03w, AIA-05, AIA-07, AIA-08w, AIA-09, AIA-11o]

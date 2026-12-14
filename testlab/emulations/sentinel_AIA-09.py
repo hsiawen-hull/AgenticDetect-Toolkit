@@ -30,6 +30,9 @@ RULE_TEXT = [STRONG1, STRONG2, SHAPED, ROOT, "| where Paths >= 50 and todouble(N
              "| where GapStdevS <= max_of(MedianGapS, 1.0)", "| where HitTime > Done and HitTime <= WEnd + 30m",
              "| join kind=inner (Web | project SrcIP, TargetHost, T2 = TimeGenerated, Stem2 = csUriStem, Status2 = scStatus, TIP2 = TargetIP) on SrcIP, TargetHost",
              "| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)",
+             # 2026-12-13: the left-hand side = the DISTINCT window ends (one per source, server and second): the emulation's
+             # per-request windows count each request once, which is what this line makes the KQL do
+             "| distinct SrcIP, TargetHost, TimeGenerated",
              "by SrcIP, TargetHost, Done = TimeGenerated", "| summarize arg_min(Done, *) by SrcIP, TargetHost",
              "project TimeGenerated, SrcIP = cIP, TargetHost = Computer, TargetIP = sIP"] + S.BLOCK_RULE_TEXT
 WINDOW = 300

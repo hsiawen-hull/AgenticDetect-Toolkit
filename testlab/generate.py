@@ -21,6 +21,7 @@ For each scenarios/<id>.yaml it writes out/<id>/:
   fw/pan_traffic.csv            Palo Alto traffic log CSV (web UI export column names)
   fw/fortigate_traffic.csv      FortiGate / FortiAnalyzer traffic log CSV
   fixtures/assets.csv, fixtures/ioc.txt, fixtures/allowlist.txt   detector inputs from the scenario
+  fixtures/placeholders.txt (2026-12-13)  the district's placeholder values (scenario key `placeholders`)
   manifest.json                 seed, start time, file list with SHA-256 and record count per file
 
 Usage:
@@ -881,6 +882,21 @@ def write_fixtures(outdir, sc):
         fh.write("# synthetic verified Java app-server JVM images for this scenario\n")
         for img in sc.get("java_appserver_images") or []:
             fh.write("%s\n" % img)
+    with open(os.path.join(d, "placeholders.txt"), "w", encoding="utf-8") as fh:
+        # 2026-12-13: the district's placeholder values for this scenario (scenario key `placeholders`): NAME<TAB>value.
+        # Only the AIA-04a CMS-folder placeholders are modelled (Defender / Sentinel bounded KQL prefix, SentinelOne
+        # starts_with, FortiEDR prefix wildcard); every other placeholder stays unset (matches nothing).
+        fh.write("# synthetic placeholder values for this scenario (NAME<TAB>value)\n")
+        for k, v in sorted((sc.get("placeholders") or {}).items()):
+            if k not in PLACEHOLDERS_MODELLED:
+                raise SystemExit("%s: placeholder %s is not modelled by the lab (allowed: %s)" % (
+                    sc["id"], k, ", ".join(PLACEHOLDERS_MODELLED)))
+            if "\t" in str(v) or "\n" in str(v) or not str(v).strip():
+                raise SystemExit("%s: placeholder %s needs a one-line, non-empty value" % (sc["id"], k))
+            fh.write("%s\t%s\n" % (k, v))
+
+
+PLACEHOLDERS_MODELLED = ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__")
 
 
 DOC_NETS = ("192.0.2.", "198.51.100.", "203.0.113.", "2001:db8:")
@@ -942,7 +958,7 @@ def render(sc, outroot, start):
     write_jsonl(p, sorted(r.secevent, key=lambda x: x["TimeGenerated"]))
     files.append(p)
     write_fixtures(outdir, sc)
-    for f in ("assets.csv", "ioc.txt", "allowlist.txt", "java_appservers.txt"):
+    for f in ("assets.csv", "ioc.txt", "allowlist.txt", "java_appservers.txt", "placeholders.txt"):
         files.append(os.path.join(outdir, "fixtures", f))
     man = {"id": sc["id"], "kind": sc["kind"], "seed": sc.get("seed", 0), "start_utc": iso_z(st, 3),
            "end_utc": iso_z(st + dt.timedelta(seconds=events[-1]["t"]), 3) if events else None,

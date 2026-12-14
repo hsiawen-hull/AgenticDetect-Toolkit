@@ -2,7 +2,8 @@
 web worker writes a script page, over DeviceFileEvents. (Written first against the identical Sentinel
 AIA-04a_WebWorkerWritesScriptPage.yaml; the 04b half moved to defender_AIA-04b.py on 2026-12-12 so each Defender rule
 has its own emulation; the Sentinel copies are sentinel_AIA-04a.py / sentinel_AIA-04b.py.)
-The CMS-folder exclusion placeholders (__AIA_EXCLUDE_CMS_FOLDER_n__) are left unset, as in an undeployed rule.
+The CMS-folder exclusion placeholders (__AIA_EXCLUDE_CMS_FOLDER_n__) are unset, as in an undeployed rule, unless the scenario
+sets them (2026-12-13: ctx.placeholders; the exclusion is a BOUNDED folder prefix, _framework.cms_folder_excluded).
 review 1: the production rule now carries the host allowlist (__aia_allow_host_n__, filled from AIA_Allowlist Host
 entries) that this emulation always applied (ctx.allowlisted), and the web-root restriction.
 Approximations: `has` / `has_any` -> case-insensitive substring; `in~` -> lower-case compare.
@@ -12,7 +13,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _framework import worker_context, host_key, kql_regex, WEB_WORKERS  # noqa: E402
+from _framework import worker_context, host_key, kql_regex, WEB_WORKERS, cms_folder_excluded  # noqa: E402
 
 PLATFORM = "defender"
 AIA = "AIA-04"
@@ -33,10 +34,12 @@ EXT_LINE = '| where FileName matches regex @"(?i)\\.(aspx|ashx|asmx|asp|asa|cer|
 TEMP_LINE = '| where not(FolderPath has @"\\Temporary ASP.NET Files\\")'
 JWORK_LINE = '| where not(FolderPath matches regex @"(?i)[\\\\/]work[\\\\/]Catalina[\\\\/]")'
 WRITERS_LINE = 'or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")'
-WRITER_ROOT = 'and FolderPath matches regex @"(?i)(\\\\inetpub\\\\|\\\\wwwroot\\\\|\\\\htdocs\\\\|\\\\webapps\\\\|/var/www/)")'
-CMS_LINE = '| where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))'
+WRITER_ROOT = 'and FolderPath matches regex @"(?i)(\\\\inetpub\\\\|\\\\wwwroot\\\\|\\\\htdocs\\\\|\\\\webapps\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")'
+# 2026-12-13: the CMS-folder exclusion is a BOUNDED folder prefix (normalised separators + trailing separator), was has_any
+CMS_KEY = '| extend CmsKey = strcat(replace_string(FolderPath, "/", @"\\"), @"\\")'
+CMS_LINE = '| where not(CmsKey startswith strcat(trim_end(@"[\\\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\\")), @"\\") or CmsKey startswith strcat(trim_end(@"[\\\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\\")), @"\\"))'
 ACTIONS = '| where ActionType in ("FileCreated", "FileModified", "FileRenamed")'
-RULE_TEXT = [WEBROOT_ONLY, ALLOW, WRITER_PARENT, EXT_LINE, TEMP_LINE, JWORK_LINE, WRITERS_LINE, WRITER_ROOT, CMS_LINE, ACTIONS]
+RULE_TEXT = [WEBROOT_ONLY, ALLOW, WRITER_PARENT, EXT_LINE, TEMP_LINE, JWORK_LINE, WRITERS_LINE, WRITER_ROOT, CMS_KEY, CMS_LINE, ACTIONS]
 RWO = kql_regex(WEBROOT_ONLY.split('@"', 1)[1][:-1])
 SCRIPT_EXT = kql_regex(EXT_LINE.split('@"', 1)[1][:-1])
 WEB_ROOT = kql_regex(WRITER_ROOT.split('@"', 1)[1][:-2])
@@ -62,7 +65,7 @@ def detect(tables, ctx):
             continue
         if not RWO.search(fp):      # review 1: web roots only
             continue
-        if any(x.lower() in fp.lower() for x in CMS_EXCLUDES):
+        if cms_folder_excluded(fp, CMS_EXCLUDES, ctx):     # 2026-12-13: bounded folder prefix (was has_any)
             continue
         hk = host_key(r.get("DeviceName"))
         if ctx.allowlisted(hk):     # production: __aia_allow_host_n__ = the AIA_Allowlist Host entries (review 1 parity)

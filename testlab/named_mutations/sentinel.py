@@ -27,7 +27,7 @@ MUTATIONS = [
      "| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)", "| extend W = bin(TimeGenerated, 5m)"),
     ("sentinel_AIA-05", "microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml",
      "| extend PrevGap = iff(cIP == prev(cIP) and Computer == prev(Computer),", "| extend PrevGap = iff(cIP == prev(cIP),"),
-    ("sentinel_AIA-SEQ", SEQ, "L2 = LdapChild) on HostKey, Via", "L2 = LdapChild) on Via"),
+    ("sentinel_AIA-SEQ", SEQ, "K2 = EvKey) on HostKey, Via", "K2 = EvKey) on Via"),
     # NETRECON thresholds lowered; spray counted as EDR evidence; precedence (NETRECON must not collapse into RECON)
     ("sentinel_AIA-14", A14, "| where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30", "| where Ips >= 2 or MaxPorts >= 2 or Ldap >= 2"),
     ("sentinel_AIA-14", A14, "| where Accounts >= 10", "| where Accounts >= 2"),
@@ -36,4 +36,17 @@ MUTATIONS = [
     ("sentinel_AIA-SEQ", SEQ, '(\\.exe)?$" or Cmd matches regex @"\\bnet1?(\\.exe)?\\s+(user|group|accounts|view)\\b.*\\s/do(main)?\\b',
      '(\\.exe)?$" or Cmd matches regex @"\\bnet1?(\\.exe)?\\s+(user|group|accounts|view)\\b'),
     ("sentinel_AIA-02", "microsoft/sentinel/rules/AIA-02_KillChainStagesUnderWebWorker.yaml", '_ldap\\._tcp", "NETRECON",', '_ldap\\._tcp", "RECON",'),
+    # 2026-12-13 (verified HIGH, AIA_NetRecon): the LDAP burst counts DISTINCT connection EVENTS per window end. Reverting to
+    # the pre-fix countif over joined rows, counting rows with make_list_if, a per-timestamp key, and dropping the key from
+    # the join must each fail (bn57 / atk83 fire and atk84 is EARLY under the joined-row count; a per-timestamp key misses
+    # atk84 - 6 timestamps)
+    ("sentinel_AIA-SEQ", SEQ, "| summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by HostKey, Via, TimeGenerated, Ing, IP2\n"
+     "      | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by HostKey, Via, TimeGenerated, Ing",
+     "| summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by HostKey, Via, TimeGenerated, Ing, IP2\n"
+     "      | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by HostKey, Via, TimeGenerated, Ing"),
+    ("sentinel_AIA-14", A14, "LdapKeys = make_set_if(K2, L2)", "LdapKeys = make_list_if(K2, L2)"),
+    ("sentinel_AIA-SEQ", SEQ, 'EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp))', "EvKey = tostring(TimeGenerated)"),
+    ("sentinel_AIA-14", A14, "L2 = LdapChild, K2 = EvKey) on HostKey, Via", "L2 = LdapChild, K2 = Ing) on HostKey, Via"),
+    # same class, AIA-09: the left-hand side must stay the DISTINCT window ends (1-second W3C rows multiplied N / Times)
+    ("sentinel_AIA-09", "microsoft/sentinel/rules/AIA-09_SystematicProbingThenHit.yaml", "      | distinct SrcIP, TargetHost, TimeGenerated\n", ""),
 ]

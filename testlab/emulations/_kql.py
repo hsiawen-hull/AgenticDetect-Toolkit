@@ -302,15 +302,17 @@ NET_INTERNAL = '| where RemoteIPType == "Private" or ipv4_is_in_any_range(Remote
 NET_ROLES = '| where DeviceManualTags has_any ("AIA-Role-Scanner", "AIA-Role-Management", "AIA-Role-DC")'
 NET_LDAP = 'and RemotePort in (389, 636, 3268, 3269)'
 DEF_NET_TEXT = [NET_ACTIONS, NET_INTERNAL, NET_ROLES, NET_LDAP, '| where RemoteIP != LocalIP',
-                '| join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId',
+                '| join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild, K2 = EvKey) on DeviceId',
                 '| where T2 between ((Timestamp - 5m) .. Timestamp)',
-                '| summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2',
+                '| summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2',
+                # 2026-12-13 (verified HIGH): one key per EVENT, the LDAP burst counts distinct keys (_seq.scan_bursts ldap_count)
+                'EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp));',
                 '| where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30',
                 '| where ActionType == "LogonFailed" and isnotempty(DeviceName)',
                 '| join kind=inner (Fails | project SrcName, T2 = Timestamp, A2 = Account) on SrcName',
                 '| where T2 between ((Timestamp - 10m) .. Timestamp)', '| where Accounts >= 10',
                 '| join kind=leftanti RoleExcluded on DeviceId', 'Step = "NETRECON", Via = "auth"',
-                '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by DeviceId, DeviceName, ReportId, Timestamp, Ingested']
+                '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by DeviceId, DeviceName, ReportId, Timestamp, Ingested']
 NET_ACTION_SET = ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
 LDAP_PORT_SET = (389, 636, 3268, 3269)
 
@@ -336,8 +338,11 @@ def device_conns(tables, ctx, ident_fn, tcol="Timestamp"):
         if ctx.netrecon_excluded(hk) or ctx.netrecon_excluded(r.get("LocalIP")):
             continue
         port = int(r.get("RemotePort") or 0)
+        # 2026-12-13 (verified HIGH): EvKey = DeviceId + ReportId + Timestamp, the event's unique key (Microsoft: ReportId is
+        # unique only together with the device and Timestamp); the LDAP burst counts DISTINCT keys
         out.append({"host": hk, "ident": ident_fn(r), "t": ts(r.get(tcol)), "dst": r.get("RemoteIP"), "port": port,
-                    "via": "edr", "lineage": _worker_name(r.get("InitiatingProcessParentFileName")) and port in LDAP_PORT_SET})
+                    "via": "edr", "lineage": _worker_name(r.get("InitiatingProcessParentFileName")) and port in LDAP_PORT_SET,
+                    "ek": (r.get("DeviceId"), r.get("ReportId"), r.get("Timestamp"))})
     return out
 
 

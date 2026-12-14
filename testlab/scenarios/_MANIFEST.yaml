@@ -2,8 +2,8 @@
 # not match it exactly (an empty folder, a missing or an unlisted file), and when zero scenarios are evaluated.
 # Add a scenario: add its file AND its id here (and bump the count).
 counts:
-  attack: 65
-  benign: 42
+  attack: 68
+  benign: 44
 attack:
   - atk01_nemesiis_header_cmd_shell
   - atk02_talos_marker_chain
@@ -70,6 +70,9 @@ attack:
   - atk63_seq_repeated_step_sliding_window
   - atk64_seq_repeated_step_non_triple
   - atk65_seq_repeated_step_span_over_60
+  - atk82_cms_neighbour_folder_page_write
+  - atk83_two_steps_same_ts_ldap_medium
+  - atk84_ldap_burst_distinct_events_same_ts
 benign:
   - bn01_admin_interactive_recon
   - bn02_webdeploy_publish
@@ -113,3 +116,5 @@ benign:
   - bn40_worker_mixed_writeoutput_getsection
   - bn41_worker_mixed_writehost_property
   - bn42_worker_herestring_comment_expression
+  - bn56_cms_folder_excluded_page_writes
+  - bn57_ldap_same_timestamp_worker_child

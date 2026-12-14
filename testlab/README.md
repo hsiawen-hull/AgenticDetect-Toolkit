@@ -675,3 +675,78 @@ SPEC "Cross-platform rules". What the lab added:
 - **Named mutations 206 -> 209** (S1: the end's window bound widened to 120 min / dropped, the slice widened to 75 min, the
   `prior < 3` gate disabled, `timestamp <= end` dropped; replacing the two round-9 span / slice mutations); S13 window
   entry for S1 `AIA-SEQ` re-keyed on the join literals (window mutations 140 -> 143).
+
+## Sentinel query limit + AIA-04a placeholders (2026-12-13)
+
+- **S15 Sentinel platform limits** (`run_tests.sentinel_limits()`, fixed check, every run): S15a every shipped rule query
+  (`microsoft/sentinel/rules/*.yaml`, the `query:` block as YAML-loaded: comments count, they ship) and every saved-function body
+  (`microsoft/sentinel/functions/*.yaml`) is <= 10,000 characters (over 9,000 is printed as a note); S15b every `AIA_*` function a
+  rule or function calls is shipped (`functionAlias` = file name), every function is reached from a rule, no cycle; S15c
+  in a scheduled rule and every function it reaches, each `ago()` look-back is <= the rule's `queryPeriod`, and the
+  identity window (`AIA_IdentityMap(...)` / `AIA_NetRecon(...)` argument) EQUALS it. Mutation-tested every run
+  (`_s15_mutations`, 8: over-length rule query by a long comment and by code, over-length function body, missing
+  function, orphaned function, identity window wider than the queryPeriod in a rule and different in a function, a 7-day
+  `ago()` under a 2-hour queryPeriod); a survivor fails the run.
+- **Rules spanning files.** `RULE_REF` may name a Sentinel rule plus the saved functions it calls (`a.yaml + b.yaml`).
+  The scoped drift check reads each Sentinel YAML's `query:` block only (was the whole file: a predicate quoted in the
+  header comments must never bind); the drift mutation self-test mutates a literal in every file of the rule at once,
+  and a named mutation applies to every file of the rule that carries its target (the strength of the former one-file
+  rule). `window_keys/<platform>.py` `source` may be a list. S13 scans `microsoft/sentinel/functions/*.yaml` too. Comment literals
+  that bound nothing executable were replaced by the predicates they described (`_sentinel.LINEAGE_LINE`; AIA-11
+  `and Outbound` + the AttackerIP line).
+- **Identity window emulated as the rule sees it:** `_seq.identity_resolver_timed()` - the inventory's full names plus
+  only the DeviceInfo rows inside the calling rule's window (Sentinel AIA-SEQ 26 h, AIA-14 2 h; the run evaluating an event
+  at t sees rows in [t - window, t + 15 min]). It modelled every DeviceInfo row before.
+- **Placeholders** (scenario key `placeholders`, `fixtures/placeholders.txt`, `ctx.placeholders`): only the AIA-04a CMS
+  folders (`__AIA_EXCLUDE_CMS_FOLDER_1__` / `_2__`) are modelled (generate.py refuses any other name): Defender / Sentinel
+  via `_framework.cms_folder_excluded` (the bounded KQL prefix), SentinelOne via `_s1.fill` (`starts_with`), FortiEDR via
+  `_fortiedr.fill` (Lucene-escaped prefix). New scenarios: `atk82_cms_neighbour_folder_page_write` (folder `uploads`
+  configured; `uploads2` and another site's `uploads` fire everywhere), `bn56_cms_folder_excluded_page_writes` (two
+  configured folders, one with a trailing separator, one in another letter case: no fire on Defender / Sentinel /
+  SentinelOne / FortiEDR; Sigma / LogScale / Falcon / FortiSIEM use their own path lists = accepted).
+- **S16 watchlist columns** (`run_tests.watchlist_invariants()`, fixed check, every run; field-confirmed 2026-12-13: a
+  just-uploaded watchlist returns no rows for a few minutes and a by-name column read fails to compile). In every
+  `_GetWatchlist('X')` pipeline of the shipped Sentinel rules, saved functions, the optional playbook's queries and the
+  Defender queries, a watchlist column (`WATCHLIST_COLUMNS`: the template headers) read before a pipe stage assigned it
+  must go through `column_ifexists("<col>", "")`; `SearchKey` is exempt. Mutation-tested every run (`_s16_mutations`, 6:
+  an unwrapped read in two rules, two functions, the playbook and a Defender TI branch; 8 since the next section).
+
+## NETRECON distinct event counting + AIA-11 TI lists (2026-12-13)
+
+Three verified findings (SPEC "Changes 2026-12-13 (NETRECON distinct event counting; AIA-11 TI lists)"):
+- **HIGH - Sentinel `AIA_NetRecon` counted joined rows.** The emulation can now reproduce it: `_seq.scan_bursts(...,
+  ldap_count="pairs")` models the pre-fix KQL exactly (left-hand rows grouped by key + TimeGenerated + Ing - the lab's
+  ingestion time = the event time - each joining every LDAP row of the window: m rows sharing a timestamp give m x L);
+  `ldap_count="distinct"` (default, what every shipped rule does now) counts distinct event keys (`ek`: Defender / Sentinel
+  EDR rows `DeviceId` + `ReportId` + `Timestamp` from `_kql.device_conns`, Sentinel firewall rows the session fields from
+  `_sentinel.fw_conns`; a row without `ek` is its own event, as the native LogScale / FortiSIEM / S1 counters count events).
+  `_sentinel.net_steps` passes `distinct`; Defender's emulations use the default. New drift literals (`EvKey`, `K2 = EvKey`,
+  `make_set_if(K2, L2)`, `sum(array_length(LdapKeys))`) in `_sentinel.NET_RULE_TEXT` / `_kql.DEF_NET_TEXT`; window-key
+  literals updated (`window_keys/sentinel.py`, `defender.py`).
+- **Scenarios (+3; 141 = 84 attack, 57 benign; 112 evaluated for detection):**
+  - `bn57_ldap_same_timestamp_worker_child`: an app helper (child of the worker) opens 6 LDAP connections in the same
+    second - nothing fires anywhere.
+  - `atk83_two_steps_same_ts_ldap_medium`: whoami + ipconfig under the worker, then the same 6 same-second LDAP
+    connections - AIA-02 Medium, `not_expected: [AIA-SEQ, AIA-14, AIA-03]`, no isolate / quarantine / kill.
+  - `atk84_ldap_burst_distinct_events_same_ts`: whoami + ipconfig, then 36 LDAP connections from an encoded PowerShell
+    child of the worker in six bursts of 6 same-timestamp events (every 20 s) - NETRECON at the 30th DISTINCT event,
+    `AIA-SEQ` High at +200 s (`seq_high`) on Defender (both variants), Sentinel, LogScale and FortiSIEM; AIA-14 Medium also on
+    SentinelOne (14l). Accepted: Sigma AIA-SEQ / AIA-14 (no LDAP-burst rule: Sysmon 3 has no parent image), SentinelOne
+    AIA-SEQ (a burst is not an S1 sequence step, as atk56), FortiEDR AIA-SEQ (network-burst forms not built natively). A
+    per-timestamp key would see 6 timestamps and miss it.
+  - **Counterfactual (pre-fix text, `ldap_count="pairs"` on Sentinel):** `emu:sentinel` FIRED AIA-SEQ and AIA-14 on atk83
+    (a High from two real steps), UNEXPECTED AIA-14 on bn57 ("36 LDAP connections"), EARLY AIA-SEQ on atk84 (+120 s, the
+    first burst: 6 x 6). Every other column was unchanged; Defender never fired (its left-hand group includes `ReportId`).
+- **Named mutations 209 -> 217:** Sentinel - the pre-fix `countif(L2)` / `sum(LdapN)` pair restored (AIA-SEQ),
+  `make_list_if` (rows, not events; AIA-14), `EvKey = tostring(TimeGenerated)` (per-timestamp key), the join's `K2 =
+  EvKey` replaced by `Ing`, AIA-09's left-hand `distinct` dropped; Defender - the pre-fix pair restored, `make_list_if`,
+  `EvKey = tostring(Timestamp)`. The former `L2 = LdapChild) on ...` keying mutations were retargeted to `K2 = EvKey) on ...`.
+- **AIA-09 (same self-join class, Sentinel):** the left-hand side is the distinct window ends; drift literal
+  `| distinct SrcIP, TargetHost, TimeGenerated` (the emulation already counted each request once).
+- **S16:** `WATCHLIST_COLUMNS` + the optional TI lists' headers (`cluster`, `category`, `source`, `added`); two new
+  mutations (AIA-11 `cluster` / `category` read by name), 8 in total. The public exporter keeps its own copy of the list:
+  `~/red-team/aia_public_export.py` `WATCHLIST_COLUMNS_BASE` (feeds the WATCHLIST check, exit 6), updated the same way
+  (it also reads this file's `WATCHLIST_COLUMNS` with `ast` when the cut contains the lab).
+- **Results (2026-12-13):** full / contain-light / audit x Defender both: RESULT PASS (0 failing checks; 112 scenarios
+  evaluated); SAFETY 0; drift 1162 / 1162 / 399,
+  0 survived; named 217/217; S12 18/18, S13 144/144, S14 24/24, S15 8/8 (max rule query 9,458, max function 8,554), S16 8/8.

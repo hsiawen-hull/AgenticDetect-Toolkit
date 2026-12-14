@@ -22,7 +22,7 @@ CONFIDENCE = "Low"
 VIA = ["fw", "web", "edr"]
 TABLES = ["CommonSecurityLog", "W3CIISLog", "DeviceNetworkEvents"]
 RULE_REF = "microsoft/sentinel/rules/AIA-11_KnownAgenticInfrastructure.yaml"
-RULE_TEXT = S.BLOCK_RULE_TEXT + ['and Outbound   // inbound AIA-11 (Low) is NEVER blockable', '| extend RemoteIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP), LocalIP = iff(LocalIP startswith "::ffff:", substring(LocalIP, 7), LocalIP)', '| extend Outbound = Direction == "outbound" and array_length(set_intersect(AllClasses, dynamic(["A", "B", "C", "D"]))) > 0',
+RULE_TEXT = S.BLOCK_RULE_TEXT + ['                     and Outbound\n  | extend AttackerIP = iff(BlockOK, SrcIP, "")', '| extend RemoteIP = iff(RemoteIP startswith "::ffff:", substring(RemoteIP, 7), RemoteIP), LocalIP = iff(LocalIP startswith "::ffff:", substring(LocalIP, 7), LocalIP)', '| extend Outbound = Direction == "outbound" and array_length(set_intersect(AllClasses, dynamic(["A", "B", "C", "D"]))) > 0',
              'Direction = iff(ActionType == "InboundConnectionAccepted", "inbound", "outbound")']
 
 

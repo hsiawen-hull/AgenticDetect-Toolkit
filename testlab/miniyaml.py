@@ -248,6 +248,7 @@ class _Parser:
         if rest in ("|", "|-", ">", ">-"):
             self.i += 1
             return self.block_scalar(rest, ind)
+        had_comment = _strip_comment(rest) != rest.rstrip()
         rest = _strip_comment(rest)
         if rest[:1] in "[{":
             buf = rest
@@ -259,7 +260,35 @@ class _Parser:
                 self.i += 1
             return _flow(buf)
         self.i += 1
+        if rest[:1] not in "'\"" and not had_comment:
+            rest = self.plain_continuation(rest, ind)
         return _scalar(rest)
+
+    def plain_continuation(self, rest, ind):
+        """A plain (unquoted) scalar may continue on the following lines when they are indented past `ind` (YAML
+        multi-line plain scalar): lines are folded with one space, a run of n empty lines becomes n newlines; a
+        comment line or a line not indented past `ind` ends it. (2026-12-13: Sentinel rule YAML written by PyYAML
+        wraps long descriptions this way; cross-checked against PyYAML by gen_sentinel_import.py --selftest.)"""
+        parts, j, blanks = [rest], self.i, 0
+        while j < len(self.raw):
+            line = self.raw[j].replace("\t", "    ")
+            if not line.strip():
+                blanks += 1
+                j += 1
+                continue
+            lind = len(line) - len(line.lstrip(" "))
+            s = line.strip()
+            if lind <= ind or s.startswith("#"):
+                break
+            body = _strip_comment(s)
+            parts.append("\n" * blanks if blanks else " ")
+            parts.append(body)
+            blanks = 0
+            j += 1
+            self.i = j
+            if body != s:          # a comment ends the scalar
+                break
+        return "".join(parts)
 
     def node(self, ind):
         t = self.peek()

@@ -1,0 +1,22 @@
+# Synthetic benign scenario (2026-12-13, verified HIGH finding: the Sentinel AIA_NetRecon self-join multiplied
+# same-timestamp rows). The web application's directory helper - a child of the worker - opens 6 LDAP connections to
+# the DC in the same second (one batch lookup). 6 distinct connection events, far below the 30-connection LDAP burst:
+# no NETRECON, nothing fires. Pre-fix, Sentinel grouped the left-hand rows of its self-join by (HostKey, Via,
+# TimeGenerated, Ing): the 6 rows formed one group, each joined all 6, and countif(L2) = 36 >= 30 raised a false
+# EDR-evidenced NETRECON step (AIA-14 Medium here; with two real steps an AIA-SEQ High - atk83).
+id: bn57_ldap_same_timestamp_worker_child
+kind: benign
+title: 'Worker child opens 6 LDAP connections in the same second (one batch lookup) - no NETRECON, nothing fires'
+provenance:
+  - 'synthetic (2026-12-13 verified finding: same-timestamp LDAP rows multiplied by the Sentinel NETRECON self-join)'
+seed: 5757
+domain: corp.example.org
+assets:
+  - {host: web57, ip: 192.0.2.157, site: hr57.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: 'C:\Program Files\Contoso HR\DirLookup.exe', parent_image: w3wp.exe, cmdline: '"C:\Program Files\Contoso HR\DirLookup.exe" --batch staff-photos', ms_noise: false}
+  - {t: 1, type: network_conn, image: DirLookup.exe, dst: 192.0.2.201, dst_port: 389, app: ldap, bytes_out: 600, bytes_in: 1200, ms_noise: false, repeat: 6, every: 0}
+expected:
+  aia: []
+  not_expected: [AIA-14, AIA-SEQ]
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]

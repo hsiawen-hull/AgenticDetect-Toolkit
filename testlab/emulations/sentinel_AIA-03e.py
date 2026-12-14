@@ -20,7 +20,7 @@ RULE_REF = "microsoft/sentinel/rules/AIA-03e_MachineKeyExpression_Process.yaml"
 RULES = ['AIA-03e']
 RULE_TEXT = [_kql.KEY_EXPRESSION, _kql.KEY_LITERAL, "| extend Cmd = tolower(ProcessCommandLine)",
              '| where Cmd matches regex @"' + _kql.KEY_EXPRESSION + '"\n  | where not(Cmd matches regex @"' + _kql.KEY_LITERAL + '")',
-             "// review 2: EVERY branch needs web-worker lineage",
+             S.LINEAGE_LINE,
              'AIA_Rule = "AIA-03e", KeyTier = "EXPRESSION", Response = "page only (no automated action)"']
 RK = kql_regex(_kql.KEY_EXPRESSION)
 RL = kql_regex(_kql.KEY_LITERAL)

@@ -1670,11 +1670,21 @@ def named_mutations(emus):
     ok, probs = 0, []
     for name, path, old, new in NAMED_MUTATIONS:
         e = by.get(name)
-        text = open(os.path.join(PACK, path), encoding="utf-8").read()
-        if e is None or old not in text:
+        # 2026-12-13: a rule may span several files (a Sentinel rule + the saved workspace functions it calls). `path` names
+        # the rule; the edit is applied to EVERY file of the rule that carries the target text (as the former one-file
+        # rule replaced every occurrence in its file). Target text in none of them = stale mutation (reported).
+        cands = [path] + ([p for p, _s in _framework._ref_parts(e.mod) if p != path] if e is not None else [])
+        over = {}
+        for p in cands:
+            fp = os.path.join(PACK, p)
+            if os.path.isfile(fp):
+                t2 = open(fp, encoding="utf-8").read()
+                if old in t2:
+                    over[p] = t2.replace(old, new)
+        if e is None or not over:
             probs.append("named mutation %s: target text not in %s (update NAMED_MUTATIONS)" % (name, path))
             continue
-        if _framework.check_rule_text(e.mod, PACK, override={path: text.replace(old, new)}):
+        if _framework.check_rule_text(e.mod, PACK, override=over):
             ok += 1
         else:
             probs.append("MUTATION SURVIVED (named) %s: %r -> %r in %s" % (name, old[:50], new[:50], path))
@@ -1955,10 +1965,11 @@ def key_tier_invariants(override=None, models=None):
     if not d03e or "no device action in any variant" not in d03e or "-ACT-" in d03e.replace("none has an -ACT- copy", ""):
         probs.append(("S14", "Defender AIA-03e (KEY EXPRESSION) is not page-only (no device action, no -ACT- copy)"))
     # Sentinel: AIA-03a keys on the image; AIA-03e is marked page only
-    sa = txt["microsoft/sentinel/rules/AIA-03a_MachineKeyExtraction_Process.yaml"]
+    # 2026-12-13: the Sentinel rule's `query:` block only (comments now live in the file header and must never satisfy it)
+    sa = _framework.yaml_query_block(txt["microsoft/sentinel/rules/AIA-03a_MachineKeyExtraction_Process.yaml"]) or ""
     if '| where FileName =~ "aspnet_regiis.exe"' not in sa or re.search(r"Cmd matches regex @\"[^\"]*aspnet_regiis", sa):
         probs.append(("S14", "Sentinel AIA-03a (KEY PROVEN) is not keyed on the aspnet_regiis.exe image"))
-    se = txt["microsoft/sentinel/rules/AIA-03e_MachineKeyExpression_Process.yaml"]
+    se = _framework.yaml_query_block(txt["microsoft/sentinel/rules/AIA-03e_MachineKeyExpression_Process.yaml"]) or ""
     if 'KeyTier = "EXPRESSION", Response = "page only (no automated action)"' not in se:
         probs.append(("S14", "Sentinel AIA-03e (KEY EXPRESSION) is not marked page only"))
     # LogScale: 03p keys on the image; AIA-03e never a containment trigger
@@ -2131,7 +2142,7 @@ def key_tier_mutation_selftest(models):
 WINDOW_KEYS_DIR = os.path.join(HERE, "window_keys")
 ALERT_ONLY_MARK = "ALERT-ONLY APPROXIMATION"
 # (file glob relative to PACK, kind) - the rule code S13 scans for fixed buckets
-S13_SCAN = [("microsoft/sentinel/rules/*.yaml", "kql-yaml"), ("microsoft/defender/aia_custom_detections.kql", "kql"),
+S13_SCAN = [("microsoft/sentinel/rules/*.yaml", "kql-yaml"), ("microsoft/sentinel/functions/*.yaml", "kql-yaml"), ("microsoft/defender/aia_custom_detections.kql", "kql"),
             ("crowdstrike/aia_logscale.md", "md-code"), ("sentinelone/aia_star_rules.md", "md-code"),
             ("fortinet/fortisiem/aia_rules_fortisiem.md", "fortisiem"), ("sigma/*.yml", "sigma")]
 S13_FORBIDDEN = re.compile(r"\bbin(_at|_auto)?\s*\(|\bstartof(day|hour|week|month)\s*\(|\bbucket\s*\(|\btimeChart\s*\(|"
@@ -2244,10 +2255,14 @@ def window_invariants(override=None, keys=None, models=None):
             if ent.get("window") not in ("none", "sliding"):
                 probs.append(("S13b", "%s %s: window must be 'none' or 'sliding'" % (plat, r)))
                 continue
-            text = read(ent.get("source", "")) or ""
-            if not text:
+            # 2026-12-13: `source` may be a list (a Sentinel rule + the saved workspace functions it calls)
+            srcs = ent.get("source", "")
+            srcs = list(srcs) if isinstance(srcs, (list, tuple)) else [srcs]
+            parts = [read(s) for s in srcs]
+            if not srcs or any(not x for x in parts):
                 probs.append(("S13b", "%s %s: source %s missing" % (plat, r, ent.get("source"))))
                 continue
+            text = "\n".join(parts)
             if ent["window"] == "sliding" and not ent.get("literals"):
                 probs.append(("S13b", "%s %s: a windowed rule needs its per-host / sliding literals" % (plat, r)))
             for lit in ent.get("literals") or []:
@@ -2289,17 +2304,363 @@ def window_mutation_selftest(models):
             probs.append("WINDOW MUTATION SURVIVED in %s: %r -> %r" % (path, old[:50], new[:50]))
     for plat, ents in sorted(keys.items()):
         for r, ent in sorted(ents.items()):
+            srcs = ent["source"] if isinstance(ent["source"], (list, tuple)) else [ent["source"]]
             for lit in ent.get("literals") or []:
                 n += 1
-                pth = os.path.join(PACK, ent["source"])
-                text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
-                if lit not in text:
+                over = {}
+                for s in srcs:      # 2026-12-13: removed from every source file of the rule that carries it
+                    pth = os.path.join(PACK, s)
+                    text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
+                    if lit in text:
+                        over[s] = text.replace(lit, "")
+                if not over:
                     continue      # already reported by window_invariants
-                if window_invariants({ent["source"]: text.replace(lit, "")}, keys, models):
+                if window_invariants(over, keys, models):
                     ok += 1
                 else:
                     probs.append("WINDOW-KEY LITERAL REMOVAL SURVIVED %s %s: %r" % (plat, r, lit[:60]))
     return ok, n, probs
+
+
+# ---- 2026-12-13: S15 Microsoft Sentinel platform limits (fixed check, mutation-tested every run) -------------------
+# Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn: "Create scheduled analytics
+# rules" / the ARM alertRules query property); AIA-SEQ (44,577) and AIA-14 (14,329) could not be created at all. S15:
+#   S15a  every shipped rule query (microsoft/sentinel/rules/*.yaml, `query:` as shipped = YAML-loaded, comments included) is
+#         <= 10,000 characters; every saved-function body (microsoft/sentinel/functions/*.yaml) too [ASSUMPTION: no documented limit
+#         of its own - the pack holds them to the same cap]. Over SENTINEL_QUERY_WARN (9,000) is reported, not failed.
+#   S15b  every AIA_* function a rule / function calls exists as sentinel/functions/<alias>.yaml (functionAlias = file
+#         name), every function file is reached from a rule, and no function calls itself (directly or transitively).
+#   S15c  a scheduled rule sees only rows inside its queryPeriod: every ago() window of the rule and of every function it
+#         reaches is <= that queryPeriod, and the identity map's window (AIA_IdentityMap / AIA_NetRecon argument) EQUALS
+#         it (the identity window is stated where it is used, never a wider one the rule cannot see).
+SENTINEL_QUERY_MAX = 10000
+SENTINEL_QUERY_WARN = 9000
+SENTINEL_RULES_GLOB = "microsoft/sentinel/rules/*.yaml"
+SENTINEL_FUNCS_GLOB = "microsoft/sentinel/functions/*.yaml"
+IDENTITY_WINDOW_FUNCS = ("AIA_IdentityMap", "AIA_NetRecon")
+_TS_UNIT = {"d": 86400, "h": 3600, "m": 60, "s": 1, "ms": 0.001}
+
+
+def _kql_code(q):
+    """Query text without string literals and // comments (identifiers / calls only)."""
+    q = re.sub(r'@"(?:[^"]|"")*"|@\'(?:[^\']|\'\')*\'|"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'', '""', q)
+    return "\n".join(l for l in q.split("\n") if not l.strip().startswith("//"))
+
+
+def _timespan(expr, lets):
+    """Seconds of a KQL timespan expression made of literals / let names joined by '+' (None = not evaluable)."""
+    tot = 0.0
+    for part in [x.strip() for x in expr.split("+")]:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)(ms|d|h|m|s)", part)
+        if m:
+            tot += float(m.group(1)) * _TS_UNIT[m.group(2)]
+        elif part in lets:
+            v = _timespan(lets[part], {k: x for k, x in lets.items() if k != part})
+            if v is None:
+                return None
+            tot += v
+        else:
+            return None
+    return tot
+
+
+def sentinel_limits(override=None):
+    """S15: ([(id, problem)], {file: shipped length}) over the Sentinel rule and saved-function YAML (override = {path: text})."""
+    import glob
+    override = override or {}
+    probs, lengths = [], {}
+
+    def files(pat):
+        out = {os.path.relpath(p, PACK): None for p in glob.glob(os.path.join(PACK, pat))}
+        out.update({k: None for k in override if fnmatch_path(k, pat)})
+        for k in sorted(out):
+            if k in override:
+                out[k] = override[k]
+            else:
+                out[k] = open(os.path.join(PACK, k), encoding="utf-8").read()
+        return out
+    rules, funcs = files(SENTINEL_RULES_GLOB), files(SENTINEL_FUNCS_GLOB)
+    q = {}
+    for path, text in list(rules.items()) + list(funcs.items()):
+        body = _framework.yaml_query_block(text, dedent=True)
+        if body is None:
+            probs.append(("S15a", "%s: no `query: |` block found" % path))
+            continue
+        q[path] = body
+        lengths[path] = len(body)
+        if len(body) > SENTINEL_QUERY_MAX:
+            probs.append(("S15a", "%s: %s of %d characters > %d (Microsoft Sentinel analytics-rule limit; move parts into "
+                                  "saved functions, comments into the header)" % (
+                path, "query" if path in rules else "function body", len(body), SENTINEL_QUERY_MAX)))
+    # S15b: functions resolvable, reached, acyclic
+    alias = {}
+    for path, text in funcs.items():
+        m = re.search(r"(?m)^functionAlias:\s*(\S+)\s*$", text)
+        a = m.group(1) if m else None
+        if not a or os.path.basename(path) != a + ".yaml":
+            probs.append(("S15b", "%s: functionAlias %r must equal the file name" % (path, a)))
+        if a:
+            alias[a] = path
+
+    def calls(path):
+        code = _kql_code(q.get(path, ""))
+        defined = set(re.findall(r"\blet\s+(\w+)\s*=", code))
+        assigned = set(re.findall(r"\b(AIA_\w+)\s*=(?!=)", code))
+        params = set()
+        if path in funcs:
+            pm = re.search(r"(?m)^functionParameters:\s*'?([^'\n]*)'?", funcs[path])
+            params = set(re.findall(r"(\w+)\s*:", pm.group(1))) if pm else set()
+        return {t for t in re.findall(r"\b(AIA_\w+)\b", code)} - defined - assigned - params
+    graph = {p: calls(p) for p in q}
+    for p, cs in sorted(graph.items()):
+        for c in sorted(cs - set(alias)):
+            probs.append(("S15b", "%s calls %s: no saved function sentinel/functions/%s.yaml" % (p, c, c)))
+    reach = {}
+
+    def closure(p, seen=()):
+        out = set()
+        for c in graph.get(p, ()):
+            fp = alias.get(c)
+            if not fp:
+                continue
+            if fp in seen or fp == p:
+                probs.append(("S15b", "function cycle: %s -> %s" % (p, fp)))
+                continue
+            out |= {fp} | closure(fp, seen + (p,))
+        return out
+    for r in rules:
+        reach[r] = closure(r)
+    used = set().union(*reach.values()) if reach else set()
+    for a, fp in sorted(alias.items()):
+        if fp not in used:
+            probs.append(("S15b", "%s: saved function %s is not called by any shipped rule" % (fp, a)))
+    # S15c: windows inside the queryPeriod; the identity window = the queryPeriod
+    for r, text in sorted(rules.items()):
+        if not re.search(r"(?m)^kind:\s*Scheduled\s*$", text):
+            continue
+        m = re.search(r"(?m)^queryPeriod:\s*(\S+)\s*$", text)
+        qp = _timespan(m.group(1), {}) if m else None
+        if qp is None:
+            probs.append(("S15c", "%s: scheduled rule without a readable queryPeriod" % r))
+            continue
+        for p in [r] + sorted(reach.get(r, ())):
+            code = _kql_code(q.get(p, ""))
+            lets = dict(re.findall(r"\blet\s+(\w+)\s*=\s*([^;]+);", code))
+            params = {}
+            if p in funcs:
+                pm = re.search(r"(?m)^functionParameters:\s*'?([^'\n]*)'?", funcs[p])
+                params = dict(re.findall(r"(\w+)\s*:\s*timespan\s*=\s*([\w.]+)", pm.group(1))) if pm else {}
+            for expr in re.findall(r"\bago\(\s*([^)]*?)\s*\)", code):
+                if expr in params:
+                    continue          # a parameter: checked at the call sites below
+                v = _timespan(expr, lets)
+                if v is None:
+                    probs.append(("S15c", "%s (rule %s): ago(%s) not evaluable - state the window as a timespan" % (p, r, expr)))
+                elif v > qp:
+                    probs.append(("S15c", "%s (rule %s): ago(%s) = %gh reaches beyond the rule's queryPeriod %gh (a scheduled "
+                                          "rule only sees its queryPeriod)" % (p, r, expr, v / 3600, qp / 3600)))
+            for fn, arg in re.findall(r"\b(AIA_\w+)\(\s*([^)]*?)\s*\)", code):
+                if not arg or arg in params:
+                    continue
+                v = _timespan(arg, lets)
+                if v is None or v > qp:
+                    probs.append(("S15c", "%s (rule %s): %s(%s) window beyond the rule's queryPeriod" % (p, r, fn, arg)))
+                elif fn in IDENTITY_WINDOW_FUNCS and v != qp:
+                    probs.append(("S15c", "%s (rule %s): %s(%s) - the identity window must equal the rule's queryPeriod "
+                                          "(%gh)" % (p, r, fn, arg, qp / 3600)))
+    return probs, lengths
+
+
+def fnmatch_path(path, pat):
+    import fnmatch
+    return fnmatch.fnmatch(path, pat)
+
+
+def _s15_mutations():
+    """Each edit must make sentinel_limits() report: an over-length rule query (a long comment counts: it ships), an
+    over-length function body, a call to a missing function, an orphaned function, an identity window wider than the
+    queryPeriod (rule and function), an ago() beyond the queryPeriod."""
+    big = "  // " + "x" * SENTINEL_QUERY_MAX + "\n"
+    return [
+        ("over-length rule query", "microsoft/sentinel/rules/AIA-04a_WebWorkerWritesScriptPage.yaml", "query: |-\n", "query: |-\n" + big),
+        ("over-length rule query (one long line of code)", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml",
+         "  let Lookback = 105m;\n", "  let Lookback = 105m;\n  let Pad = \"" + "y" * SENTINEL_QUERY_MAX + "\";\n"),
+        ("over-length function body", "microsoft/sentinel/functions/AIA_SEQ_ProcSteps.yaml", "query: |-\n", "query: |-\n" + big),
+        ("call to a missing function", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", "  let ProcSteps = AIA_SEQ_ProcSteps;",
+         "  let ProcSteps = AIA_SEQ_ProcStepz;"),
+        ("function no longer called (orphan)", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", "  let ImpairHost = AIA_SEQ_ImpairHost;",
+         "  let ImpairHost = datatable(ImpairTime: datetime)[];"),
+        ("identity window wider than queryPeriod (rule)", "microsoft/sentinel/rules/AIA-14_ServerInternalRecon.yaml",
+         "  union CmdForm, AIA_NetRecon(2h)", "  union CmdForm, AIA_NetRecon(14d)"),
+        ("identity window != queryPeriod (function)", "microsoft/sentinel/functions/AIA_SEQ_FileSteps.yaml",
+         "  let IdentityMap = AIA_IdentityMap(26h);", "  let IdentityMap = AIA_IdentityMap(2h);"),
+        ("ago() beyond queryPeriod", "microsoft/sentinel/rules/AIA-06_DefenceImpairmentAfterWebExploit.yaml",
+         "      | where TimeGenerated > ago(2h)\n      | summarize Signed", "      | where TimeGenerated > ago(7d)\n      | summarize Signed"),
+    ]
+
+
+def sentinel_limits_selftest():
+    """Every _s15_mutations() edit (first occurrence) must make sentinel_limits() report. Returns (detected, total, problems)."""
+    ok, probs, muts = 0, [], _s15_mutations()
+    for name, path, old, new in muts:
+        pth = os.path.join(PACK, path)
+        text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
+        if old not in text:
+            probs.append("S15 mutation %r: target text not in %s (update _s15_mutations)" % (name, path))
+            continue
+        if sentinel_limits({path: text.replace(old, new, 1)})[0]:
+            ok += 1
+        else:
+            probs.append("S15 MUTATION SURVIVED %r in %s" % (name, path))
+    return ok, len(muts), probs
+
+
+# ---- 2026-12-13: S16 watchlist columns read through column_ifexists() (field-confirmed, fixed check, mutation-tested) --
+# A Sentinel watchlist that was just created or re-uploaded can return ZERO rows for a few minutes; during that window a
+# query that names a watchlist column directly (`_GetWatchlist('AIA_AssetClass') | ... tostring(Class)`) fails to COMPILE
+# ("Failed to resolve scalar expression named 'Class'") instead of falling back to the default. Every watchlist column read
+# by name in the shipped Sentinel rules, saved functions, the optional playbook's queries and the Defender queries goes
+# through column_ifexists("<col>", "") (SearchKey, always present, is exempt). With "" the fallback holds: an untagged /
+# unlisted host is class B, an empty allowlist suppresses nothing, Mode falls back to Audit.
+WATCHLIST_COLUMNS = ("Value", "Type", "Owner", "Reason", "Expires", "Host", "IP", "Class", "Role", "Notes", "Key",
+                     "ReleasedUtc", "WatermarkUtc", "ReleasedBy", "Why", "ip", "Category", "Source", "Basis", "BlockDays",
+                     # 2026-12-13: the optional TI lists AIA-11 reads (analyzer/build_feed_lists.py headers):
+                     # ARTEX_AI = ip, cluster, source, added; NemesIIS_IOC = ip, category, source, added
+                     "cluster", "category", "source", "added")
+WATCHLIST_FILES = (("microsoft/sentinel/rules/*.yaml", "yaml"), ("microsoft/sentinel/functions/*.yaml", "yaml"),
+                   ("microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json", "json"), ("microsoft/defender/aia_custom_detections.kql", "kql"))
+_KQL_TOK = re.compile(r'@"(?:[^"]|"")*"|@\'(?:[^\']|\'\')*\'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|'
+                      r'[A-Za-z_][A-Za-z0-9_]*|==|!=|=~|!~|=|\(|\)|;|\||[^\sA-Za-z_]', re.S)
+
+
+def watchlist_bare_reads(q):
+    """[(start, end, column)] of watchlist columns read by name (not through column_ifexists) in KQL text q: inside each
+    `_GetWatchlist('X')` pipeline (up to the `;` / closing parenthesis / end that ends it), a column of WATCHLIST_COLUMNS
+    used before a pipe stage assigned it (an extend / project / summarize output name counts from the next stage on)."""
+    toks = [(m.start(), m.end(), m.group(0)) for m in _KQL_TOK.finditer(q)]
+    out = []
+    i = 0
+    while i < len(toks):
+        if toks[i][2] != "_GetWatchlist":
+            i += 1
+            continue
+        j = i + 1          # skip the call's own argument list
+        if j < len(toks) and toks[j][2] == "(":
+            d = 0
+            while j < len(toks):
+                d += toks[j][2] == "("
+                d -= toks[j][2] == ")"
+                j += 1
+                if d == 0:
+                    break
+        depth, assigned, pending = 0, set(), set()
+        while j < len(toks):
+            s, e, t = toks[j]
+            if t == "(":
+                depth += 1
+            elif t == ")":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif t == ";" and depth == 0:
+                break
+            elif t == "|" and depth == 0:
+                assigned |= pending
+                pending = set()
+            elif t in WATCHLIST_COLUMNS:
+                nxt = toks[j + 1][2] if j + 1 < len(toks) else ""
+                prv = toks[j - 1][2] if j > 0 else ""
+                if nxt == "=":
+                    pending.add(t)               # an output name of this stage (visible from the next stage)
+                elif prv == "." or t in assigned:
+                    pass
+                else:
+                    out.append((s, e, t))
+            j += 1
+        i = j
+    return out
+
+
+def _watchlist_texts(override=None):
+    import glob
+    override = override or {}
+    out = {}
+    for pat, kind in WATCHLIST_FILES:
+        for p in sorted(glob.glob(os.path.join(PACK, pat))):
+            rel = os.path.relpath(p, PACK)
+            out[rel] = (kind, override.get(rel, open(p, encoding="utf-8").read()))
+    return out
+
+
+def _watchlist_queries(kind, text):
+    """[(label, KQL text)] of one file: YAML `query:` block, the Defender .kql file, or every JSON string value of the
+    playbook that reads a watchlist."""
+    if kind == "yaml":
+        return [("query", _framework.yaml_query_block(text) or "")]
+    if kind == "kql":
+        return [("kql", text)]
+    found = []
+
+    def walk(x, path):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, path + "/" + str(k))
+        elif isinstance(x, list):
+            for n, v in enumerate(x):
+                walk(v, "%s[%d]" % (path, n))
+        elif isinstance(x, str) and "_GetWatchlist" in x:
+            found.append((path, x))
+    walk(json.loads(text), "")
+    return found
+
+
+def watchlist_invariants(override=None):
+    """S16: [(id, problem)] - a watchlist column read by name, not through column_ifexists(), in the shipped text."""
+    probs = []
+    for rel, (kind, text) in sorted(_watchlist_texts(override).items()):
+        for label, q in _watchlist_queries(kind, text):
+            for s, _e, col in watchlist_bare_reads(q):
+                line = q.count("\n", 0, s) + 1
+                probs.append(("S16", "%s (%s, line %d): watchlist column %s read by name - use column_ifexists(\"%s\", \"\") "
+                                     "(a just-uploaded watchlist can return no rows and the query then fails to compile)" % (
+                                         rel, label[:40], line, col, col)))
+    return probs
+
+
+def _s16_mutations():
+    """Each edit (first occurrence) must make watchlist_invariants() report: an unwrapped read in a rule header, in a
+    saved function, in the playbook (JSON-embedded query) and in the Defender TI branch (a by-name column)."""
+    w = 'tostring(column_ifexists("%s", ""))'
+    return [
+        ("rule: Class unwrapped", "microsoft/sentinel/rules/AIA-04a_WebWorkerWritesScriptPage.yaml", w % "Class", "tostring(Class)"),
+        ("rule: allowlist Type unwrapped", "microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml", w % "Type", "tostring(Type)"),
+        ("function: Role unwrapped", "microsoft/sentinel/functions/AIA_NetRecon.yaml", w % "Role", "tostring(Role)"),
+        ("function: identity Host unwrapped", "microsoft/sentinel/functions/AIA_IdentityMap.yaml", w % "Host", "tostring(Host)"),
+        ("playbook: Value unwrapped", "microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json",
+         "tostring(column_ifexists('Value', ''))", "tostring(Value)"),
+        # 2026-12-13: the optional TI lists' own columns (AIA-11 read them by name before)
+        ("rule: ARTEX_AI cluster unwrapped", "microsoft/sentinel/rules/AIA-11_KnownAgenticInfrastructure.yaml", w % "cluster", "tostring(cluster)"),
+        ("rule: NemesIIS_IOC category unwrapped", "microsoft/sentinel/rules/AIA-11_KnownAgenticInfrastructure.yaml", w % "category",
+         "tostring(category)"),
+        ("defender: TI list read by a named column", "microsoft/defender/aia_custom_detections.kql",
+         "(_GetWatchlist('AIA_TI') | project IP = tostring(SearchKey), TIList = \"AIA_TI\")",
+         "(_GetWatchlist('AIA_TI') | project IP = tostring(ip), TIList = \"AIA_TI\")"),
+    ]
+
+
+def watchlist_selftest():
+    ok, probs, muts = 0, [], _s16_mutations()
+    for name, path, old, new in muts:
+        pth = os.path.join(PACK, path)
+        text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
+        if old not in text:
+            probs.append("S16 mutation %r: target text not in %s (update _s16_mutations)" % (name, path))
+            continue
+        if watchlist_invariants({path: text.replace(old, new, 1)}):
+            ok += 1
+        else:
+            probs.append("S16 MUTATION SURVIVED %r in %s" % (name, path))
+    return ok, len(muts), probs
 
 
 def config_mutation_selftest():
@@ -2502,6 +2863,17 @@ def main(argv=None):
     problems += ["SAFETY %s (key tiers): %s" % (k, v) for k, v in key_probs]
     key_ok, key_n, key_mut_probs = key_tier_mutation_selftest(models)
     problems += key_mut_probs
+    # 2026-12-13: S15 Microsoft Sentinel platform limits (10,000-character query, functions resolvable, windows inside the
+    # queryPeriod / identity window = queryPeriod), mutation-tested every run
+    s15_probs, s15_len = sentinel_limits()
+    problems += ["SAFETY %s (Sentinel limits): %s" % (k, v) for k, v in s15_probs]
+    s15_ok, s15_n, s15_mut_probs = sentinel_limits_selftest()
+    problems += s15_mut_probs
+    # 2026-12-13 (field-confirmed): S16 watchlist columns read through column_ifexists(), mutation-tested every run
+    s16_probs = watchlist_invariants()
+    problems += ["SAFETY %s (watchlist columns): %s" % (k, v) for k, v in s16_probs]
+    s16_ok, s16_n, s16_mut_probs = watchlist_selftest()
+    problems += s16_mut_probs
     dets = [AnalyzerDetector(o.mode), SigmaDetector(o.sigma_venv)]
     dvars = ["strict", "nrt"] if o.defender_variant == "both" else [o.defender_variant]
     for plat in _framework.PLATFORMS:
@@ -2545,6 +2917,18 @@ def main(argv=None):
         len(win_probs), win_ok, win_n))
     print("  key-tier invariants S14 (KEY EXPRESSION never acts alone, review 11): %d problem(s); key-tier mutations "
           "%d/%d detected" % (len(key_probs), key_ok, key_n))
+    s15_rules = {k: v for k, v in s15_len.items() if k.startswith("microsoft/sentinel/rules/")}
+    s15_funcs = {k: v for k, v in s15_len.items() if k.startswith("microsoft/sentinel/functions/")}
+    print("  Sentinel limits S15 (2026-12-13: query <= %d chars, functions resolvable, windows <= queryPeriod): %d problem(s); "
+          "%d rule queries (max %d), %d saved-function bodies (max %d); S15 mutations %d/%d detected" % (
+              SENTINEL_QUERY_MAX, len(s15_probs), len(s15_rules), max(s15_rules.values() or [0]), len(s15_funcs),
+              max(s15_funcs.values() or [0]), s15_ok, s15_n))
+    print("  watchlist columns S16 (2026-12-13: every by-name watchlist column read through column_ifexists): %d problem(s); "
+          "S16 mutations %d/%d detected" % (len(s16_probs), s16_ok, s16_n))
+    for k, v in sorted(s15_len.items()):
+        if v > SENTINEL_QUERY_WARN:
+            print("    note: %s is %d characters (above the %d headroom target, under the %d limit)" % (
+                k, v, SENTINEL_QUERY_WARN, SENTINEL_QUERY_MAX))
     for pr in problems:
         print("  emulation problem: %s" % pr)
     print()

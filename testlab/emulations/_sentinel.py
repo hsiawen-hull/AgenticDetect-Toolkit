@@ -184,9 +184,15 @@ def request_corroborated(tables, window=1800):
     return out
 
 
+# 2026-12-13: the web-worker lineage line of the process rules (AIA-03a / AIA-03e / AIA-04b), verbatim. It replaces the
+# drift literal "// review 2: EVERY branch needs web-worker lineage" (a COMMENT, moved out of the query for the
+# 10,000-character limit): the predicate itself is now bound, not the comment that described it
+LINEAGE_LINE = '| where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))'
+
+
 # ---- review 3: block eligibility shared by the web / edge rules (BlockOK / AttackerIP) ----------------------------
 NONPUBLIC = 'let NonPublic = dynamic(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]);'
-BLOCK_RULE_TEXT = [NONPUBLIC, "           Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n", "| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and ", "case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\",", "let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ (\"Proxy\", \"OwnNet\")",
+BLOCK_RULE_TEXT = [NONPUBLIC, "           Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n", "| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and ", "case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\",", "let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"Proxy\", \"OwnNet\")",
                    '| extend AttackerIP = iff(BlockOK, SrcIP, "")', "| extend SupportTime = TimeGenerated"]
 
 
@@ -229,15 +235,18 @@ NET_RULE_TEXT = [
     'and RemotePort in (389, 636, 3268, 3269)',
     '| where ipv4_is_in_any_range(DestinationIP, InternalNets) and SourceIP != DestinationIP',
     '| join kind=inner SrcHostByIP on $left.SourceIP == $right.RIP',
-    '| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via',
+    '| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild, K2 = EvKey) on HostKey, Via',
     '| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)',
-    '| summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by HostKey, Via, TimeGenerated, Ing, IP2',
+    '| summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by HostKey, Via, TimeGenerated, Ing, IP2',
+    # 2026-12-13 (verified HIGH): one key per EVENT (EDR: DeviceId + ReportId + Timestamp; firewall: session-field hash)
+    'Via = "edr", Ing = ingestion_time(), EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp)))',
+    'EvKey = hash_sha256(strcat(TimeGenerated, "|", SourceIP, "|", SourcePort, "|", DestinationIP, "|", DestinationPort, "|", DeviceAction)))',
     '| where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30',
     '| where EventID in (4625, 4771)',
     '| extend Ing = ingestion_time(), SrcIP = trim_start(@"::ffff:", tostring(IpAddress)), Account = tolower(tostring(TargetUserName))',
     '| join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey',
     '| where T2 between ((TimeGenerated - 10m) .. TimeGenerated)', '| where Accounts >= 10',
-    'Step = "NETRECON", Via = "auth"', '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by HostKey, Via, TimeGenerated, Ing']
+    'Step = "NETRECON", Via = "auth"', '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by HostKey, Via, TimeGenerated, Ing']
 NET_INTERNAL_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")   # + __AIA_INTERNAL_NET_n__ = the lab's 192.0.2.0/24
 
 
@@ -257,11 +266,14 @@ def fw_conns(tables, ctx, resolve):
         h = ctx.host_of_ip(src)
         if not h or ctx.netrecon_excluded(h) or ctx.netrecon_excluded(src):
             continue
-        ident = resolve(h)
+        ident = resolve(h, ts(r.get("TimeGenerated")))
         if not ident:
             continue
         out.append({"host": h, "ident": ident, "t": ts(r.get("TimeGenerated")), "dst": dst,
-                    "port": int(r.get("DestinationPort") or 0), "via": "fw", "lineage": False})
+                    "port": int(r.get("DestinationPort") or 0), "via": "fw", "lineage": False,
+                    # 2026-12-13: EvKey = hash_sha256 of the session fields (one firewall session = one event)
+                    "ek": tuple(r.get(k) for k in ("TimeGenerated", "SourceIP", "SourcePort", "DestinationIP",
+                                                   "DestinationPort", "DeviceAction"))})
     return out
 
 
@@ -276,7 +288,7 @@ def sec_fails(tables, ctx, resolve):
         h = ctx.host_of_ip(src)
         if not h or ctx.netrecon_excluded(h) or ctx.netrecon_excluded(src):
             continue
-        ident = resolve(h)
+        ident = resolve(h, ts(r.get("TimeGenerated")))
         if not ident:
             continue
         out.append({"host": h, "ident": ident, "t": ts(r.get("TimeGenerated")), "account": r.get("TargetUserName"), "via": "auth"})
@@ -284,9 +296,15 @@ def sec_fails(tables, ctx, resolve):
 
 
 def net_steps(tables, ctx, resolve, edr_ident):
-    """NetBurst (per HostKey AND Via: EDR and firewall rows never share a window) + Spray -> NETRECON step events."""
+    """NetBurst (per HostKey AND Via: EDR and firewall rows never share a window) + Spray -> NETRECON step events.
+    2026-12-13: resolve(name, t) = the identity map the run evaluating time t sees (AIA_IdentityMap(idwindow),
+    _seq.identity_resolver_timed)."""
     import _kql
     import _seq
-    edr = _kql.device_conns(tables, ctx, lambda r: edr_ident(resolve, r.get("DeviceName")), tcol="TimeGenerated")
-    return _seq.scan_bursts(edr) + _seq.scan_bursts(fw_conns(tables, ctx, resolve)) + \
+    edr = _kql.device_conns(tables, ctx, lambda r: edr_ident(lambda n: resolve(n, ts(r.get("TimeGenerated"))),
+                                                             r.get("DeviceName")), tcol="TimeGenerated")
+    # 2026-12-13 (verified HIGH): the LDAP burst counts DISTINCT events (EvKey) per window end - make_set_if(K2, L2);
+    # the pre-fix countif(L2) over the self-join is _seq.scan_bursts(..., ldap_count="pairs") (counterfactual only)
+    return _seq.scan_bursts(edr, ldap_count="distinct") + \
+        _seq.scan_bursts(fw_conns(tables, ctx, resolve), ldap_count="distinct") + \
         _seq.spray_bursts(sec_fails(tables, ctx, resolve))

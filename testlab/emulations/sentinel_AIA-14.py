@@ -35,16 +35,26 @@ AIA = "AIA-14"
 CONFIDENCE = "Medium"
 VIA = ["edr", "fw", "auth"]
 TABLES = ["DeviceProcessEvents", "DeviceNetworkEvents", "CommonSecurityLog", "SecurityEvent", "DeviceInfo"]
-RULE_REF = "microsoft/sentinel/rules/AIA-14_ServerInternalRecon.yaml"
+# 2026-12-13 (Sentinel 10,000-character query limit): the rule + the saved workspace functions it calls
+RULE_REF = "microsoft/sentinel/rules/AIA-14_ServerInternalRecon.yaml + microsoft/sentinel/functions/AIA_NetRecon.yaml + microsoft/sentinel/functions/AIA_IdentityMap.yaml"
 RULES = ["AIA-14"]
 RULE_TEXT = [_kql.STEP_NETRECON_FN, _kql.STEP_NETRECON_CMD, '  | where Step == "NETRECON"', "| summarize arg_min(TimeGenerated, *) by HostKey, Via",
-             '| extend AIA_ID = "AIA-14", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode, BlockOK = false, AttackerIP = ""'] + \
+             '| extend AIA_ID = "AIA-14", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode, BlockOK = false, AttackerIP = ""',
+             # 2026-12-13: function calls; identity window = this rule's queryPeriod (2h)
+             "  union CmdForm, AIA_NetRecon(2h)", "  let IdentityMap = AIA_IdentityMap(2h);",
+             "  let IdentityMap = AIA_IdentityMap(idwindow);", "  union NetBurst, Spray",
+             "(DeviceInfo | where TimeGenerated > ago(idwindow) | project Full = tolower(DeviceName))"] + \
     S.NET_RULE_TEXT
 
 
+ID_WINDOW = 2 * 3600      # AIA_IdentityMap(2h) / AIA_NetRecon(2h): DeviceInfo inside the rule's 2-h queryPeriod only
+
+
 def detect(tables, ctx):
-    res = _seq.identity_resolver(getattr(ctx, "inventory_names", ()),
-                                 [r.get("DeviceName") for r in tables.get("DeviceInfo", [])])
+    # 2026-12-13: the identity map the run can see (AIA_IdentityMap(2h); was modelled as every DeviceInfo row, rule text 14d)
+    res = _seq.identity_resolver_timed(getattr(ctx, "inventory_names", ()),
+                                       [(r.get("DeviceName"), ts(r.get("TimeGenerated"))) for r in tables.get("DeviceInfo", [])],
+                                       window=ID_WINDOW)
     out = []
     for r in tables.get("DeviceProcessEvents", []):
         if not _S02.worker_child(r):

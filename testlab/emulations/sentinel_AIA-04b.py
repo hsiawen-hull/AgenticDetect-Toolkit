@@ -25,7 +25,7 @@ WRITE = r'(?i)\b(echo|set-content|out-file|add-content|writeallbytes|writealltex
 DEST = r'''(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)'''
 CERT_IMG = 'FileName =~ "certutil.exe" and ProcessCommandLine matches regex'
 DEPLOY = '| where InitiatingProcessFileName !in~ ("__AIA_DEPLOY_TOOL_1__", "__AIA_DEPLOY_TOOL_2__") and not(ProcessCommandLine has_any ("__AIA_EXCLUDE_DEPLOY_FOLDER_1__", "__AIA_EXCLUDE_DEPLOY_FOLDER_2__"))'
-RULE_TEXT = [CERTUTIL, DECODE, WRITE, '| where ProcessCommandLine matches regex @"' + DEST + '"', CERT_IMG, DEPLOY, "// review 2: EVERY branch needs web-worker lineage"]
+RULE_TEXT = [CERTUTIL, DECODE, WRITE, '| where ProcessCommandLine matches regex @"' + DEST + '"', CERT_IMG, DEPLOY, S.LINEAGE_LINE]
 RWR = kql_regex(DEST)
 RC, RD, RW = kql_regex(CERTUTIL), kql_regex(DECODE), kql_regex(WRITE)
 

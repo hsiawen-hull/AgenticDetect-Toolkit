@@ -126,8 +126,27 @@ PAGE_EXT = (r"(*.aspx OR *.ashx OR *.asmx OR *.asp OR *.asa OR *.cer OR *.cshtml
             r"*.phtml OR *.phar OR *.jsp OR *.jspx OR *.jspf)")
 PAGE_EXT_CMD = r"(*.aspx OR *.ashx OR *.asmx OR *.asp OR *.cshtml OR *.php OR *.php? OR *.phtml OR *.jsp OR *.jspx)"
 WEBROOT = r"(*\\inetpub\\* OR *\\wwwroot\\* OR *\\htdocs\\* OR *\\webapps\\* OR *\/var\/www\/* OR *__AIA_WEBROOT_1__* OR *__AIA_WEBROOT_2__*)"
+# 2026-12-13: the CMS folders are a BOUNDED prefix (the path starts with the folder + a backslash; was *folder* = anywhere in
+# the path, so uploads also excluded uploads2 and any path naming it); the district writes the folder Lucene-escaped
 PAGE_EXCL = (r"NOT Target.File.Path:(*\\temporary\ asp.net\ files\\* OR *\\work\\catalina\\* OR *\/work\/catalina\/* OR "
-             r"*__AIA_EXCLUDE_CMS_FOLDER_1__* OR *__AIA_EXCLUDE_CMS_FOLDER_2__*)")
+             r"__AIA_EXCLUDE_CMS_FOLDER_1__\\* OR __AIA_EXCLUDE_CMS_FOLDER_2__\\*)")
+CMS_FOLDERS = ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__")
+_LUCENE_RESERVED = set('+-&|!(){}[]^"~*?:\\/ ')
+
+
+def lucene_escape(s):
+    """A literal value as a Lucene term (every reserved character and space escaped with a backslash)."""
+    return "".join("\\" + c if c in _LUCENE_RESERVED else c for c in s)
+
+
+def fill(text, ctx):
+    """2026-12-13: the CMS folders the scenario configures (ctx.placeholders), Lucene-escaped, trailing separators trimmed;
+    other placeholders stay unset (they match nothing). The allowlisted hosts are applied by _fedr_emu (ctx.allowlisted)."""
+    for f in CMS_FOLDERS:
+        v = (getattr(ctx, "placeholders", None) or {}).get(f)
+        if v:
+            text = text.replace(f, lucene_escape(v.rstrip("\\/")))
+    return text
 DECODE_VERBS = r"Source.CommandLine:(*certutil* OR *\-decode* OR *\/decode* OR *frombase64string* OR *base64\ \-d* OR *base64\ \-\-decode*)"
 DL_VERBS = (r"Source.CommandLine:(*urlcache* OR *verifyctl* OR *\/transfer* OR *downloadstring* OR *downloadfile* OR "
             r"*downloaddata* OR *invoke\-webrequest* OR *invoke\-restmethod* OR *iwr\ * OR *irm\ * OR *start\-bitstransfer* OR "

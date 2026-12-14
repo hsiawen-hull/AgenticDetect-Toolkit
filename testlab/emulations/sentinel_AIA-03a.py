@@ -20,7 +20,7 @@ RULE_REF = "microsoft/sentinel/rules/AIA-03a_MachineKeyExtraction_Process.yaml"
 RULES = ['AIA-03a']
 FN_LINE = '  | where FileName =~ "' + _kql.KEY_PROVEN_FN + '"'
 SW_LINE = '  | where Cmd matches regex @"' + _kql.KEY_PROVEN_SW + '"'
-RULE_TEXT = [FN_LINE + "\n  | extend Cmd = tolower(ProcessCommandLine)\n" + SW_LINE, "// review 2: EVERY branch needs web-worker lineage",
+RULE_TEXT = [FN_LINE + "\n  | extend Cmd = tolower(ProcessCommandLine)\n" + SW_LINE, S.LINEAGE_LINE,
              'AIA_Rule = "AIA-03a", KeyTier = "PROVEN"']
 RFN = _kql.KEY_PROVEN_FN
 RSW = kql_regex(_kql.KEY_PROVEN_SW)

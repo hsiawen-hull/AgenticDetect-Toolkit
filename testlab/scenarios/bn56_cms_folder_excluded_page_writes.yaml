@@ -1,0 +1,28 @@
+# BENIGN (2026-12-13, AIA-04a CMS-folder exclusion fix): the district's CMS saves pages through the worker into two
+# configured folders - __AIA_EXCLUDE_CMS_FOLDER_1__ written WITH a trailing separator, __AIA_EXCLUDE_CMS_FOLDER_2__ in a
+# different letter case than the written path. The bounded prefix (folder + separator, case-insensitive, trailing
+# separators trimmed) must exclude both on every platform that carries the placeholder: Defender / Sentinel AIA-04a (and
+# their AIA-SEQ WRITE), SentinelOne AIA-04a, FortiEDR AIA-04a. atk82 proves the neighbouring folder (uploads2) still fires.
+id: bn56_cms_folder_excluded_page_writes
+kind: benign
+title: CMS saves pages into its two excluded folders (trailing separator, other letter case) - nothing fires
+seed: 5656
+domain: corp.example.org
+assets:
+  - {host: cms56, ip: 192.0.2.121, site: portal56.example.org, class: C, role: iis, os: WindowsServer2019}
+placeholders:
+  __AIA_EXCLUDE_CMS_FOLDER_1__: 'C:\inetpub\wwwroot\portal56\uploads\'
+  __AIA_EXCLUDE_CMS_FOLDER_2__: 'C:\InetPub\WWWRoot\portal56\Content\CMS'
+events:
+  - {t: 0, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal56\uploads\page-${i}.aspx', size: 4096, repeat: 3, every: 30, vary: {}}
+  - {dt: 60, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal56\content\cms\pages\news-2026-12.aspx', size: 5120}
+expected:
+  aia: []
+  accepted:
+    - {detector: 'sigma', id: AIA-04, reason: '2026-12-13: this platform excludes approved page writers by its OWN path list (Sigma filter / LogScale + Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders under test; the lab configures no path list for it, so it fires (production and emulation agree). The bounded-placeholder exclusion under test is Defender / Sentinel / SentinelOne / FortiEDR AIA-04a.'}
+    - {detector: 'emu:logscale', id: AIA-04, reason: '2026-12-13: this platform excludes approved page writers by its OWN path list (Sigma filter / LogScale + Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders under test; the lab configures no path list for it, so it fires (production and emulation agree). The bounded-placeholder exclusion under test is Defender / Sentinel / SentinelOne / FortiEDR AIA-04a.'}
+    - {detector: 'emu:falcon', id: AIA-04, reason: '2026-12-13: this platform excludes approved page writers by its OWN path list (Sigma filter / LogScale + Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders under test; the lab configures no path list for it, so it fires (production and emulation agree). The bounded-placeholder exclusion under test is Defender / Sentinel / SentinelOne / FortiEDR AIA-04a.'}
+    - {detector: 'emu:fortisiem', id: AIA-04, reason: '2026-12-13: this platform excludes approved page writers by its OWN path list (Sigma filter / LogScale + Falcon APP_WRITE_PATHS / FortiSIEM <APPWRITE>), not by the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders under test; the lab configures no path list for it, so it fires (production and emulation agree). The bounded-placeholder exclusion under test is Defender / Sentinel / SentinelOne / FortiEDR AIA-04a.'}
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

@@ -2,6 +2,7 @@
 timeline; a source key may be added, hosts never merge; no bin() buckets). One entry per actionable rule (optional playbook
 block set: AIA-03w, AIA-05, AIA-07, AIA-08w, AIA-09, AIA-11o), AIA-SEQ, AIA-14 and the other windowed rules."""
 R = "microsoft/sentinel/rules/"
+FN = "microsoft/sentinel/functions/"    # 2026-12-13: saved workspace functions (10,000-character rule limit); `source` may list them
 CORR = ["| order by cIP asc, Computer asc, TimeGenerated asc",
         "| extend PrevGap = iff(cIP == prev(cIP) and Computer == prev(Computer), TimeGenerated - prev(TimeGenerated), 365d),",
         "NextGap = iff(cIP == next(cIP) and Computer == next(Computer), next(TimeGenerated) - TimeGenerated, 365d)",
@@ -31,20 +32,20 @@ ENTRIES = {
     "AIA-11o": {"window": "none", "source": R + "AIA-11_KnownAgenticInfrastructure.yaml",
                 "literals": ["by SrcIP = TIIP, TargetHost, Direction"],
                 "note": "per-connection list match; no time window beyond the run's 1-h lookback"},
-    "AIA-SEQ": {"window": "sliding", "source": R + "AIA-SEQ_HostSequence.yaml",
+    "AIA-SEQ": {"window": "sliding", "source": [R + "AIA-SEQ_HostSequence.yaml", FN + "AIA_SEQ_FpSteps.yaml", FN + "AIA_NetRecon.yaml"],
                 "literals": ["| join kind=inner (Steps | project HostKey, T2 = TimeGenerated, S2 = Step, V2 = Via, E2 = Evidence, I2 = Ing) on HostKey",
                              "| where T2 between ((TimeGenerated - 60m) .. TimeGenerated)",
                              "| where AT between ((TimeGenerated - 30m) .. TimeGenerated)",
                              "| join kind=leftouter (FpSteps | summarize FpTimes = make_list(TimeGenerated, 10000) by HostKey) on HostKey",
                              "(FirstStepTime - 24h)",
                              "| join kind=inner (Fx | project HostKey, cIP, T2 = TimeGenerated, Stem2 = csUriStem) on HostKey, cIP",
-                             "| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via",
+                             "| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild, K2 = EvKey) on HostKey, Via",
                              "| join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey",
                              "| where isnull(LastSeqEnd) or TimeGenerated >= LastSeqEnd + 60m"],
                 "note": "60-min window per HostKey ending at each post-exploit step; FINGERPRINT 24 h; IMPAIR anchor 30 min; NETRECON bursts 5 / 10 min; rolling de-dup"},
-    "AIA-14": {"window": "sliding", "source": R + "AIA-14_ServerInternalRecon.yaml",
-               "literals": ["| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via",
-                            "| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)",
+    "AIA-14": {"window": "sliding", "source": [R + "AIA-14_ServerInternalRecon.yaml", FN + "AIA_NetRecon.yaml"],
+               "literals": ["| join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild, K2 = EvKey) on HostKey, Via",
+                            "| where T2 between ((TimeGenerated - 5m) .. TimeGenerated)", "  union CmdForm, AIA_NetRecon(2h)",
                             "| join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey",
                             "| where T2 between ((TimeGenerated - 10m) .. TimeGenerated)"],
                "note": "NETRECON bursts per host (and evidence source) on sliding 5 / 10-min windows"},

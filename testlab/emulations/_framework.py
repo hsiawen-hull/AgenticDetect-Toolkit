@@ -163,7 +163,8 @@ ALWAYS_GENERATED = ["sysmon.jsonl", "powershell.jsonl", "windows_defender.jsonl"
                     "windows_security.jsonl", "falcon.jsonl", "timeline.json", "fw/pan_traffic.csv",
                     "fw/fortigate_traffic.csv", "sentinel/W3CIISLog.jsonl", "sentinel/CommonSecurityLog.jsonl",
                     "sentinel/SecurityEvent.jsonl", "fixtures/assets.csv",
-                    "fixtures/ioc.txt", "fixtures/allowlist.txt", "fixtures/java_appservers.txt"] + \
+                    "fixtures/ioc.txt", "fixtures/allowlist.txt", "fixtures/java_appservers.txt",
+                    "fixtures/placeholders.txt"] + \
     ["defender/%s.jsonl" % n for n in ("DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents",
                                        "DeviceEvents", "AlertEvidence", "DeviceInfo", "IdentityLogonEvents")]
 
@@ -433,6 +434,10 @@ def rule_body(path, text, scope):
     block); Sentinel: the rule file; Markdown: the section whose heading carries the longest AIA ID that prefixes the
     scope's first ID (else the smallest section naming "`<id> "), or the section whose heading contains the scope words
     ("Agent score"). None = not found (a drift problem)."""
+    if path.endswith(".yaml") and re.search(r"(?m)^query:\s*\|", text):
+        # 2026-12-13 (Sentinel 10,000-character limit): a Sentinel rule / saved-function YAML's body is its `query:` block
+        # only (was the whole file) - explanatory comments moved to the header must never bind a predicate
+        return yaml_query_block(text)
     if path.endswith(".kql"):
         if scope.startswith("HUNTING"):
             m = re.search(r"^// ---- HUNTING.*?(?=^// ---- |\Z)", text, re.S | re.M)
@@ -457,6 +462,26 @@ def rule_body(path, text, scope):
         return best[1]
     c = [x for x in secs if x[0] >= 2 and ("`" + rid + " ") in x[2]]
     return min(c, key=lambda x: len(x[2]))[2] if c else None
+
+
+def yaml_query_block(text, dedent=False):
+    """2026-12-13: the raw lines of a YAML file's top-level `query: |-` block scalar (as written, indentation kept, so
+    RULE_TEXT literals with their leading spaces still match); dedent=True = the query text as shipped (YAML-loaded: the
+    block indentation of its first line removed, trailing blank lines dropped) - what the Sentinel 10,000-character
+    analytics-rule limit counts."""
+    lines = text.split("\n")
+    qi = next((i for i, l in enumerate(lines) if re.match(r"^query:\s*\|[-+]?\s*$", l)), None)
+    if qi is None:
+        return None
+    qe = next((i for i in range(qi + 1, len(lines)) if lines[i] and not lines[i][0].isspace()), len(lines))
+    body = lines[qi + 1:qe]
+    if not dedent:
+        return "\n".join(body)
+    while body and not body[-1].strip():
+        body.pop()
+    first = next((l for l in body if l.strip()), "")
+    ind = len(first) - len(first.lstrip(" "))
+    return "\n".join(l[ind:] for l in body)
 
 
 def def_sections(path, text):
@@ -640,26 +665,37 @@ def mutation_selftest(emus, pack_root):
             continue                     # already reported by discover()
         lits = getattr(mod, "RULE_TEXT", None) or []
         shared = getattr(mod, "SHARED_TEXT", None) or []
+        # 2026-12-13: a rule may span several files (a Sentinel rule + the saved workspace functions it calls, RULE_REF
+        # "a.yaml + b.yaml"). Each literal is mutated in EVERY accepted section of EVERY file of the rule at once - the
+        # same strength as the former one-file rule, where every occurrence in the file was mutated together.
+        texts, secs = {}, {}
         for path, scope in _ref_parts(mod):
             text = _read_ref(pack_root, mod, path, None)
             if text is None:
                 continue
+            texts[path] = text
             bodies = [b for b in [rule_body(path, text, scope)] + [rule_body(path, text, x) for x in
                                                                     getattr(mod, "RULE_ALSO", []) or []] if b]
             defs = [b for _lv, h, b in (_md_sections(text) if path.endswith(".md") else []) if DEF_SECTION.search(h)]
-            for l in lits:
-                # the sections the check accepts the literal from: the body (+ RULE_ALSO), and for SHARED_TEXT also the
-                # definitions; the mutation hits every one of them (and nothing else in the file)
-                where = [b for b in bodies + (defs if l in shared else []) if l in b]
-                if not where:
-                    continue
-                for kind, repl in (("removal", ""), ("broadening", broaden(l))):
-                    mut = text
-                    for w in sorted(set(where), key=len, reverse=True):
+            b0, d0 = secs.get(path, ([], []))
+            secs[path] = (b0 + bodies, d0 + defs)
+        for l in lits:
+            # the sections the check accepts the literal from: the body (+ RULE_ALSO), and for SHARED_TEXT also the
+            # definitions; the mutation hits every one of them (and nothing else in the file)
+            where = {p: [b for b in bs + (ds if l in shared else []) if l in b] for p, (bs, ds) in secs.items()}
+            where = {p: w for p, w in where.items() if w}
+            if not where:
+                continue
+            for kind, repl in (("removal", ""), ("broadening", broaden(l))):
+                over = {}
+                for path, w0 in where.items():
+                    mut = texts[path]
+                    for w in sorted(set(w0), key=len, reverse=True):
                         mut = mut.replace(w, w.replace(l, repl))
-                    n[kind] += 1
-                    if not check_rule_text(mod, pack_root, override={path: mut}):
-                        probs.append("MUTATION SURVIVED %s: %s of %r in %s" % (e.name, kind, l[:50], path))
+                    over[path] = mut
+                n[kind] += 1
+                if not check_rule_text(mod, pack_root, override=over):
+                    probs.append("MUTATION SURVIVED %s: %s of %r in %s" % (e.name, kind, l[:50], " + ".join(sorted(over))))
         blob = "\n".join(lits)
         for name, v in _predicates(mod):
             if name in (getattr(mod, "EMU_ONLY", None) or {}):
@@ -688,6 +724,7 @@ class Ctx:
     direct = {}
     inventory_names = ()  # review 9: the inventory's host names as written (full names = the identity map)
     roles = {}           # 2026-12-13: inventory roles (class default for subclasses that skip __init__)
+    placeholders = {}    # 2026-12-13: district placeholder values (fixtures/placeholders.txt); unset = the placeholder text
     host_ip = {}
     allow = set()
 
@@ -745,6 +782,16 @@ class Ctx:
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as fh:
                 self.ti = {l.split("#")[0].strip() for l in fh if l.split("#")[0].strip()}
+        # 2026-12-13: the district's placeholder values for this scenario (scenario key `placeholders`, generate.py writes
+        # fixtures/placeholders.txt as NAME<TAB>value lines); an unset placeholder keeps its own text (matches nothing)
+        self.placeholders = {}
+        p = os.path.join(outdir, "fixtures", "placeholders.txt")
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as fh:
+                for l in fh:
+                    if l.strip() and not l.startswith("#") and "\t" in l:
+                        k, v = l.rstrip("\n").split("\t", 1)
+                        self.placeholders[k.strip()] = v
         self.outdir = outdir
         self.lab_public = LAB_PUBLIC
 
@@ -809,6 +856,24 @@ class Ctx:
     def allowlisted(self, ip_or_host):
         v = ip_or_host or ""
         return v in self.allow or host_key(v) in self.allow or ip_in(v, [n for n in self.allow if "/" in n])
+
+
+def placeholder(ctx, name):
+    """The district's value of a placeholder (ctx.placeholders), else the placeholder text itself (an unset placeholder)."""
+    return (getattr(ctx, "placeholders", None) or {}).get(name, name)
+
+
+def cms_folder_excluded(path, names, ctx):
+    """2026-12-13: the BOUNDED CMS-folder exclusion of AIA-04a (Defender / Sentinel KQL, was has_any = a term match): the
+    written path, '/' normalised to '\\' plus a trailing separator, starts with the configured folder ('/' normalised,
+    trailing separators trimmed, plus one '\\'), case-insensitively (KQL startswith). A neighbouring folder (uploads2
+    next to uploads) and a mere folder-name term elsewhere in the path never match; an unset placeholder never matches."""
+    key = (path or "").replace("/", "\\").lower() + "\\"
+    for n in names:
+        pre = re.sub(r"[\\\\/]+$", "", placeholder(ctx, n).replace("/", "\\")).lower() + "\\"
+        if key.startswith(pre):
+            return True
+    return False
 
 
 class Emulation:

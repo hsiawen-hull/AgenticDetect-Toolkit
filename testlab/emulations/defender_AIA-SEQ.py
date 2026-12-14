@@ -24,7 +24,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _framework import host_key, ts, iso, worker_context, WEB_WORKERS  # noqa: E402
+from _framework import host_key, ts, iso, worker_context, WEB_WORKERS, cms_folder_excluded as _framework_cms  # noqa: E402
 import _kql  # noqa: E402
 import _seq  # noqa: E402
 
@@ -57,7 +57,7 @@ RULE_TEXT = ['case(Cmd matches regex @"' + _kql.STEP_KEY + '" and not(Cmd matche
              '        PageDest, "WRITE",',
              _B.CERTUTIL, _B.DECODE, _B.WRITE, _B.DEST, _B.DEPLOY.split("| where ", 1)[1],
              _A.ACTIONS, _A.EXT_LINE, _A.TEMP_LINE, _A.JWORK_LINE, _A.WRITERS_LINE, _A.WRITER_PARENT, _A.WRITER_ROOT,
-             _A.WEBROOT_ONLY, _A.CMS_LINE,
+             _A.WEBROOT_ONLY, _A.CMS_KEY, _A.CMS_LINE,
              '| where not(tolower(InitiatingProcessCommandLine) matches regex @"' + _kql.STEP_DECODE_VERB +
              '" or tolower(InitiatingProcessCommandLine) matches regex @"' + _kql.SDL + '")',
              _I.TAMPER, _I.KILLER, _I.TEMPDIR, _I.VULNDRV, "| where SHA1 in ((Unsigned | project SHA1))",
@@ -125,7 +125,7 @@ def file_steps(tables, ctx):
             (par in WEB_WORKERS or par.startswith("php-fpm"))
         if not (worker_context(r) or by_writer) or not _A.RWO.search(fp):
             continue
-        if any(x.lower() in fp.lower() for x in _A.CMS_EXCLUDES):
+        if _framework_cms(fp, _A.CMS_EXCLUDES, ctx):     # 2026-12-13: bounded folder prefix
             continue
         hk = host_key(r.get("DeviceName"))
         if ctx.allowlisted(hk):

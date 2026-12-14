@@ -138,13 +138,20 @@ PRECEDENCE = ("KEY", "PRIVESC", "PERSIST", "IMPAIR", "DOWNLOAD", "DECODE", "WRIT
 # AIA-04a page write (File Creation / Modification / Rename): Defender AIA-04a literals as S1QL
 PAGE_EXT = r'(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$'
 WEBROOT = r'(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)'
-WEBROOT_W = r'(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)'
 JWORK = r'(?i)[\\/]work[\\/]Catalina[\\/]'
-FILE_LINEAGE = ("(%s OR (src.process.name in:anycase %s AND (src.process.parent.name in:anycase %s OR src.process.parent.name "
-                "starts_with 'php-fpm') AND %s))" % (LINEAGE, lst(WRITERS), lst(WORKERS), m("tgt.file.path", WEBROOT_W)))
-PAGEWRITE = ("%s AND %s AND !(tgt.file.path contains '%s') AND !(%s) AND %s AND %s AND !(tgt.file.path contains %s)" % (
+# 2026-12-13: the former downloader/decoder writer branch "(src.process.name in WRITERS AND src.process.parent.name in WORKERS
+# AND tgt.file.path matches <hard-coded web roots>)" is dropped: it was a strict subset of LINEAGE's parent-is-worker clause
+# (detection unchanged) and carried a web-root list without the __AIA_WEBROOT_n__ placeholders (the 04a pack issue). The
+# page must still be in a web root through WEBROOT (with the placeholders) below. Also keeps every correlation sub-query
+# under 8,192 characters with the bounded CMS clause.
+FILE_LINEAGE = LINEAGE
+# 2026-12-13: the CMS-folder exclusion is a BOUNDED folder prefix (was `contains`: any path containing the text): the written
+# path starts with the configured folder + a backslash (starts_with is case-insensitive; S1 has no separator normalisation:
+# Windows paths, the folder written without a trailing separator)
+CMS_EXCL = " AND ".join("!(tgt.file.path starts_with '%s')" % s1q(f + "\\") for f in CMS_FOLDERS)
+PAGEWRITE = ("%s AND %s AND !(tgt.file.path contains '%s') AND !(%s) AND %s AND %s AND %s" % (
     FILEEV, m("tgt.file.path", PAGE_EXT), s1q("\\Temporary ASP.NET Files\\"), m("tgt.file.path", JWORK), FILE_LINEAGE,
-    m("tgt.file.path", WEBROOT), lst(CMS_FOLDERS)))
+    m("tgt.file.path", WEBROOT), CMS_EXCL))
 # a page written by a process whose own command line decodes or downloads is that DECODE / DOWNLOAD action (SPEC)
 WRITER_ACTS = "(%s OR %s)" % (m("src.process.cmdline", _kql.STEP_DECODE_VERB), m("src.process.cmdline", _kql.SDL))
 
@@ -606,6 +613,11 @@ def fill(text, ctx):
     ips = sorted(h for h in getattr(ctx, "allow", ()) if h and re.match(r"^[\d.:a-fA-F]+$", h))
     if ips:
         text = text.replace(lst(ALLOW_IPS), lst(ips))
+    # 2026-12-13: the CMS folders the scenario configures (ctx.placeholders; the district writes the folder path, S1-escaped)
+    for f in CMS_FOLDERS:
+        v = (getattr(ctx, "placeholders", None) or {}).get(f)
+        if v:
+            text = text.replace(f, s1q(v.rstrip("\\/")))
     return text.replace("__AIA_INTERNAL_PREFIX_1__", "192\\\\.0\\\\.2\\\\.")
 
 

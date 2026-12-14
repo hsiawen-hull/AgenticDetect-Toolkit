@@ -99,6 +99,27 @@ def identity_resolver(inventory_names=(), edr_names=()):
     return resolve
 
 
+def identity_resolver_timed(inventory_names=(), edr_rows=(), window=None, slack=900):
+    """2026-12-13 (Sentinel AIA_IdentityMap(idwindow)): the identity map as a scheduled rule can really see it - the
+    inventory's full names (a watchlist: always visible) plus only the EDR names reported inside the rule's window. A
+    scheduled rule sees only rows inside its queryPeriod, so the function reads DeviceInfo over idwindow = the calling
+    rule's queryPeriod. edr_rows = [(name, epoch t)]; window = seconds. Returns resolve(name, t): the map of the run that
+    evaluates an event at time t (EDR names with t - window <= row time <= t + slack; slack = one schedule interval, the run
+    can be up to one interval after the event). Approximation: the run time is taken as the event time (+ slack)."""
+    rows = [(n, rt) for n, rt in edr_rows if rt is not None]
+    cache = {}
+
+    def resolve(name, t):
+        if t is None:
+            raise ValueError("identity_resolver_timed: the event time is required (the map depends on the run's window)")
+        names = tuple(sorted({n for n, rt in rows if t - window <= rt <= t + slack}))
+        r = cache.get(names)
+        if r is None:
+            r = cache[names] = identity_resolver(inventory_names, names)
+        return r(name)
+    return resolve
+
+
 def edr_ident(resolve, name):
     """An EDR step's identity: the resolved full name, else the EDR's own (unresolved) name, kept apart from every full
     name (EDR-only sequences of that device still count; web steps can never join it)."""
@@ -223,14 +244,29 @@ def _internal(ip, internal_nets):
     return bool(ip) and ip_in(ip, internal_nets)
 
 
-def scan_bursts(conns, window=NET_WINDOW, n_ips=NET_IPS, n_ports=NET_PORTS, ldap_burst=LDAP_BURST, excluded=None):
+def scan_bursts(conns, window=NET_WINDOW, n_ips=NET_IPS, n_ports=NET_PORTS, ldap_burst=LDAP_BURST, excluded=None,
+                ldap_count="distinct"):
     """NETRECON (network form), per host on its own sliding timeline. conns = [{ident, host, t, dst, port, via,
-    lineage (bool: web-worker lineage, EDR only), ev}] - OUTBOUND connections / attempts from the host to INTERNAL
-    destinations (the caller filters internal + direction). A burst = a window ending at a connection that holds
+    lineage (bool: web-worker lineage, EDR only), ev, optional ek}] - OUTBOUND connections / attempts from the host to
+    INTERNAL destinations (the caller filters internal + direction). A burst = a window ending at a connection that holds
     >= n_ips distinct destination IPs, or >= n_ports distinct ports on one destination, or >= ldap_burst LDAP
     connections with web-worker lineage. One NETRECON event per burst (at the connection that crosses a threshold;
     the next only after a full window without a qualifying end). excluded(host) -> True for allowlisted /
-    scanner / management / DC sources. Returns step events (step NETRECON)."""
+    scanner / management / DC sources. Returns step events (step NETRECON).
+
+    2026-12-13 (verified HIGH, Sentinel AIA_NetRecon): the LDAP count is a count of DISTINCT connection EVENTS.
+    `ek` = the event's unique key as the rule builds it (Defender / Sentinel: DeviceId + ReportId + Timestamp; Sentinel
+    firewall rows: a hash of the session fields); a row without `ek` is its own event (the native counters of LogScale /
+    FortiSIEM / S1 count events, not joined rows). ldap_count:
+      "distinct" - the fixed KQL (make_set_if(K2, L2) per window end, summed over the disjoint per-IP sets): duplicate
+                   rows of one event count once;
+      "pairs"    - models the PRE-FIX KQL self-join exactly: the left-hand rows were grouped by (key, TimeGenerated,
+                   Ing) and countif(L2) counted JOINED rows, so m rows sharing one timestamp (lab: ingestion = the event
+                   time) each joined every LDAP row of the window (T2 <= T, later same-timestamp rows included): count =
+                   m x L. Six same-second LDAP rows = 36 >= 30 (bn57 / atk83 fire, atk84 fires EARLY). Kept for
+                   counterfactual runs only; no shipped rule uses it."""
+    if ldap_count not in ("distinct", "pairs"):
+        raise ValueError("scan_bursts: ldap_count must be 'distinct' or 'pairs', not %r" % (ldap_count,))
     out = []
     by = {}
     for c in sorted(conns, key=lambda c: c["t"]):
@@ -246,7 +282,12 @@ def scan_bursts(conns, window=NET_WINDOW, n_ips=NET_IPS, n_ports=NET_PORTS, ldap
             ports = {}
             for x in win:
                 ports.setdefault(x["dst"], set()).add(x["port"])
-            ldap = sum(1 for x in win if x.get("lineage") and int(x["port"]) in LDAP_PORTS)
+            if ldap_count == "pairs":
+                m = sum(1 for x in cs if x["t"] == c["t"])
+                ldap = m * sum(1 for x in cs if c["t"] - window <= x["t"] <= c["t"] and x.get("lineage")
+                               and int(x["port"]) in LDAP_PORTS)
+            else:
+                ldap = len({x.get("ek", ("row", id(x))) for x in win if x.get("lineage") and int(x["port"]) in LDAP_PORTS})
             why = ("%d distinct internal IPs" % len(ips)) if len(ips) >= n_ips else \
                   ("%d distinct ports on one host" % max(len(v) for v in ports.values())) if max(len(v) for v in ports.values()) >= n_ports else \
                   ("%d LDAP connections from web-worker lineage" % ldap) if ldap_burst and ldap >= ldap_burst else ""

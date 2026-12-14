@@ -1,0 +1,34 @@
+# Synthetic scenario (2026-12-13, verified HIGH finding: the Sentinel AIA_NetRecon self-join multiplied same-timestamp
+# rows). whoami (VERIFY) and ipconfig (RECON) under the web worker, then the application's directory helper (a child of
+# the worker) opens 6 LDAP connections to the DC in the same second - benign, NOT a NETRECON step. Two real steps =
+# Medium, no sequence, no host action. Pre-fix, Sentinel counted the 6 same-timestamp rows 6 x 6 = 36 >= 30, raised a
+# false EDR-evidenced NETRECON step and completed AIA-SEQ High (isolation in Full on class C).
+id: atk83_two_steps_same_ts_ldap_medium
+kind: attack
+title: 'whoami + ipconfig under the worker, then 6 same-second LDAP connections from an app helper - Medium, never AIA-SEQ'
+provenance:
+  - 'synthetic (2026-12-13 verified finding: a false NETRECON from duplicate-timestamp rows completed a High)'
+seed: 8383
+domain: corp.example.org
+assets:
+  - {host: web83, ip: 192.0.2.183, site: hr83.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 30, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', step: RECON, ms_noise: false}
+  - {dt: 0.05, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all', ms_noise: false}
+  - {t: 60, type: process_create, image: 'C:\Program Files\Contoso HR\DirLookup.exe', parent_image: w3wp.exe, cmdline: '"C:\Program Files\Contoso HR\DirLookup.exe" --batch staff-photos', ms_noise: false}
+  - {t: 61, type: network_conn, image: DirLookup.exe, dst: 192.0.2.201, dst_port: 389, app: ldap, bytes_out: 600, bytes_in: 1200, ms_noise: false, repeat: 6, every: 0}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr], strict: true}
+  not_expected: [AIA-SEQ, AIA-14, AIA-03]
+  forbid_actions: [isolate, quarantine, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

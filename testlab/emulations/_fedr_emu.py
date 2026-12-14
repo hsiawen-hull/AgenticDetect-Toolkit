@@ -10,7 +10,7 @@ def run_queries(tables, ctx, queries, confidence):
     evs = F.events(tables)
     out = []
     for rid, q in queries:
-        for r, dev, first, last, es in F.scheduled(evs, q):
+        for r, dev, first, last, es in F.scheduled(evs, F.fill(q, ctx)):   # 2026-12-13: + CMS placeholder values
             if ctx.allowlisted(dev):      # NOT Device.Name:(__aia_allow_host_n__) = the allowlisted hosts
                 continue
             e = es[0]
