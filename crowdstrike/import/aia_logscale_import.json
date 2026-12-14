@@ -1,0 +1,64 @@
+{
+  "_about": [
+    "Which LogScale / Next-Gen SIEM queries gen_falcon_import.py turns into package files, and where each one is in",
+    "../aia_logscale.md. The query TEXT is always read from the md (single source); this file holds only the locators,",
+    "the alert settings (from each rule's 'Alert:' line and crowdstrike/QUICKSTART.md step 5) and the final filters.",
+    "Scope: the four watch-only starter alerts of the QUICKSTART plus read-only hunting searches. Every other rule needs",
+    "building blocks pasted in (<STEPCASE>, ATTACKERIP, ...) and is assembled by hand (docs/DEPLOY.md). No NG-SIEM correlation",
+    "rule and no Fusion workflow is ever generated: both create detections that existing automation can act on.",
+    "Locator: heading = the md heading line prefix; label = the '// <label>:' line that starts the query (the query runs",
+    "to the next blank line or the end of the fence); fence_after = text of the line before the fence (whole fence)."
+  ],
+  "schema_version": 1,
+  "package": {"name": "aia/aia-detections", "version": "0.1.2-test"},
+  "email_action": "AIA-Email-SOC",
+  "queries": {
+    "q03p":     {"heading": "## AIA-03 High",    "label": "03p"},
+    "q03a":     {"heading": "### AIA-03e High",  "label": "03a"},
+    "q04a":     {"heading": "## AIA-04 Medium",  "label": "04a"},
+    "webshell": {"heading": "### AIA-03w",       "fence_after": "**WEBSHELL rows**"},
+    "qH03n":    {"heading": "## AIA-03 High",    "label": "H-03n"},
+    "qH03b":    {"heading": "### AIA-03e High",  "label": "H-03b"},
+    "qH04b":    {"heading": "## AIA-04 Medium",  "label": "H-04b"},
+    "qH05b":    {"heading": "## AIA-05",         "label": "H-05b"},
+    "qH05c":    {"heading": "## AIA-05",         "label": "H-05c"}
+  },
+  "alerts": [
+    {"name": "AIA-03 High: KEY PROVEN", "query": "q03p", "append": [],
+     "pilot_filter": "falcon", "window": "5m", "throttle_minutes": 30, "throttle_field": "ComputerName",
+     "labels": ["AIA-High", "AIA-KeyProven"],
+     "description": "03p KEY PROVEN: aspnet_regiis.exe decrypt/export under the web worker. Any hit = rotate the machine keys and the connection-string credentials on this server and every server sharing them."},
+    {"name": "AIA-03e High: KEY EXPRESSION", "query": "q03a", "append": [],
+     "pilot_filter": "falcon", "window": "5m", "throttle_minutes": 30, "throttle_field": "ComputerName",
+     "labels": ["AIA-High", "AIA-PageOnly"],
+     "description": "03a KEY EXPRESSION (page only): verify whether the expression ran before rotating; rotate when confirmed or not ruled out."},
+    {"name": "AIA-04 Medium: page write", "query": "q04a", "append": [],
+     "pilot_filter": "falcon", "window": "5m", "throttle_minutes": 30, "throttle_field": "ComputerName",
+     "labels": ["AIA-Medium"],
+     "description": "04a: the web worker itself wrote a script page under a web root."},
+    {"name": "AIA-05 High: web shell", "query": "webshell", "append": ["| n_cmd >= 1", "| high_cmd = 1"],
+     "pilot_filter": "iis", "window": "35m", "throttle_minutes": 60, "throttle_field": "source.ip",
+     "labels": ["AIA-High"],
+     "description": "AIA-05 High: a command-bearing request corroborated by another command or secret request from the same source to the same server within 30 min. Web-only: never contains."},
+    {"name": "AIA-05 Medium: web shell", "query": "webshell", "append": ["| n_cmd >= 1", "| high_cmd = 0"],
+     "pilot_filter": "iis", "window": "35m", "throttle_minutes": 60, "throttle_field": "source.ip",
+     "labels": ["AIA-Medium"],
+     "description": "AIA-05 Medium: one command-bearing request to a script page. Web-only: never contains."}
+  ],
+  "hunting": [
+    {"name": "AIA-H-03n hunting: key-name tokens that are not a read", "query": "qH03n"},
+    {"name": "AIA-H-03b hunting: MachineKeySection script with no web-worker lineage", "query": "qH03b"},
+    {"name": "AIA-H-04b hunting: decode into a web root with no web-worker lineage", "query": "qH04b"},
+    {"name": "AIA-H-05b hunting: base64 parameters that do not decode to a command", "query": "qH05b"},
+    {"name": "AIA-H-05c hunting: script page served from an upload-like folder", "query": "qH05c"}
+  ],
+  "pilot_filters": {
+    "falcon": "| ComputerName=/^(<PILOT_FALCON_HOSTS>)$/i",
+    "iis": "| host.name=/^(<PILOT_IIS_HOSTS>)$/i"
+  },
+  "header_lines_dropped_without_hdr_cmd": [
+    "| regex(\"^(?<b64h>",
+    "<HDR_CMD>=",
+    "b64h_dec="
+  ]
+}

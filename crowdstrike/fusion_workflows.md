@@ -16,6 +16,14 @@ moved to unified "alerts". Match each one to the nearest label in your console.
   why (rule plus class), and how to undo it. The Fusion execution log is the second record.
 - **Never automatic, on any class:** account disablement, file deletion, wiping, or RTR `rm`.
 - **Hosts in `AIA-NoAutoContain` are never contained automatically.** Every containment workflow excludes them.
+- **Hosts in `AIA-Hosting` (Role hosting: shared / student web hosting, design decision 2026-12-13) get no automated action of
+  any kind**, in every mode and class: every workflow with an automated action (WF-CDE-H-C and every optional extra:
+  RTR recycle / Get file) requires *Host groups does not include* `AIA-Hosting`, and its IOA policy is Detect only
+  (`falcon_custom_ioa.md`). The notify / page workflows (WF-A-H, WF-B-H, WF-CDE-M ...) still fire by class: alerts and
+  paging only. **A High on a hosting C / D / E host is emailed exactly as on a non-hosting one** (reviewes 6 / 10):
+  WF-HOST-H-N mirrors WF-CDE-H-N (Audit / Contain-light), WF-HOST-H-C mirrors WF-CDE-H-C's email (Full, same trigger) and
+  WF-HOST-H-O mirrors WF-CDE-H-O (Full, every other EDR High such as KEY EXPRESSION); web-only Highs go through
+  WF-CDE-H-W for both. **Every High notifies in every mode** (review 11; test lab S17N coverage).
 
 ## Shared trigger and conditions
 
@@ -74,8 +82,12 @@ IPS quarantine / banned-user API. Inbound AIA-11 and 11n (Low) never carry `bloc
 | WF-A-M | `AIA A Medium: page` | A | Medium | Send email (paging) + tag `AIA-Medium`, `AIA-ClassA` | all |
 | WF-B-H | `AIA B High: notify, one-click isolate` | B or untagged | ≥ High | 1. Send email to SOC (subject `[AIA-High][Class B] ...`, body says "**one-click isolation**: Host management → {hostname} → Network contain"). 2. Tag `AIA-High`, `AIA-ClassB`. 3. Comment with the undo. **No automatic containment** (single-instance service) | all |
 | WF-B-M | `AIA B Medium: notify` | B or untagged | Medium | Send email + tag | all |
-| WF-CDE-H-N | `AIA C/D/E High: notify (Audit/Light)` | C, D, E | ≥ High | Send email + tag `AIA-High`, `AIA-Class{C|D|E}` + comment "isolation pending human (mode = Audit/Contain-light)" | Audit, Contain-light |
-| WF-CDE-H-C | `AIA C/D/E High: auto-contain` | **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict` | ≥ High **and EDR evidence**: `AIA-SEQ High` (≥ 3 distinct steps) or `AIA-03 High` / `AIA-03r1/03r2 High` (KEY PROVEN) only; never KEY EXPRESSION (`AIA-03e`, `AIA-03a/03a2/03b/03b2`) | 1. **Contain device** (network containment). 2. **Add comment**: "Auto-contained by AIA WF-CDE-H-C, rule {detection name}, class {group}, {timestamp}. Undo: Host management → Lift containment, or run on-demand workflow `AIA Release containment`." 3. Send email (subject `[AIA-High][CONTAINED] ...`). 4. Tag `AIA-Contained` | **Full only** |
+| WF-CDE-H-N | `AIA C/D/E High: notify (Audit/Light)` | C, D, E; **not** `AIA-Hosting` (WF-HOST-H-N) | ≥ High | Send email + tag `AIA-High`, `AIA-Class{C|D|E}` + comment "isolation pending human (mode = Audit/Contain-light)" | Audit, Contain-light |
+| WF-CDE-H-C | `AIA C/D/E High: auto-contain` | **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **not** `AIA-Hosting` | ≥ High **and EDR evidence**: `AIA-SEQ High` (≥ 3 distinct steps) or `AIA-03 High` / `AIA-03r1/03r2 High` (KEY PROVEN) only; never KEY EXPRESSION (`AIA-03e`, `AIA-03a/03a2/03b/03b2`) | 1. **Contain device** (network containment). 2. **Add comment**: "Auto-contained by AIA WF-CDE-H-C, rule {detection name}, class {group}, {timestamp}. Undo: Host management → Lift containment, or run on-demand workflow `AIA Release containment`." 3. Send email (subject `[AIA-High][CONTAINED] ...`). 4. Tag `AIA-Contained` | **Full only** |
+| WF-HOST-H-N | `AIA Hosting C/D/E High: notify (Audit/Light), alert only` (review 10: the mirror of WF-CDE-H-N) | C, D, E **and** `AIA-Hosting` (WF-CDE-H-N's class cell, "not hosting" turned into "hosting") | ≥ High (the same detections as WF-CDE-H-N) | Send email to SOC (same recipients and subject as WF-CDE-H-N, plus `[Role hosting]`) + tag `AIA-High`, `AIA-Class{C|D|E}`, `AIA-Hosting` + comment "Role hosting: alert only - no automated action; a person decides". **Never contains** | Audit, Contain-light |
+| WF-HOST-H-C | `AIA Hosting C/D/E High: notify (Full), alert only` (review 10: the mirror of WF-CDE-H-C's email) | **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **and** `AIA-Hosting` (review 20: WF-CDE-H-C's class cell with only "not hosting" turned into "hosting") | ≥ High **and EDR evidence**: exactly WF-CDE-H-C's trigger (`AIA-SEQ High`, `AIA-03 High` / `AIA-03r1/03r2 High`; never KEY EXPRESSION, never a web-only ID) | Send email to SOC (same recipients and subject as WF-CDE-H-C's email, `[AIA-High][Role hosting]` instead of `[CONTAINED]`) + tag `AIA-High`, `AIA-Hosting` + comment "Role hosting: alert only". **Never contains** | **Full only** |
+| WF-CDE-H-O | `AIA C/D/E High (other): notify (Full)` (review 11: closes the Full-mode gap) | C, D, E; **not** `AIA-Hosting` (WF-HOST-H-O) | ≥ High **and not** WF-CDE-H-C's trigger (`AIA-SEQ High`, `AIA-03 High`, `AIA-03r1/03r2 High`) **and not** a web-only ID (WF-CDE-H-W) - e.g. KEY EXPRESSION `AIA-03e` / IOA `AIA-03a/03a2/03b/03b2 High` | Send email to SOC (subject `[AIA-High][Class {C|D|E}] ...`, same recipients as WF-CDE-H-N) + tag `AIA-High`, `AIA-Class{C|D|E}` + comment "High, no automatic containment for this detection: a person decides". **Never contains** | **Full only** |
+| WF-HOST-H-O | `AIA Hosting C/D/E High (other): notify (Full), alert only` (review 11: the mirror of WF-CDE-H-O) | C, D, E **and** `AIA-Hosting` (WF-CDE-H-O's class cell, "not hosting" turned into "hosting") | the same detections as WF-CDE-H-O | Send email to SOC (same recipients and subject as WF-CDE-H-O, plus `[Role hosting]`) + tag `AIA-High`, `AIA-Hosting` + comment "Role hosting: alert only". **Never contains** | **Full only** |
 | WF-CDE-H-W | `AIA C/D/E High web-only: notify` | C, D, E | ≥ High, web-only ID (AIA-03w / AIA-05 corroborated) | Send email (subject `[AIA-High][web][Class {C|D|E}] ...`, body: "web evidence only - block the source at the edge; contain from the console if EDR confirms") + tag. **Never contains** | all |
 | WF-CONFLICT | `AIA class conflict: notify, never contain` | host in `AIA-Class-Conflict`, or in ≥ 2 `AIA-Class-*` groups (any pair) | any AIA | Send email to SOC **and** the paging address when any of the classes is A (subject `[AIA][CLASS CONFLICT] {hostname}`) + tag `AIA-ClassConflict` + comment "no automatic action while the class is ambiguous (prevention policy = Detect only)" | all |
 | WF-CDE-M | `AIA C/D/E Medium: notify` | C, D, E | Medium | Send email + tag | all |
@@ -115,9 +127,9 @@ the KEY PROVEN detections (`AIA-03 High`, `AIA-03r1/03r2 High`; review 11) only,
 
 | Mode | Custom IOA group (see `falcon_custom_ioa.md`) | Fusion workflows enabled |
 |---|---|---|
-| Audit | `-Detect` everywhere (nothing killed, blocked or contained) | WF-A-H, WF-A-M, WF-B-H, WF-B-M, WF-CDE-H-N, WF-CDE-H-W, WF-CDE-M, WF-CONFLICT, WF-R |
+| Audit | `-Detect` everywhere (nothing killed, blocked or contained) | WF-A-H, WF-A-M, WF-B-H, WF-B-M, WF-CDE-H-N, WF-HOST-H-N, WF-CDE-H-W, WF-CDE-M, WF-CONFLICT, WF-R |
 | Contain-light | `-Block` on servers, class A included (design decision: class A keeps the automatic process kill) | same as Audit. The process kill comes from the IOA, isolation stays human |
-| Full | `-Block` (except `AIA-Class-Conflict`: `-Detect` in every mode) | Audit set **minus WF-CDE-H-N, plus WF-CDE-H-C**. Class A and B are never auto-contained in any mode; class conflicts never get any automated action |
+| Full | `-Block` (except `AIA-Class-Conflict` and `AIA-Hosting`: `-Detect` in every mode) | Audit set **minus WF-CDE-H-N and WF-HOST-H-N, plus WF-CDE-H-C, WF-HOST-H-C, WF-CDE-H-O and WF-HOST-H-O** (review 11: every C/D/E High still emails in Full - containment-trigger Highs through -H-C, every other EDR High through -H-O, web-only through WF-CDE-H-W; review 10: each hosting workflow mirrors its non-hosting twin, so a hosting host gets exactly the mails a non-hosting host gets - no gap, no duplicate). Class A and B are never auto-contained in any mode; class conflicts never get any automated action |
 
 Switching modes means changing the workflow on/off toggles and the IOA group assignment. Nothing is edited inside a
 workflow.
@@ -129,7 +141,7 @@ workflow.
 2. Trigger: **Detection / New detection** (or **EPP Detection**).
 3. Add condition: `Name` *starts with any of* `AIA-03r1 High`, `AIA-03r2 High` (review 11: KEY PROVEN only - never the KEY EXPRESSION rules `AIA-03a` / `AIA-03a2` / `AIA-03b` / `AIA-03b2` (High, Detect, page only); review 9: never `AIA-03j1` / `AIA-03j2`, the unverified-Java detect-only rules) AND `Tactic` *is* `Custom Intelligence` AND `Severity` *is greater than or
    equal to* `High` AND `Name` *does not contain any of* the web-only IDs (shared conditions) AND `Host groups` *does
-   not include any of* `AIA-Class-A, AIA-Class-B, AIA-NoAutoContain` AND one of three condition groups (OR):
+   not include any of* `AIA-Class-A, AIA-Class-B, AIA-NoAutoContain, AIA-Hosting` AND one of three condition groups (OR):
    (`includes AIA-Class-C` and *does not include any of* `AIA-Class-D, AIA-Class-E`) /
    (`includes AIA-Class-D` and not C, E) / (`includes AIA-Class-E` and not C, D). If your console cannot nest OR
    groups, build three workflows (`WF-C-H-C`, `WF-D-H-C`, `WF-E-H-C`), each with its one-class condition. For the
@@ -140,6 +152,8 @@ workflow.
    must Kill (Contain-light / Full) and contain a class C lab host in Full. **Test before enabling (2026-12-13):** a single test marker / page-write detection (Medium) on a class C
    lab host must **not** contain it; three distinct test steps within 60 min (e.g. `whoami`, `ipconfig`, a page write
    under the lab worker) must raise `AIA-SEQ High` and contain it in Full.
+   **Test before enabling (2026-12-13, Role hosting):** a lab host in `AIA-Class-C` **and** `AIA-Hosting` must page
+   (High) on a KEY PROVEN test and on a three-step test sequence and must **not** be contained or have a process killed.
    **Test before enabling:** a lab host put in both `AIA-Class-A` and `AIA-Class-C`, and one put in both
    `AIA-Class-C` and `AIA-Class-D`, must **not** be contained (or have a process killed) by a test High detection
    (WF-CONFLICT emails instead). And a test **Medium** detection on a class-A lab host must reach the paging address.
@@ -160,6 +174,9 @@ workflow.
 Containment is reversible: the host keeps its connection to the Falcon cloud, and nothing on disk is changed.
 
 ## Optional extras (OFF by default; district opt-in; not "native-only")
+
+Every extra below requires *Host groups does not include* `AIA-Class-Conflict` **and** `AIA-Hosting` (Role hosting =
+alert only, 2026-12-13).
 
 | Extra | How | Why it's optional |
 |---|---|---|

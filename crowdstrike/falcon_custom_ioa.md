@@ -224,16 +224,35 @@ Host groups, one per asset class. These are also the Fusion conditions in `fusio
 | `AIA-Class-E` | endpoint | workstation policy + AIA group (only AIA-06 KILLER_NAMES applies in practice) |
 | *(none of the above)* | **untagged = B** | attach the AIA group to your **default server policy**, so untagged servers get B behaviour |
 | `AIA-NoAutoContain` | allowlist of hosts never to auto-contain (Fusion excludes it) | — |
-| `AIA-Class-Conflict` | **any** host carrying two or more class tags (review 2): dynamic group, FQL = OR of every pair, e.g. `(tags:'SensorGroupingTags/AIA-ClassA'+tags:'SensorGroupingTags/AIA-ClassB'),(tags:'SensorGroupingTags/AIA-ClassA'+tags:'SensorGroupingTags/AIA-ClassC'),…` (all 10 pairs) **[ASSUMPTION: FQL syntax]** | a dedicated **highest-precedence** prevention policy carrying only the `-Detect` group: no kill, no block |
+| `AIA-Hosting` | **Role hosting** (2026-12-13, design decision): shared / student web hosting servers, **alert only whatever the class**; membership group only (dynamic, FQL `tags:'SensorGroupingTags/AIA-Hosting'` or the hostnames) - the Fusion exclusions key on it; the host stays in its class group too (paging / routing unchanged) | **no policy of its own** (see the next row) |
+| `AIA-Hosting-<baseline>` (review 7: one per existing prevention-policy baseline, e.g. `AIA-Hosting-WebServers`) | the hosting hosts whose current prevention policy is `<baseline>` | its own prevention policy = a **clone of `<baseline>`** (identical NGAV / sensor / prevention settings) with **only** the AIA rule groups swapped for the `-Detect` copies: no AIA Kill, no AIA Block, in every mode; precedence **just above `<baseline>`** (and above the AIA class policies), so each hosting host keeps exactly its own protection |
+| `AIA-Class-Conflict` | **any** host carrying two or more class tags (review 2): dynamic group, FQL = OR of every pair, e.g. `(tags:'SensorGroupingTags/AIA-ClassA'+tags:'SensorGroupingTags/AIA-ClassB'),(tags:'SensorGroupingTags/AIA-ClassA'+tags:'SensorGroupingTags/AIA-ClassC'),…` (all 10 pairs) **[ASSUMPTION: FQL syntax]** | membership group (Fusion WF-CONFLICT, the exclusions); protection from **`AIA-Conflict-<baseline>`** (review 8): one group + policy per existing baseline, a **clone of `<baseline>`** with only the AIA rule groups swapped for `-Detect` - no kill, no block, NGAV / sensor settings unchanged |
+
+**Prevention-policy precedence (review 8; a host gets exactly one policy, the highest it matches), per baseline:**
+`AIA-Conflict-<baseline>` > `AIA-Hosting-<baseline>` > the AIA class policies (`AIA-Class-*` with the AIA group) >
+`<baseline>`. Both AIA-specific policies are **clones of that same `<baseline>`** with only the AIA rule groups set to
+`-Detect`, so whichever wins for a hosting or conflicted host, its NGAV / sensor / prevention settings are exactly its
+baseline's - never another baseline's, never a weaker default. A conflicted hosting host gets the conflict clone (Detect),
+which is identical in protection to its hosting clone. Never build one shared conflict or hosting policy across baselines.
 
 Use dynamic host groups (by hostname pattern or sensor tag such as `SensorGroupingTags/AIA-ClassC`) where you can.
 **Class conflicts fail closed (review 2).** A host gets exactly one prevention policy (the highest precedence
-among its groups), so a host tagged A and C would silently get one class's actions. `AIA-Class-Conflict` sits above
-every class policy and carries only `-Detect`: a conflicted host (any pair of classes, not only A/B with C/D/E) is
+among its groups), so a host tagged A and C would silently get one class's actions. The `AIA-Conflict-<baseline>`
+policies (clones of each baseline, review 8) sit above every class policy and carry only `-Detect`: a conflicted host (any pair of classes, not only A/B with C/D/E) is
 never killed, blocked or contained automatically, and Fusion WF-CONFLICT notifies until the tags are fixed. Test it
 before promotion: tag a lab host C and D, run the AIA-01 test below, confirm a Detect (not Kill) and no containment.
 **[ASSUMPTION]** Your prevention policies are already split by server role. If one policy covers every server, clone it
 per class first.
+
+**Role hosting (design decision 2026-12-13): no automated host or network action of any kind.** On a shared / student web
+hosting server, users legitimately upload and run code: coursework calling `shell_exec` looks exactly like a web shell,
+and a compromised student account is a ready-made one. A Kill / Block there would break coursework, and containment
+would take the service down, so `AIA-Hosting` (above) gets the `-Detect` copy in **every** mode (the detections and
+their severity are unchanged; Fusion still pages and notifies by class) and every Fusion workflow with an automated action
+excludes it (`fusion_workflows.md`). Inline prevention the district already ran stays as it was: each `AIA-Hosting-<baseline>` policy is a
+clone of that host's own baseline (hosts with different baselines get different hosting policies - one shared policy could
+weaken someone's NGAV / sensor settings, review 7); only the AIA rule groups are Detect. Test before promotion: a lab host in
+`AIA-Class-C` + `AIA-Hosting`, `aspnet_regiis -pdf` under the lab worker: a Detect (High), no Kill, no containment.
 
 **Class A and Kill Process:** the SPEC matrix gives class A "kill process" automatically for High. An earlier draft listed B to E for Block. This pack follows the **SPEC**: class A gets the Block group in Contain-light and Full, because
 killing a web shell's child process is reversible and identity servers shouldn't run web-worker children at all. A

@@ -12,8 +12,10 @@ adds. For the full detail, see [README.md](README.md), [aia_logscale.md](aia_log
 
 What this quickstart deliberately leaves out, because each one changes production protection or can act on its own:
 
-- **Custom IOA rule groups.** Deploying one means assigning it to a prevention policy. Their logic runs here as
-  Next-Gen SIEM / LogScale searches instead (the key-theft and page-write searches in step 4 share the IOA patterns).
+- **Custom IOA rule groups, assigned.** A rule group only takes effect once it is assigned to a prevention policy,
+  and that changes production protection. Their logic runs here as Next-Gen SIEM / LogScale searches instead (the
+  key-theft and page-write searches in step 4 share the IOA patterns). The import loader (step 5b) can create the group
+  **disabled and unassigned**, which changes nothing; assigning it stays outside this quickstart.
 - **Fusion workflows.** None are built or enabled in the pilot; existing ones are left exactly as they are.
 - **Host groups and prevention policies.** Never create, move hosts between, or edit them for the pilot.
 - **Next-Gen SIEM correlation rules.** They create detections, which existing Fusion workflows, notifications and
@@ -26,7 +28,7 @@ What this quickstart deliberately leaves out, because each one changes productio
 2. Get the IIS logs and Falcon telemetry searchable in one place, starting with a few pilot servers.
 3. Add the lookup files (only needed for the rules after this quickstart; fine to do now).
 4. Run the queries as searches first.
-5. Turn on four alerts, watch-only, one at a time.
+5. Turn on four alerts, watch-only, one at a time (optional 5b: load them with the loader instead of by hand).
 6. Tune for a few weeks, then decide about automated response.
 
 ## Step 1: Check what you have (no changes)
@@ -196,7 +198,9 @@ vulnscan01.corp.example,D,10.0.5.20,scanner
 ```
 
 `role` is empty for ordinary servers, `dc` for domain controllers, `scanner` or `management` for scanners and
-management servers (they are then never treated as a network-recon source).
+management servers (they are then never treated as a network-recon source), and `hosting` for shared or student web
+servers where users upload and run their own code: **alert only, never any automated action**, whatever the class.
+Use only these four words (several separated by `;`); any other word is ignored.
 
 Example rows for `aia_host_identity.csv` (both columns in lower case). It lets `AIA-SEQ` turn a short server name in
 an IIS log into the full name. **Only add a short name that belongs to exactly one server in your whole estate**: if
@@ -468,6 +472,45 @@ When you do build it: run every piece as a search first, enable it **last and al
 pilot email action only, and with the pilot filter `| seq_host=/^(web-pilot01\.corp\.example|web-pilot02\.corp\.example)$/`
 just before its final `| table(…)` line (`seq_host` is always the lower-case full name; a Falcon host without a known
 domain shows as `edr:<name>` and is left out).
+
+## Step 5b: Optional: load the rules with the loader (dry run first)
+
+Instead of typing each saved search, alert and IOA rule into the console, you can load them from the files in
+[import/](import/). Read [import/README.md](import/README.md) first: it is the full guide, and it lists the field
+shapes still to confirm on your first run.
+
+**The safety model in two lines:** nothing is sent until you add `--apply` (the default is a dry run that only prints
+the plan). Everything is created **disabled**, Detect or alert only, and is **never** attached to a prevention policy
+or enabled by the loader; turning anything on stays a manual step, one rule at a time, as in step 5.
+
+- **The four starter alerts (LogScale package).** Make your own copy with your values filled in (your IIS filter, the
+  header choice from step 4, your pilot server names and the pilot mailbox):
+
+  ```
+  python3 -I crowdstrike/import/gen_falcon_import.py --placeholders my_values.json --out ./my-aia-import
+  ```
+
+  It refuses to write a copy with a placeholder left in. Import the copy's `logscale_package/` as a package (or create
+  each saved search and alert by hand from its file). The alerts arrive **disabled**, each ends with the pilot filter,
+  and their only action is the pilot email action. Then check and enable them one at a time, exactly as in step 5.
+  **Your own site folders:** the generated `AIA-04` saved search and alert keep only the built-in web-root folders
+  (`inetpub`, `wwwroot`, `htdocs`, `webapps`, `www`); the values file does not carry the custom folder from step 4. If a
+  pilot site lives elsewhere, edit the `04a` folder list in both the copy's `AIA-04` saved search and alert before
+  importing, run the saved search once to confirm a known page write under that folder shows up, or leave `AIA-04`
+  disabled for that site.
+  **Importing again later:** what a package re-import does to existing alerts, saved searches and actions with the same
+  names is not verified. Before importing again, list what already exists (`AIA-` names), note any local changes and
+  which alerts are enabled, and check what the import would change; when in doubt, update the existing alert by hand.
+- **The custom IOA rules (optional, not needed for the pilot).** The loader `falcon_loader.py` creates one rule group,
+  `AIA-IOA-Windows-Detect`, **disabled**, every rule set to **Detect**, assigned to **no** prevention policy (an
+  unassigned group has no effect; if the console ever returns the new group enabled, the loader removes it again or
+  stops with "NEEDS A PERSON"). Run the dry
+  run first, then a read-only `--preflight`, and only then `--apply`. Credentials come from environment variables only
+  (an API client made for this, deleted afterwards). The loader keeps a **creation record** on your machine and will
+  only list or delete what that record says it created: keep the record, and run the loader from one place at a time.
+  Assigning the group to a prevention policy is outside this quickstart (step 6).
+
+Write down what you loaded in your list of what the pilot created ("If something goes wrong").
 
 ## Step 6: Tune, then decide
 

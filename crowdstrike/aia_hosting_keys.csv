@@ -1,0 +1,4 @@
+key,reason
+__aia_hosting_keys__,marker row: keep it (a missing marker = every AIA block fails closed)
+192.0.2.70,role hosting (alias closure): alert only
+example-stuweb01,role hosting (alias closure): alert only
