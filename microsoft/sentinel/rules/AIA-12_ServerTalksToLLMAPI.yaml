@@ -1,6 +1,8 @@
 # AIA-12 - AIA-12 Internal server talks to LLM APIs or resellers
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # ASSUMPTION / UNVERIFIED: DeviceNetworkEvents.RemoteUrl is filled from DNS/SNI only for some connections; firewall/proxy logs with hostnames are the better source.
@@ -11,7 +13,7 @@
 # shipped query):
 #   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
-#   [query line 43, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#   [query line 44, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
 #       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
 #       (fail closed: BlockOK false).
 #       review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
@@ -22,6 +24,8 @@ name: AIA-12 Internal server talks to LLM APIs or resellers
 description: |-
   A server (MDE DeviceType/OS = Server, or listed as class A-D in AIA_AssetClass) connects to a public LLM API or reseller endpoint: shadow agent deployment or an operator's foothold driving a model from inside.
   Derived from: ARTEX H5 (domain list extended) and H7 (in-estate ARTEX).
+analystDescription: |-
+  Catches a server connecting to a public LLM API or reseller: unapproved AI use, or an attacker driving a model from inside. Medium (High severity on class A or X). First step: ask the server owner whether an approved integration does this, and if not, find the process that made the connection.
 severity: Medium
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -52,9 +56,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -103,6 +108,7 @@ query: |-
   | extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = coalesce(Owner, IPOwner)
   | extend AIA_ID = "AIA-12", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "server talks to LLM APIs/resellers", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
   | project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, Conns, Dests, DestIPs, Procs, ProcCmds, Sources,
             AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

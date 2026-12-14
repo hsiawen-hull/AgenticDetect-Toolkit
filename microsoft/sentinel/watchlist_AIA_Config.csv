@@ -1,3 +1,8 @@
 Key,Value,Notes
 Mode,Audit,Audit | ContainLight | Full. Read by every AIA rule (title token) and by the optional playbook. Anything else = Audit.
 BlockDays,7,Expiry in days for automated IP blocks (optional playbook). Class A blocks never expire (human release).
+WebRoot,,Extra web root folder as a full path (example D:\Sites). One row per folder; empty = none. The built-in roots (inetpub / wwwroot / htdocs / webapps / /var/www) always count. Read by AIA-04a / AIA-04b / AIA-SEQ.
+CmsExclude,,CMS folder whose page saves by the web worker are expected: a full path (example C:\inetpub\wwwroot\portal\uploads). Only paths under that folder are excluded. One row per folder; empty = none. Read by AIA-04a / AIA-SEQ.
+DeployTool,,Approved deployment program that writes pages (file name such as msdeploy.exe; a full path is reduced to its file name). Excludes only together with a DeployFolder on the same command line (the program or its parent is the tool). One row per program; empty = none. Read by AIA-04b / AIA-SEQ.
+DeployFolder,,Release staging folder (full path below a drive or share; example D:\Release). Excludes only when a DeployTool is the process or its parent; with no DeployTool configured it excludes nothing. One row per folder; empty = none. Read by AIA-04b / AIA-SEQ.
+InternalNet,,Extra internal range beyond 10/8 / 172.16/12 / 192.168/16 (IPv4 address or CIDR such as 100.64.0.0/10). One row per range; empty = none. Read by AIA-14 / AIA-SEQ (NETRECON).

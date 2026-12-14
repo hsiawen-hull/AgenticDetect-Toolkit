@@ -1,6 +1,8 @@
 # AIA-14 - AIA-14 Server conducts internal network / identity reconnaissance (NETRECON step signal)
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
 # Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B; 2026-12-13 Role column) and AIA_Allowlist.
+# v0.1.2-test: when any AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts (ShortKey; after all
+# correlation, inputs stay complete); no pilot row = every host. Extra internal ranges: AIA_Config InternalNet rows.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # 2026-12-13 (design addition): every window is per host on its own sliding timeline (self-joins), never bin().
@@ -15,14 +17,16 @@
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
 #   [let IdentityMap] 2026-12-13 (10,000-character rule limit): identity map + NETRECON network / identity forms are saved workspace
 #       functions (../functions/; deploy them first); 2h = this rule's queryPeriod (the identity map's DeviceInfo window)
-#   [query line 36, final expression] one alert per host and evidence source per run: only bursts that became eligible since the last 15-min run
-#   [query line 43, final expression] NETRECON step signal: notify / page only; never an IP block (the source is our own server): BlockOK false, AttackerIP empty
+#   [query line 37, final expression] one alert per host and evidence source per run: only bursts that became eligible since the last 15-min run
+#   [query line 44, final expression] NETRECON step signal: notify / page only; never an IP block (the source is our own server): BlockOK false, AttackerIP empty
 id: 3d6c2b8a-1f4e-4b7a-9e2c-6a5d4c3b2a14
 name: AIA-14 Server conducts internal network / identity reconnaissance (NETRECON step signal)
 description: |-
   2026-12-13 design addition (SPEC steps table NETRECON): the HOST ITSELF as the source of reconnaissance - (a) AD / domain enumeration commands under the web-worker lineage (net ... /domain, nltest, dsquery, Get-AD*, PowerView, nmap / adfind / sharphound, ping / Test-NetConnection loops, _ldap._tcp lookups); (b) a network burst: >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP, in a SLIDING 5 min per host (DeviceNetworkEvents = EDR evidence; CommonSecurityLog east-west with the server as SourceIP = network-log evidence), or >= 30 distinct LDAP connection events (one key per event, 2026-12-13) from a CHILD of the web worker; (c) authentication spray: >= 10 distinct accounts failing (SecurityEvent 4625 / 4771) in a SLIDING 10 min with the server as the source (auth-log evidence).
   Medium step signal: notify / page only, never an IP block (the source is our own server); the host reaches High only through AIA-SEQ. Excluded: AIA_Allowlist sources and AIA_AssetClass Role scanner / management / dc.
   2026-12-13 (10,000-character rule limit): this query calls saved workspace functions - deploy them FIRST from ../functions/ (AIA_IdentityMap, AIA_NetRecon); see ../README.md "Saved functions". The identity map reads DeviceInfo over 2h = this rule's queryPeriod (a scheduled rule sees nothing older); hosts whose full name is in AIA_AssetClass always resolve.
+analystDescription: |-
+  Catches the server itself scanning the internal network, enumerating the domain, bursting LDAP connections from a child of the web worker, or failing logons for many accounts. Medium (High severity on class A or X); never an IP block, and High only as part of AIA-SEQ. First step: confirm it is not a scanner or management tool missing from the lists, then look for the other steps on that server.
 severity: Medium
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -54,9 +58,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -95,6 +100,7 @@ query: |-
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
   | extend AIA_ID = "AIA-14", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode, BlockOK = false, AttackerIP = ""
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or ShortKey in (PilotSet)
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "server conducts internal reconnaissance (", Via, ")", " on ", HostKey)
   | project TimeGenerated, HostKey, Step, Via, Evidence, BlockOK, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
 entityMappings:

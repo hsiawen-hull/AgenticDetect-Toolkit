@@ -1,16 +1,18 @@
 # AIA-03a - AIA-03 machineKey / secret extraction (process, KEY PROVEN: aspnet_regiis.exe image)
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
-# ASSUMPTION / UNVERIFIED: In-process key reads (no child process) are invisible here; AIA-03b covers them from IIS logs.
+# ASSUMPTION / UNVERIFIED: In-process key reads (no child process) are invisible here; AIA-03w (formerly AIA-03b) covers them from IIS logs.
 # Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
 # query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
 # shipped query):
 #   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
-#   [query line 16, final expression] review 2: EVERY branch needs web-worker lineage (an admin's MachineKeySection key-hygiene script is not this rule)
-#   [query line 17, final expression] review 11 (design decision 2026-12-13): KEY PROVEN only - the aspnet_regiis.exe PROCESS IMAGE (FileName, never a
+#   [query line 17, final expression] review 2: EVERY branch needs web-worker lineage (an admin's MachineKeySection key-hygiene script is not this rule)
+#   [query line 18, final expression] review 11 (design decision 2026-12-13): KEY PROVEN only - the aspnet_regiis.exe PROCESS IMAGE (FileName, never a
 #       command-line string) with web-worker lineage (parent or grandparent) and a decrypt / export switch (-pd / -pdf / -px) on its
 #       own command line. The only KEY form that may drive an automated action on its own. Every PowerShell key expression is
 #       AIA-03e (High, page only); a targeted .config element search is the AIA-02 Step "KEY" signal (Medium, alert only).
@@ -20,6 +22,8 @@ description: |-
   review 11 (design decision 2026-12-13): KEY PROVEN - the aspnet_regiis.exe process image (never a command-line string) launched with web-worker lineage (parent or grandparent) and a decrypt / export switch (-pd / -pdf / -px). High on its own and the only KEY form whose incident may carry the matrix High host response (review 12: treat it as a key compromise - rotate machineKey AND the connection strings on this server and every server sharing them). PowerShell key expressions are AIA-03e (High, page only); a targeted .config element search is the AIA-02 KEY step signal; key-name substrings (MachineKeyMonitor.exe) and whole-file 'type web.config' (RECON) never match.
   Before (review 10): an executable read - the PowerShell key expression or aspnet_regiis in command position - was this rule; a quoted string inside a mixed PowerShell statement could make it High (review 11 finding).
   Derived from: NemesIIS Sentinel hunt 11 / Defender hunt 10; aspnet_regiis -pdf / -pd decryption of protected config sections.
+analystDescription: |-
+  Catches aspnet_regiis.exe started by the web worker with -pd, -pdf or -px: the server decrypted or exported its protected configuration on the attacker's behalf (KEY PROVEN). High on every class, and the only key alert that may drive an automated action on its own. First step: treat it as a key compromise, follow DEPLOY section 7 and plan to rotate the machineKey and the connection-string credentials on every server that shares them.
 severity: High
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -35,9 +39,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -58,7 +63,8 @@ query: |-
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
   | extend AIA_ID = "AIA-03", AIA_Rule = "AIA-03a", KeyTier = "PROVEN", Step = "KEY", Confidence = "High", AgentScore = tostring(40), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
-  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "machineKey / secret read (KEY PROVEN: aspnet_regiis; rotate machineKey + connection strings)", " on ", HostKey)
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet)
+  | extend AIA_Title = strcat(AIA_Rule, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "machineKey / secret read (KEY PROVEN: aspnet_regiis; rotate machineKey + connection strings)", " on ", HostKey)
   | project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine,
             AIA_ID, AIA_Rule, KeyTier, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
 entityMappings:
@@ -88,7 +94,7 @@ customDetails:
   AssetOwner: AssetOwner
 alertDetailsOverride:
   alertDisplayNameFormat: '{{AIA_Title}}'
-  alertDescriptionFormat: AIA-03 machineKey / secret extraction (process). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and
+  alertDescriptionFormat: AIA-03a machineKey / secret extraction (process). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and
     the rule description.
   alertSeverityColumnName: AlertSeverity
 incidentConfiguration:
@@ -107,3 +113,4 @@ version: 1.2.0
 tags:
 - AIA
 - AIA-03
+- AIA-03a

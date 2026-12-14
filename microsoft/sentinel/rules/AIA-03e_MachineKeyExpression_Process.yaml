@@ -1,16 +1,18 @@
 # AIA-03e - AIA-03 machineKey / secret expression in a PowerShell command (KEY EXPRESSION, page only)
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
-# ASSUMPTION / UNVERIFIED: In-process key reads (no child process) are invisible here; AIA-03b covers them from IIS logs.
+# ASSUMPTION / UNVERIFIED: In-process key reads (no child process) are invisible here; AIA-03w (formerly AIA-03b) covers them from IIS logs.
 # Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
 # query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
 # shipped query):
 #   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
-#   [query line 16, final expression] review 2: EVERY branch needs web-worker lineage (an admin's MachineKeySection key-hygiene script is not this rule)
-#   [query line 17, final expression] review 10 (2026-12-13): the key expression INSIDE a PowerShell invocation, never an output-only literal (echo /
+#   [query line 17, final expression] review 2: EVERY branch needs web-worker lineage (an admin's MachineKeySection key-hygiene script is not this rule)
+#   [query line 18, final expression] review 10 (2026-12-13): the key expression INSIDE a PowerShell invocation, never an output-only literal (echo /
 #       Write-Output of the words and nothing else). review 11 (design decision 2026-12-13): KEY EXPRESSION - High severity,
 #       page only, a KEY step for AIA-SEQ, NEVER an automated action on its own: a command-line regex cannot tell executed code
 #       from a quoted string inside a larger command (powershell -c "Write-Output 'GetSection(system.web/machineKey)'; Get-Date").
@@ -21,6 +23,8 @@ description: |-
   review 11 (design decision 2026-12-13): KEY EXPRESSION - the machineKey / config-secret key expression inside a PowerShell invocation (MachineKeySection / internal key member reflection CALL, $obj.ValidationKey / .DecryptionKey, GetSection("system.web/machineKey"), XML dot access, ConfigurationManager ConnectionStrings) under web-worker lineage, never an output-only literal. High severity and pages (review 12: verify first - did the expression run, or is it a printed / quoted string? Treat it as a potential exposure and rotate machineKey AND the connection strings when the read is confirmed or cannot be ruled out), and it is a KEY step for AIA-SEQ, but it NEVER drives an automated action on its own: the literal exclusion only covers a command that is entirely an output literal, and a command-line regex cannot tell executed code from a quoted string inside a larger command. The analyst decides; the matrix High host response comes only from AIA-SEQ (three distinct steps, >= 1 EDR) or AIA-03a (KEY PROVEN, the aspnet_regiis.exe image).
   Residual risk: a printed key string inside a larger script still counts as one KEY step in AIA-SEQ; a sequence High also needs two other distinct steps on the same host within 60 min, >= 1 EDR-seen.
   Derived from: NemesIIS Sentinel hunt 11 / Defender hunt 10; Talos MachineKeySection reflection.
+analystDescription: |-
+  Catches a PowerShell command under the web worker that contains a machineKey or connection-string read expression (KEY EXPRESSION). High, page only: it never drives an automated action, but it counts as the KEY step for AIA-SEQ. First step: verify whether the expression ran and key material left the worker, and rotate the keys if the read is confirmed or cannot be ruled out.
 severity: High
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -36,9 +40,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -59,7 +64,8 @@ query: |-
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
   | extend AIA_ID = "AIA-03", AIA_Rule = "AIA-03e", KeyTier = "EXPRESSION", Response = "page only (no automated action)", Step = "KEY", Confidence = "High", AgentScore = tostring(40), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
-  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "machineKey expression (KEY EXPRESSION; page only - no automated action; verify the read, rotate if confirmed or unresolved)", " on ", HostKey)
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet)
+  | extend AIA_Title = strcat(AIA_Rule, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "machineKey expression (KEY EXPRESSION; page only - no automated action; verify the read, rotate if confirmed or unresolved)", " on ", HostKey)
   | project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine,
             AIA_ID, AIA_Rule, KeyTier, Response, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
 entityMappings:

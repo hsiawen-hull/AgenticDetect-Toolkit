@@ -21,12 +21,17 @@
 #       Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (the 26h queryPeriod covers it)
 #   [let FileSteps] WRITE from the file event: the full AIA-04a predicate; one action counted once - a page written by a process whose own
 #       command line is a DECODE / DOWNLOAD step is that step, not also a WRITE
-#   [query line 8, in let FileSteps] review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
-#   [query line 10, in let FileSteps] review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
-#   [query line 12, in let FileSteps] 2026-12-13: the writer branch carries the __AIA_WEBROOT_n__ placeholders too (it is a subset of the parent-is-worker branch above, so detection is unchanged; the hard-coded list was a documented gap)
-#   [query line 13, in let FileSteps] review 1: web roots only (add your site roots to the __AIA_WEBROOT_n__ placeholders); deployment identities (WMSvc/msdeploy) are not web workers
-#   [query line 14, in let FileSteps] 2026-12-13: CMS folders = a BOUNDED path prefix (was has_any, a term match): the written path ('/' normalised to '\', plus a trailing '\') starts with the configured FULL folder path (trailing separators trimmed, plus one '\'), case-insensitive. A neighbouring folder (uploads2 next to uploads) never matches; leave unused placeholders as they are (never empty: an empty value would exclude every UNC path)
-#   [query line 17, in let FileSteps] review 9: a file event is classified by its WRITER's command line with the full precedence (a writer that is itself a
+#   [query line 12, in let FileSteps] review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
+#   [query line 17, in let FileSteps] review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
+#   [let CfgVals] v0.1.2-test (easy import): no placeholders - extra web roots and CMS folders are AIA_Config rows (WebRoot / CmsExclude,
+#       plain full folder paths, one row each, key may repeat): '/' -> '\', trailing separators trimmed, one '\' added, lower-cased; a
+#       value that names no real folder below a drive / share (drive or share root, wildcard, '..', relative name) is ignored; "|NONE|" keeps mv-apply from dropping
+#       the row when no value is set. Web root = a built-in root OR the written path STARTS WITH a configured root (prefix, startswith, never
+#       a regex built from district text); CMS folder = the same bounded prefix (a neighbouring folder never matches; empty = no exclusion)
+#   [query line 19, in let FileSteps] 2026-12-13: the writer branch carries the configured web roots too (InRoot; it is a subset of the parent-is-worker branch above, so detection is unchanged; the hard-coded list was a documented gap)
+#   [query line 20, in let FileSteps] review 1: web roots only (InRoot = built-in roots + AIA_Config WebRoot); deployment identities (WMSvc/msdeploy) are not web workers
+#   [query line 21, in let FileSteps] 2026-12-13: CMS folders = a BOUNDED path prefix (was has_any, a term match): the written path ('/' normalised to '\', plus a trailing '\') starts with the configured FULL folder path (trailing separators trimmed, plus one '\'), case-insensitive. A neighbouring folder (uploads2 next to uploads) never matches; v0.1.2-test: AIA_Config CmsExclude rows, an empty or root-only value is ignored (was: never empty: an empty value would exclude every UNC path)
+#   [query line 24, in let FileSteps] review 9: a file event is classified by its WRITER's command line with the full precedence (a writer that is itself a
 #       KEY / PRIVESC / PERSIST / IMPAIR step - or decodes / downloads, line above - is that action, never also WRITE)
 functionAlias: AIA_SEQ_FileSteps
 displayName: AIA_SEQ_FileSteps
@@ -39,19 +44,26 @@ description: |-
 query: |-
   let IdentityMap = AIA_IdentityMap(26h);
   let Lookback = 105m;
+  let CfgVals = _GetWatchlist('AIA_Config') | project K = tostring(SearchKey), V = trim(@"\s+", tostring(column_ifexists("Value", ""))) | where isnotempty(V);
+  let SiteDirs = CfgVals | extend N = tolower(strcat(trim_end(@"[\\/]+", replace_string(V, "/", @"\")), @"\")) | where N matches regex @"^([a-z]:|\\\\[^\\/:*?""<>|]+\\[^\\/:*?""<>|]+)?(\\[^\\/:*?""<>|]+)+\\$" and N !contains @"\..\" and N !contains @"\.\";
+  let WebRoots = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "WebRoot" | summarize make_set(N)));
+  let CmsDirs = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "CmsExclude" | summarize make_set(N)));
   let FileSteps = DeviceFileEvents
   | where TimeGenerated > ago(Lookback)
   | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
   | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
   | where not(FolderPath has @"\Temporary ASP.NET Files\")
   | where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
+  | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
+  | mv-apply R = WebRoots to typeof(string) on (summarize CfgRoot = countif(CmsKey startswith R) > 0)
+  | extend InRoot = CfgRoot or FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)"
   | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
       or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
           and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-          and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")
-  | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-  | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
-  | where not(CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\")), @"\") or CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\")), @"\"))
+          and InRoot)
+  | where InRoot
+  | mv-apply C = CmsDirs to typeof(string) on (summarize InCms = countif(CmsKey startswith C) > 0)
+  | where not(InCms)
   | where not(tolower(InitiatingProcessCommandLine) matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)" or tolower(InitiatingProcessCommandLine) matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://")
   | where not(tolower(InitiatingProcessCommandLine) matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" or tolower(InitiatingProcessCommandLine) matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or tolower(InitiatingProcessCommandLine) matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b" or tolower(InitiatingProcessCommandLine) matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete" or tolower(InitiatingProcessFileName) matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$")
   | extend Name = tolower(DeviceName)

@@ -1,0 +1,95 @@
+// AgenticDetect-Toolkit v0.1.2-test - AIA PRE-FLIGHT 4 of 4: COVERAGE GAPS AND InternalNet VALUES. AIA = AI-agent attack: an
+// intrusion run by an AI agent (an LLM-driven attack tool) rather than a person typing commands.
+// Needs Microsoft Sentinel (Sentinel Logs, or Advanced hunting in a workspace onboarded to the unified portal). Defender-only
+// tenants: use aia_find_webroots_defender.kql; the pre-flight queries don't apply.
+// READ-ONLY. Set the time picker to "Set in query": the time range is in the query (Lookback). Status OK / WARN / FAIL + Fix.
+// (1) Web servers also running FTP / SFTP / WebDAV (AIA-04a cannot see pages that service writes). Absence of evidence is
+// not proof: an empty table, or a web server without its own network / file (/ IIS) rows in 24 h, = "coverage unknown".
+// Full names; a short IIS name resolves only when unique. [ASSUMPTION] image names cftpstes.exe, filezilla server.exe.
+// (2) InternalNet: the rules' shape check + octets / prefix. (3) Role values outside dc / scanner / management / hosting.
+let Lookback = 30d;
+let Workers = dynamic(["w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe"]);
+let Java = dynamic(["java.exe", "javaw.exe", "java"]);
+let JavaHint = dynamic(["catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"]);
+let Svc = (fn:string, cmd:string) { case(
+    fn == "svchost.exe" and cmd has "ftpsvc", "IIS FTP (svchost -k ftpsvc)",
+    fn == "cftpstes.exe", "Globalscape EFT [ASSUMPTION: image name]",
+    fn in ("filezilla server.exe", "filezilla-server.exe"), "FileZilla Server [ASSUMPTION: image name]",
+    fn in ("sshd.exe", "sshd", "sftp-server.exe", "sftp-server"), "OpenSSH sshd / sftp-server",
+    fn in ("vsftpd", "proftpd", "pure-ftpd"), "FTP daemon",
+    "") };
+let Web = union isfuzzy=true (datatable(Server:string, Iis:int)[]),
+  (DeviceProcessEvents | where Timestamp > ago(Lookback) and (FileName in~ (Workers) or FileName startswith "php-fpm" or (FileName in~ (Java) and ProcessCommandLine has_any (JavaHint))) | summarize Iis = max(toint(FileName =~ "w3wp.exe")) by DeviceName | project Server = tolower(DeviceName), Iis)
+  | summarize Iis = max(Iis) by Server;
+let Found = union isfuzzy=true (datatable(Server:string, What:string)[]),
+  (DeviceProcessEvents | where Timestamp > ago(Lookback) | extend What = Svc(tolower(FileName), tolower(ProcessCommandLine)) | where isnotempty(What)
+      | distinct DeviceName, What | project Server = tolower(DeviceName), What = strcat(What, ": process ran")),
+  (DeviceNetworkEvents | where Timestamp > ago(Lookback) and ActionType in ("InboundConnectionAccepted", "ListeningConnectionCreated")
+      | extend S = Svc(tolower(InitiatingProcessFileName), tolower(InitiatingProcessCommandLine))
+      | extend What = iff(isnotempty(S), strcat(S, ": inbound connection / listening"), iff(ActionType == "InboundConnectionAccepted" and LocalPort in (21, 22, 989, 990), strcat("inbound TCP ", LocalPort, " accepted (FTP / SSH port)"), ""))
+      | where isnotempty(What) | distinct DeviceName, What | project Server = tolower(DeviceName), What),
+  (DeviceFileEvents | where Timestamp > ago(Lookback) | extend What = Svc(tolower(InitiatingProcessFileName), tolower(InitiatingProcessCommandLine)) | where isnotempty(What)
+      | distinct DeviceName, What | project Server = tolower(DeviceName), What = strcat(What, ": wrote files")),
+  (W3CIISLog | where TimeGenerated > ago(Lookback) and csMethod in~ ("PUT", "MKCOL", "PROPFIND", "PROPPATCH", "MOVE", "COPY", "LOCK") and toint(scStatus) in (200, 201, 204, 207)
+      | distinct Computer, csMethod | project Server = tolower(Computer), What = strcat("WebDAV / upload method ", toupper(csMethod), " answered (IIS log)"))
+  | extend Short = tostring(split(Server, ".")[0])
+  | join kind=leftouter (Web | summarize Fulls = make_set(Server) by Short = tostring(split(Server, ".")[0])) on Short
+  | extend Amb = not(Server contains ".") and coalesce(array_length(Fulls), 0) > 1
+  | extend Server = iff(not(Server contains ".") and coalesce(array_length(Fulls), 0) == 1, tostring(Fulls[0]), Server)
+  | summarize What = make_set(What, 20), Amb = max(toint(Amb)), Fulls = take_any(Fulls) by Server;
+let GapFix = "Files uploaded by FTP/SFTP/WebDAV are written by that service, not the web worker, so AIA-04a cannot see a web shell dropped this way at write time. Later activity may match AIA-01/02/03e/SEQ; not guaranteed.";
+let GapRows = Web | join kind=inner (Found | where Amb == 0) on Server
+  | project Order = 10, Check = strcat("File transfer on web server ", Server), Status = "WARN", Detail = strcat_array(What, "; "), Fix = GapFix;
+let AmbRows = Found | where Amb == 1
+  | project Order = 11, Check = strcat("Ambiguous name ", Server), Status = "WARN", Detail = strcat("AMBIGUOUS NAME: check by hand (matches ", strcat_array(Fulls, ", "), "): ", strcat_array(What, "; ")), Fix = GapFix;
+let NWeb = toscalar(Web | count);
+let NGap = toscalar(GapRows | count);
+let NAmb = toscalar(AmbRows | count);
+let Src = union isfuzzy=true (datatable(T:string, N:long)[]),
+  (DeviceProcessEvents | where Timestamp > ago(1d) | summarize N = count() | extend T = "DeviceProcessEvents"),
+  (DeviceNetworkEvents | where Timestamp > ago(1d) | summarize N = count() | extend T = "DeviceNetworkEvents"),
+  (DeviceFileEvents | where Timestamp > ago(1d) | summarize N = count() | extend T = "DeviceFileEvents"),
+  (W3CIISLog | where TimeGenerated > ago(1d) | summarize N = count() | extend T = "W3CIISLog")
+  | summarize N = sum(N) by T;
+let NoData = set_difference(dynamic(["DeviceProcessEvents", "DeviceNetworkEvents", "DeviceFileEvents", "W3CIISLog"]), toscalar(Src | where N > 0 | summarize make_set(T)));
+let Seen = union isfuzzy=true (datatable(Server:string, T:string)[]),
+  (DeviceNetworkEvents | where Timestamp > ago(1d) | distinct DeviceName | project Server = tolower(DeviceName), T = "network"),
+  (DeviceFileEvents | where Timestamp > ago(1d) | distinct DeviceName | project Server = tolower(DeviceName), T = "file"),
+  (W3CIISLog | where TimeGenerated > ago(1d) | distinct Computer | project Server = tolower(Computer), T = "IIS log")
+  | extend Short = tostring(split(Server, ".")[0])
+  | join kind=leftouter (Web | summarize Fulls = make_set(Server) by Short = tostring(split(Server, ".")[0])) on Short
+  | extend Server = iff(not(Server contains ".") and coalesce(array_length(Fulls), 0) == 1, tostring(Fulls[0]), Server)
+  | summarize Ts = make_set(T) by Server;
+let CovRows = Web | join kind=leftouter Seen on Server
+  | extend Miss = set_difference(iff(Iis == 1, dynamic(["network", "file", "IIS log"]), dynamic(["network", "file"])), iff(array_length(Ts) > 0, Ts, dynamic([])))
+  | where array_length(Miss) > 0
+  | project Order = 12, Check = strcat("Coverage on ", Server), Status = "WARN", Detail = strcat("coverage unknown for ", Server, ": no ", strcat_array(Miss, " / "), " data from this server (24 h)"),
+      Fix = "Check its Defender onboarding / IIS log collection (pre-flight 1)";
+let NCov = toscalar(CovRows | count);
+let GapSummary = print Order = 9, Check = "Web servers with file transfer (30 days)", Status = iff(NWeb == 0 or NGap > 0 or NAmb > 0 or NCov > 0 or array_length(NoData) > 0, "WARN", "OK"),
+    Detail = case(NWeb == 0, "unknown: no web-worker process seen in 30 days", NGap > 0, strcat(NGap, " of ", NWeb, " web server(s): see the rows below", iff(array_length(NoData) > 0, strcat("; coverage unknown: ", strcat_array(NoData, ", "), " have no data"), "")),
+        NAmb > 0, strcat("coverage unknown until ambiguous names are resolved: ", NAmb, " AMBIGUOUS NAME row(s) below"),
+        NCov > 0, strcat("coverage unknown on ", NCov, " web server(s): see the rows below"),
+        array_length(NoData) > 0, strcat("coverage unknown: ", strcat_array(NoData, ", "), " have no data in 24 h"),
+        strcat("no file-transfer evidence on ", NWeb, " web server(s) (absence of evidence)")),
+    Fix = case(NWeb == 0, "Run pre-flight 1 (DeviceProcessEvents)", NGap > 0, GapFix, NAmb > 0, "Resolve each ambiguous name by hand", NCov > 0, "See the per-server rows", array_length(NoData) > 0, "Stream the tables named (pre-flight 1)", "");
+let Net = _GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "InternalNet" | extend V = trim(@"\s+", tostring(column_ifexists("Value", ""))) | where isnotempty(V)
+  | extend NetOk = V matches regex @"^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$"
+  | extend Pfx = iff(V contains "/", toint(split(V, "/")[1]), 32)
+  | extend Valid = NetOk and isnotnull(parse_ipv4(tostring(split(V, "/")[0]))) and Pfx between (0 .. 32)
+  | project Order = 20, Check = strcat("AIA_Config InternalNet = ", V), Status = iff(Valid, "OK", "WARN"),
+      Detail = case(Valid, "read as an IPv4 range", NetOk, "NOT a valid IPv4 range (octet > 255 or prefix > 32), though the rules read it", "IGNORED by the rules: not an IPv4 address or CIDR"),
+      Fix = iff(Valid, "", "One IPv4 address or CIDR per row, e.g. 100.64.0.0/10");
+let Roles = dynamic(["dc", "scanner", "management", "hosting"]);
+let RoleRows = _GetWatchlist('AIA_AssetClass')
+  | extend H = tostring(column_ifexists("Host", "")), I = tostring(column_ifexists("IP", "")), R = tostring(column_ifexists("Role", ""))
+  | mv-expand V = split(R, ";") to typeof(string)
+  | extend V = tolower(trim(@"\s+", V))
+  | where isnotempty(V) and not(V in (Roles))
+  | summarize Bad = make_set(V, 10) by Who = iff(isempty(H), I, H)
+  | project Order = 30, Check = strcat("AIA_AssetClass Role on ", Who), Status = "WARN",
+      Detail = strcat("Unknown Role value(s) ", strcat_array(Bad, ", "), " on ", Who, ": ignored. Use dc / scanner / management / hosting (e.g. write `hosting`, not `student hosting`)."),
+      Fix = "Use dc / scanner / management / hosting";
+union GapSummary, GapRows, AmbRows, CovRows, Net, RoleRows
+| sort by Order asc, Check asc
+| project Check, Status, Detail, Fix

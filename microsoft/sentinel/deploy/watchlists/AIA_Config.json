@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "AIA watchlist AIA_Config (AgenticDetect-Toolkit). Creates the list only with createPlaceholderWatchlists_OverwritesExisting = true, which REPLACES an existing list of that alias: use it only when the alias does not exist.",
+    "generator": "microsoft/sentinel/deploy/gen_deploy.py"
+  },
+  "parameters": {
+    "workspace": {
+      "type": "String",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that has Microsoft Sentinel (same resource group as this deployment)"
+      }
+    },
+    "createPlaceholderWatchlists_OverwritesExisting": {
+      "type": "Bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "DEFAULT false (nothing is created). true REPLACES any existing AIA_Config watchlist with the placeholder content - your filled-in values are lost. Set true ONLY when Settings > Watchlists shows no such alias; otherwise add rows through the portal or upload the CSV template."
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[parameters('createPlaceholderWatchlists_OverwritesExisting')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/Watchlists",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/AIA_Config')]",
+      "properties": {
+        "displayName": "AIA_Config",
+        "watchlistAlias": "AIA_Config",
+        "provider": "AgenticDetect-Toolkit",
+        "source": "Local file",
+        "description": "AIA rollout mode and site values (Key / Value). Keep Mode = Audit until the rollout checklist says otherwise. Add one row per WebRoot / CmsExclude / DeployTool / DeployFolder / InternalNet value.",
+        "itemsSearchKey": "Key",
+        "contentType": "text/csv",
+        "numberOfLinesToSkip": 0,
+        "rawContent": "Key,Value,Notes\r\nMode,Audit,Audit | ContainLight | Full. Read by every AIA rule (title token) and by the optional playbook. Anything else = Audit.\r\nBlockDays,7,Expiry in days for automated IP blocks (optional playbook). Class A blocks never expire (human release).\r\nWebRoot,,Extra web root folder as a full path (example D:\\Sites). One row per folder; empty = none. The built-in roots (inetpub / wwwroot / htdocs / webapps / /var/www) always count. Read by AIA-04a / AIA-04b / AIA-SEQ.\r\nCmsExclude,,CMS folder whose page saves by the web worker are expected: a full path (example C:\\inetpub\\wwwroot\\portal\\uploads). Only paths under that folder are excluded. One row per folder; empty = none. Read by AIA-04a / AIA-SEQ.\r\nDeployTool,,Approved deployment program that writes pages (file name such as msdeploy.exe; a full path is reduced to its file name). Excludes only together with a DeployFolder on the same command line (the program or its parent is the tool). One row per program; empty = none. Read by AIA-04b / AIA-SEQ.\r\nDeployFolder,,Release staging folder (full path below a drive or share; example D:\\Release). Excludes only when a DeployTool is the process or its parent; with no DeployTool configured it excludes nothing. One row per folder; empty = none. Read by AIA-04b / AIA-SEQ.\r\nInternalNet,,Extra internal range beyond 10/8 / 172.16/12 / 192.168/16 (IPv4 address or CIDR such as 100.64.0.0/10). One row per range; empty = none. Read by AIA-14 / AIA-SEQ (NETRECON).\r\n"
+      }
+    }
+  ]
+}

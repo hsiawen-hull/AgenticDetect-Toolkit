@@ -1,6 +1,8 @@
 # AIA-11 - AIA-11 Known agentic infrastructure touching the edge
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # ASSUMPTION / UNVERIFIED: Watchlist aliases ARTEX_AI (SearchKey=ip, column cluster) and NemesIIS_IOC (SearchKey=ip, column category) are the ones the existing hunts use; _GetWatchlist on a missing alias returns no rows, so each list is optional.
@@ -18,25 +20,27 @@
 #       reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
 #       one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
 #       re-checks everything at run time).
-#   [query line 39, final expression] dual-stack sockets log IPv4-mapped IPv6 ("::ffff:a.b.c.d"): normalise before the list match
-#   [query line 51, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#   [query line 40, final expression] dual-stack sockets log IPv4-mapped IPv6 ("::ffff:a.b.c.d"): normalise before the list match
+#   [query line 52, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
 #       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
 #       (fail closed: BlockOK false).
 #       review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
 #       (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
 #       neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
-#   [query line 61, final expression] review 1: "server outbound" needs a POSITIVE A-D entry in AIA_AssetClass; the untagged = B default is for response
+#   [query line 62, final expression] review 1: "server outbound" needs a POSITIVE A-D entry in AIA_AssetClass; the untagged = B default is for response
 #       only (an unlisted workstation browsing to a listed host is AIA-11 Low, not AIA-11o)
 #       review 2: positive = ANY A-D membership (a C+D conflict is still a server; its AssetClass "X" keeps response at notify)
-#   [query line 64, final expression] inbound AIA-11 (Low) is NEVER blockable
-#   [query line 65, final expression] review 3: empty unless BlockOK (round 1: the remote web client; AIA-11o: the listed remote host)
-#   [query line 66, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
+#   [query line 65, final expression] inbound AIA-11 (Low) is NEVER blockable
+#   [query line 66, final expression] review 3: empty unless BlockOK (round 1: the remote web client; AIA-11o: the listed remote host)
+#   [query line 67, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
 id: c4536a72-f4d8-5db4-bc88-da36b3764e23
 name: AIA-11 Known agentic infrastructure touching the edge
 description: |-
   Traffic to or from IPs on the ARTEX block-list feed, the NemesIIS IOC list or the district's own TI watchlist. Low on its own (operators proxy); AIA-SCORE upgrades it to High weight when the same source or host also has AIA-01..06.
   Split by direction: inbound hit = AIA-11 Low (5, digest); a server (asset class A-D, untagged = B) connecting OUT to a listed IP = AIA-11o Medium (20, block + notify): that is a download cradle or callback, not edge noise. List hits carry the list name/category (TILists, TICategories); keep list age and attribution in the watchlists.
   Derived from: ARTEX H6 and the ARTEX_AI watchlist hunts (S1/S3); NemesIIS iocs/README.md 'Look back'.
+analystDescription: |-
+  Catches traffic with an address on the ARTEX_AI, NemesIIS_IOC or AIA_TI lists: inbound or unclassified hits are AIA-11, and a class A to D server connecting out to a listed address is AIA-11o. AIA-11 is Low and AIA-11o Medium (each one step higher on class A or X). First step: a list hit is a lead, not proof, so check the list's age and attribution and what the server did around that time.
 severity: Low
 requiredDataConnectors:
 - connectorId: CefAma
@@ -70,9 +74,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -135,6 +140,7 @@ query: |-
   | extend SupportTime = TimeGenerated
   | extend AIA_ID = iff(Outbound, "AIA-11o", "AIA-11"), Confidence = iff(Outbound, "Medium", "Low"), AgentScore = tostring(iff(Outbound, 20, 5)), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", iff(Outbound, "server connected out to known agentic infrastructure", "known agentic infrastructure at the edge"), " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
   | project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Events, Direction, Directions, Actions, Ports, Sources, TILists, TICategories,
             BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

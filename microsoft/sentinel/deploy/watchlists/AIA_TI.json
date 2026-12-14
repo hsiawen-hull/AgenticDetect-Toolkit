@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "AIA watchlist AIA_TI (AgenticDetect-Toolkit). Creates the list only with createPlaceholderWatchlists_OverwritesExisting = true, which REPLACES an existing list of that alias: use it only when the alias does not exist.",
+    "generator": "microsoft/sentinel/deploy/gen_deploy.py"
+  },
+  "parameters": {
+    "workspace": {
+      "type": "String",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that has Microsoft Sentinel (same resource group as this deployment)"
+      }
+    },
+    "createPlaceholderWatchlists_OverwritesExisting": {
+      "type": "Bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "DEFAULT false (nothing is created). true REPLACES any existing AIA_TI watchlist with the placeholder content - your filled-in values are lost. Set true ONLY when Settings > Watchlists shows no such alias; otherwise add rows through the portal or upload the CSV template."
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[parameters('createPlaceholderWatchlists_OverwritesExisting')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/Watchlists",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/AIA_TI')]",
+      "properties": {
+        "displayName": "AIA_TI",
+        "watchlistAlias": "AIA_TI",
+        "provider": "AgenticDetect-Toolkit",
+        "source": "Local file",
+        "description": "Optional: your own threat-intel addresses for AIA-11 (single addresses only).",
+        "itemsSearchKey": "ip",
+        "contentType": "text/csv",
+        "numberOfLinesToSkip": 0,
+        "rawContent": "ip,Category,Source,Basis\r\n192.0.2.254,example,PLACEHOLDER,PLACEHOLDER ROW - replace or delete (documentation address)\r\n"
+      }
+    }
+  ]
+}

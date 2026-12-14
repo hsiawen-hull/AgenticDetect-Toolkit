@@ -1,6 +1,8 @@
 # AIA-02 - AIA-02 Web worker ran 3+ kill-chain stages within 120 s
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # 2026-12-13: step-signal rule (SPEC "High = sequence"); scheduled every 5 min over 10 min (NRT would also work: one table, no join).
@@ -9,7 +11,7 @@
 # shipped query):
 #   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
-#   [query line 15, final expression] 2026-12-13 (SPEC "High = sequence"): AIA-02 is the STEP-SIGNAL rule "risky step under a web worker". One result per
+#   [query line 16, final expression] 2026-12-13 (SPEC "High = sequence"): AIA-02 is the STEP-SIGNAL rule "risky step under a web worker". One result per
 #       step event (one event = one step, SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD > ... > RECON > VERIFY);
 #       KEY READ events are AIA-03's (review 10: a KEY SEARCH - targeted .config element search - IS raised here as Step
 #       "KEY", Medium, alert only) and page writes / decodes are AIA-04's, so they are not raised here. Medium: notify (A / X page),
@@ -21,6 +23,8 @@ description: |-
   review 3 (2026-12-12): three distinct stages in a SLIDING 120 s window ending at each stage event (self-join); row_window_session anchored windows on the first event and split chains such as 0 / 60 / 130 / 170 s.
   Children/grandchildren of a web worker covered at least three distinct stages (discovery, credential/privilege, download, persistence, defence evasion) inside a 120 s session window: agent-speed post-exploitation (public reporting: ~87 s chains).
   Derived from: ARTEX H4 + NemesIIS Sentinel hunts 4, 8, 11 (process lists), staged into windows.
+analystDescription: |-
+  Catches one risky command under the web worker (VERIFY, RECON, DOWNLOAD, PRIVESC, PERSIST, IMPAIR or a targeted key search); the Step custom detail names the step. Medium (High severity on class A or X); High only as part of AIA-SEQ. First step: read the step and the command, then check the IIS log for who was talking to the site at that moment.
 severity: Medium
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -51,9 +55,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -84,6 +89,7 @@ query: |-
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
   | extend AIA_ID = "AIA-02", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet)
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "risky step ", Step, " under a web worker", " on ", HostKey)
   | project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, Step,
             AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

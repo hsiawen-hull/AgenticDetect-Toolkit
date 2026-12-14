@@ -28,6 +28,8 @@
 #       TimeGenerated, Ing): m rows sharing a timestamp each joined every row of the window and countif(L2) counted JOINED rows
 #       (6 same-second LDAP rows = 36 >= 30: a false EDR-evidenced NETRECON step that could complete AIA-SEQ). The IP / port
 #       forms (dcount) and the spray (dcount of accounts) were never affected. Test lab: bn57, atk83, atk84.
+#   [let InternalNets] v0.1.2-test (easy import): the extra internal ranges are AIA_Config InternalNet rows (IPv4 address or CIDR, one per
+#       row; anything else is ignored), was __AIA_INTERNAL_NET_n__
 functionAlias: AIA_NetRecon
 displayName: AIA_NetRecon
 category: AIA
@@ -43,10 +45,10 @@ query: |-
   let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
   let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   let NetLookback = 105m;
-  let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);
+  let InternalNets = array_concat(dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]), toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "InternalNet" | extend V = trim(@"\s+", tostring(column_ifexists("Value", ""))) | where V matches regex @"^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$" | summarize make_set(V)));
   let RoleRows = _GetWatchlist('AIA_AssetClass') | extend Role = tolower(tostring(column_ifexists("Role", ""))), RHost = tolower(tostring(column_ifexists("Host", ""))), RIP = tostring(column_ifexists("IP", ""));
-  let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);
-  let ExclIPs = RoleRows | where Role in ("scanner", "management", "dc") and isnotempty(RIP) | project X = RIP;
+  let ExclHosts = RoleRows | where Role matches regex @"(^|;)[[:blank:]]*(scanner|management|dc)[[:blank:]]*(;|$)" | project X = tostring(split(RHost, ".")[0]);
+  let ExclIPs = RoleRows | where Role matches regex @"(^|;)[[:blank:]]*(scanner|management|dc)[[:blank:]]*(;|$)" and isnotempty(RIP) | project X = RIP;
   let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);
   let NetConn = union
       (DeviceNetworkEvents

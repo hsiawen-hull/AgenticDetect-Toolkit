@@ -1,0 +1,104 @@
+// AgenticDetect-Toolkit v0.1.2-test - AIA PRE-FLIGHT 1 of 4: DATA. AIA = AI-agent attack (an intrusion run by an AI agent).
+// Needs Microsoft Sentinel (Sentinel Logs, or Advanced hunting in a workspace onboarded to the unified portal). Defender-only
+// tenants: use aia_find_webroots_defender.kql; the pre-flight queries don't apply.
+// READ-ONLY. Set the time picker to "Set in query". OK = rows in 24 h; Usage history only = WARN. [ASSUMPTION] Usage lists all tables.
+let Recent = 1d;
+let RecentText = "24 hours";
+let Exists = 30d;
+let ExistsText = "30 days";
+let DevFix = "Defender XDR connector: stream the Device* tables (or use the Defender custom detections, microsoft/defender/README.md)";
+let Tables = datatable(Order:int, T:string, Fix:string) [
+  10, "W3CIISLog", "IIS logs via AMA on every IIS server, W3C fields incl. cs-host, cs(User-Agent), cs-uri-query (microsoft/sentinel/README.md 2)",
+  11, "DeviceProcessEvents", "D", 12, "DeviceFileEvents", "D", 13, "DeviceEvents", "D", 14, "DeviceNetworkEvents", "D",
+  15, "DeviceInfo", "D", 16, "DeviceFileCertificateInfo", "D",
+  17, "SecurityAlert", "Defender XDR connector: incidents and alerts (empty can mean a quiet period)",
+  18, "SecurityEvent", "Windows Security Events via AMA (4625 / 4771) from the DCs",
+  19, "CommonSecurityLog", "CEF via AMA from the firewall / WAF (URL logging)"
+];
+let RuleTables = datatable(Order:int, Rule:string, Stage:int, Needs:dynamic) [
+  40, "AIA-01", 2, dynamic(["DeviceProcessEvents"]),
+  41, "AIA-02", 2, dynamic(["DeviceProcessEvents"]),
+  42, "AIA-03a", 1, dynamic(["DeviceProcessEvents"]),
+  43, "AIA-03e", 1, dynamic(["DeviceProcessEvents"]),
+  44, "AIA-03w", 2, dynamic(["W3CIISLog"]),
+  45, "AIA-04a", 1, dynamic(["DeviceFileEvents"]),
+  46, "AIA-04b", 2, dynamic(["DeviceProcessEvents"]),
+  47, "AIA-05", 1, dynamic(["W3CIISLog"]),
+  48, "AIA-06", 2, dynamic(["DeviceEvents", "DeviceFileCertificateInfo", "DeviceProcessEvents", "SecurityAlert"]),
+  49, "AIA-07", 2, dynamic(["CommonSecurityLog", "W3CIISLog"]),
+  50, "AIA-08", 2, dynamic(["DeviceEvents", "DeviceFileEvents", "DeviceProcessEvents", "W3CIISLog"]),
+  51, "AIA-08w", 2, dynamic(["W3CIISLog"]),
+  52, "AIA-09", 2, dynamic(["W3CIISLog"]),
+  53, "AIA-10", 2, dynamic(["CommonSecurityLog", "W3CIISLog"]),
+  54, "AIA-11", 2, dynamic(["CommonSecurityLog", "DeviceNetworkEvents", "W3CIISLog"]),
+  55, "AIA-12", 2, dynamic(["CommonSecurityLog", "DeviceInfo", "DeviceNetworkEvents"]),
+  56, "AIA-14", 2, dynamic(["CommonSecurityLog", "DeviceInfo", "DeviceNetworkEvents", "DeviceProcessEvents", "SecurityEvent"]),
+  57, "AIA-SCORE", 2, dynamic(["SecurityAlert", "W3CIISLog"]),
+  58, "AIA-SEQ", 1, dynamic(["CommonSecurityLog", "DeviceEvents", "DeviceFileCertificateInfo", "DeviceFileEvents", "DeviceInfo", "DeviceNetworkEvents", "DeviceProcessEvents", "SecurityAlert", "SecurityEvent", "W3CIISLog"])
+];
+let Seen = union isfuzzy=true (datatable(T:string, Rows:long)[]),
+  (W3CIISLog | where TimeGenerated > ago(Recent) | summarize Rows = count() | extend T = "W3CIISLog"),
+  (DeviceProcessEvents | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceProcessEvents"),
+  (DeviceFileEvents | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceFileEvents"),
+  (DeviceEvents | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceEvents"),
+  (DeviceNetworkEvents | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceNetworkEvents"),
+  (DeviceInfo | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceInfo"),
+  (DeviceFileCertificateInfo | where Timestamp > ago(Recent) | summarize Rows = count() | extend T = "DeviceFileCertificateInfo"),
+  (SecurityAlert | where TimeGenerated > ago(Recent) | summarize Rows = count() | extend T = "SecurityAlert"),
+  (SecurityEvent | where TimeGenerated > ago(Recent) | summarize Rows = count() | extend T = "SecurityEvent"),
+  (CommonSecurityLog | where TimeGenerated > ago(Recent) | summarize Rows = count() | extend T = "CommonSecurityLog")
+  | summarize Rows = sum(Rows) by T;
+let Ingested = union isfuzzy=true (datatable(DataType:string)[]), (Usage | where TimeGenerated > ago(Exists) | distinct DataType)
+  | project T = DataType | distinct T;
+let TableState = Tables
+  | join kind=leftouter Seen on T
+  | join kind=leftouter (Ingested | extend Was = true) on $left.T == $right.T
+  | extend Rows = coalesce(Rows, long(0)), Was = coalesce(Was, false);
+let TableRows = TableState
+  | join kind=leftouter (RuleTables | mv-expand N = Needs to typeof(string) | summarize Rules = strcat_array(make_list(Rule), ", ") by N) on $left.T == $right.N
+  | project Order, Check = strcat("Table ", T), Status = iff(Rows > 0, "OK", "WARN"),
+      Detail = strcat(iff(Rows > 0, strcat(Rows, " rows in the last ", RecentText), iff(Was, strcat("data seen in the last ", ExistsText, " but not in the last ", RecentText), "no rows")), iff(Was, "; table exists (Usage)", strcat("; no ingestion in ", ExistsText, " (table missing or empty)"))),
+      Fix = iff(Rows > 0, "", strcat("Needed by ", Rules, ". ", iff(Fix == "D", DevFix, Fix)));
+let Have = toscalar(TableState | where Rows > 0 | summarize make_set(T));
+let Hist = toscalar(TableState | where Rows == 0 and Was | summarize make_set(T));
+let RuleRows = RuleTables
+  | mv-apply N = Needs to typeof(string) on (summarize Missing = make_set_if(N, not(set_has_element(Have, N))))
+  | extend Absent = set_difference(Missing, Hist)
+  | project Order, Check = strcat("Rule ", Rule, iff(Stage == 1, " (stage 1)", " (stage 2)"), " data"),
+      Status = iff(array_length(Missing) == 0, "OK", iff(Stage == 1 and array_length(Absent) > 0, "FAIL", "WARN")),
+      Detail = iff(array_length(Missing) == 0, strcat("every table it reads has rows in the last ", RecentText), strcat("no rows in the last ", RecentText, " from ", strcat_array(Missing, ", "), iff(array_length(Absent) > 0, strcat("; no data in ", ExistsText, " from ", strcat_array(Absent, ", ")), strcat("; all seen in the last ", ExistsText)))),
+      Fix = iff(array_length(Missing) == 0, "", "Leave this rule disabled (it would fail or return nothing) until those tables have data; see the table rows");
+let Iis = union isfuzzy=true (datatable(Rows:long, Q:long, UA:long, H:long)[]),
+  (W3CIISLog | where TimeGenerated > ago(Recent) | summarize Rows = count(), Q = countif(isnotempty(csUriQuery)), UA = countif(isnotempty(csUserAgent)), H = countif(isnotempty(csHost)))
+  | summarize Rows = sum(Rows), Q = sum(Q), UA = sum(UA), H = sum(H);
+let IisRows = Iis | where Rows > 0
+  | extend F = dynamic(["cs-uri-query|AIA-05, AIA-03w, AIA-SEQ web steps", "cs(User-Agent)|AIA-SCORE (AIA-13 booster)", "cs-host|AIA-07, AIA-09, AIA-10"])
+  | mv-expand F to typeof(string)
+  | extend Field = tostring(split(F, "|")[0]), Users = tostring(split(F, "|")[1])
+  | extend N = case(Field == "cs-uri-query", Q, Field == "cs(User-Agent)", UA, H)
+  | project Order = 20, Check = strcat("IIS field ", Field), Status = iff(N > 0, "OK", "WARN"),
+      Detail = strcat(N, " of ", Rows, " IIS rows carry it"), Fix = iff(N > 0, "", strcat("Add ", Field, " to the IIS W3C logging fields on every site (read by ", Users, ")"));
+let Csl = union isfuzzy=true (datatable(Rows:long, Url:long)[]),
+  (CommonSecurityLog | where TimeGenerated > ago(Recent) | summarize Rows = count(), Url = countif(isnotempty(RequestURL)))
+  | summarize Rows = sum(Rows), Url = sum(Url);
+let CslRows = Csl | where Rows > 0
+  | project Order = 21, Check = "Firewall / WAF rows with a URL", Status = iff(Url > 0, "OK", "WARN"), Detail = strcat(Url, " of ", Rows, " CommonSecurityLog rows carry RequestURL"),
+      Fix = iff(Url > 0, "", "AIA-07 / AIA-10 firewall branch sees nothing: log inbound URLs (SSL inspection) or rely on W3CIISLog");
+let Ids = union isfuzzy=true (datatable(Full:string)[]), (_GetWatchlist('AIA_AssetClass') | project Full = tolower(tostring(column_ifexists("Host", "")))), (DeviceInfo | where Timestamp > ago(26h) | project Full = tolower(DeviceName))
+  | where Full contains "." and not(Full matches regex @"^[0-9a-f.:]+$")
+  | distinct Full
+  | summarize Fulls = make_set(Full) by Short = tostring(split(Full, ".")[0])
+  | where array_length(Fulls) == 1;
+let Dev = toscalar(union isfuzzy=true (datatable(D:string)[]), (DeviceInfo | where Timestamp > ago(26h) | project D = tolower(DeviceName)), (DeviceNetworkInfo | where Timestamp > ago(26h) | project D = tolower(DeviceName)) | summarize make_set(D));
+let Servers = union isfuzzy=true (datatable(Computer:string)[]), (W3CIISLog | where TimeGenerated > ago(Recent) | distinct Computer)
+  | extend Name = tolower(Computer), Short = tolower(tostring(split(Computer, ".")[0]))
+  | join kind=leftouter (Ids | project Short, Full = tostring(Fulls[0])) on Short
+  | extend Id = iff(Name contains ".", Name, Full)
+  | summarize Total = dcount(Name), Bad = make_set_if(Name, not(set_has_element(Dev, Id) or set_has_element(Dev, Name)), 20);
+let IdRows = Servers | where Total > 0
+  | project Order = 22, Check = "IIS servers matched to a Defender device (AIA-SEQ)", Status = iff(array_length(Dev) == 0 or array_length(Bad) > 0, "WARN", "OK"),
+      Detail = case(array_length(Dev) == 0, "no Defender identity data (DeviceInfo / DeviceNetworkInfo, 26 h)", array_length(Bad) > 0, strcat("no Defender device matches: ", strcat_array(Bad, ", ")), strcat(Total, " IIS server(s), each matches a Defender device")),
+      Fix = iff(array_length(Dev) == 0 or array_length(Bad) > 0, "Onboard it to Defender; IIS Computer must equal its DeviceName, or the short name resolve via AIA_AssetClass Host", "");
+union TableRows, RuleRows, IisRows, CslRows, IdRows
+| sort by Order asc, Check asc
+| project Check, Status, Detail, Fix

@@ -51,6 +51,10 @@
 //   MEDIUM confidence: instance A sev High (page), instance B-E sev Medium (notify). No device action in any mode.
 //   LOW confidence: instance A sev Medium (notify), B-E sev Low (digest = queue review; no email). No device action.
 //   CLASS CONFLICT (review 2): a device in more than one class fails closed - notification only, no device action, no block.
+//   ROLE HOSTING (design decision 2026-12-13): a device tagged AIA-Hosting-<class> (shared / student web hosting: users upload and run code,
+//   coursework shell_exec looks like a web shell) gets NO device action in any mode or variant: the ACTION GATE returns "H"
+//   (no -ACT- instance), and the AIA-Hosting-B/C/D/E device groups (each ranked immediately above its own class group) sit only in the alert-only scopes of their real class, so the
+//   NRT C/D/E instances never see it. Alerts and severity are unchanged (README §2).
 //   Devices tagged AIA-Conflict sit in the TOP-ranked device group AIA-Conflict; every High rule has an alert-only "X" instance
 //   scoped to it (sev High, page), and the Medium/Low rules put it in their class-A instance (no device action there). The
 //   AIA-CONF rule below finds devices whose tags disagree so they can be moved there (README §2).
@@ -154,7 +158,7 @@ DeviceProcessEvents
 //                Continuous rule (no gate; ranked groups); A/B/X instances stay alert only (README §3a).
 // Scope:         6 instances: AIA-Class-A | AIA-Class-B + Ungrouped devices (default) | AIA-Class-C | AIA-Class-D | AIA-Class-E | AIA-Conflict (alert only)
 // Alert title:   (static text per instance; <X> = that instance's class)  "AIA-03 [Class<X>][High] machineKey / secret extraction on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
-// Tuning:        In-process key reads (payload runs inside w3wp, no child) are invisible to EDR; the Sentinel AIA-03b IIS rule covers them.
+// Tuning:        In-process key reads (payload runs inside w3wp, no child) are invisible to EDR; the Sentinel AIA-03w IIS rule (formerly AIA-03b) covers them.
 // Lineage:       review 2: EVERY branch needs web-worker lineage (the worker or the worker's child ran it). A key read by an admin /
 //                backup / config tool outside the worker is not this rule.
 // KEY PROVEN:    review 11 (design decision 2026-12-13): the ONLY KEY form that may drive a device action on its own is a
@@ -788,15 +792,20 @@ DeviceNetworkEvents
 // Verifies the device's classification when the action is taken: exactly one AIA-Class tag (no tag = B, untagged default),
 // no AIA-Conflict tag, and the device group agrees (group AIA-Class-<X>, or Ungrouped for an untagged B device). Anything
 // else returns no row, so no action runs; the alert-only instances still page.
+// 2026-12-13 (design decision): a device tagged AIA-Hosting[-<class>] (inventory Role hosting: shared / student web hosting) or sitting in
+// an AIA-Hosting-<class> device group is VerifiedClass "H", which no instance carries: no device action in any mode or variant.
 // GATE:
 | join kind=inner (DeviceInfo
     | where Timestamp > ago(1d)
     | summarize arg_max(Timestamp, DeviceManualTags, DeviceDynamicTags, MachineGroup) by DeviceId
     | extend AllTags = strcat(tostring(DeviceManualTags), " ", tostring(DeviceDynamicTags))
     | extend Tagged = extract_all(@"(?i)AIA-Class-?([A-E])\b", AllTags), ConflictTag = AllTags matches regex @"(?i)AIA-Conflict"
+    // 2026-12-13 (design decision): Role hosting (shared / student web hosting) - tag AIA-Hosting = no device action of any kind
+    | extend HostingTag = AllTags matches regex @"(?i)(^|[^A-Za-z0-9-])AIA-Hosting(-[A-E])?([^A-Za-z0-9-]|$)" or MachineGroup matches regex @"(?i)^AIA-Hosting(-[A-E])?$"
     | mv-apply c = Tagged to typeof(string) on (summarize GClasses = make_set(toupper(c)))
     | extend GroupClass = toupper(extract(@"(?i)^AIA-Class-?([A-E])$", 1, MachineGroup))
-    | extend VerifiedClass = case(ConflictTag or array_length(GClasses) > 1, "X",
+    | extend VerifiedClass = case(HostingTag, "H",   // hosting: matches no -ACT- instance (alert only)
+                                  ConflictTag or array_length(GClasses) > 1, "X",
                                   array_length(GClasses) == 1 and GroupClass == tostring(GClasses[0]), tostring(GClasses[0]),
                                   array_length(GClasses) == 0 and isempty(GroupClass), "B", "X")
     | project DeviceId, VerifiedClass) on DeviceId

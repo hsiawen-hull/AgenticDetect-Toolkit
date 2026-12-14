@@ -1,6 +1,8 @@
 # AIA-05 - AIA-05 Header- or parameter-command web shell traffic
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # ASSUMPTION / UNVERIFIED: W3CIISLog (AMA) carries the standard W3C fields only; IIS custom-field logging of X-C/X-Cmd headers is NOT parsed into W3CIISLog. If your WAF/LB logs request headers (CommonSecurityLog AdditionalExtensions or ASimWebSession), add a header clause.
@@ -26,20 +28,20 @@
 #       belongs to EACH request (its own sliding window): a request is corroborated only when another qualifying request from the
 #       same source lies within 30 min of it (previous or next). No per-source minimum is applied to every result any more, so
 #       two requests at 00:00 / 00:01 no longer make an isolated request at 00:39 High.
-#   [query line 42, in let Corr] 2026-12-13 (design decision A): the corroboration window is keyed per SOURCE AND per logging server (Computer) - two
+#   [query line 43, in let Corr] 2026-12-13 (design decision A): the corroboration window is keyed per SOURCE AND per logging server (Computer) - two
 #       servers' requests from one source never corroborate each other
 #   [let baseline] ---- end of shared block ----
-#   [query line 53, final expression] inline-code requests carry a different "stem" each time: group them under one key per client
-#   [query line 60, final expression] review 3: per-request flag
-#   [query line 72, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#   [query line 54, final expression] inline-code requests carry a different "stem" each time: group them under one key per client
+#   [query line 61, final expression] review 3: per-request flag
+#   [query line 73, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
 #       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
 #       (fail closed: BlockOK false).
 #       review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
 #       (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
 #       neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
-#   [query line 84, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
-#   [query line 85, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
-#   [query line 86, final expression] review 2: web-log evidence only - never isolates or kills on its own
+#   [query line 85, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
+#   [query line 86, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
+#   [query line 87, final expression] review 2: web-log evidence only - never isolates or kills on its own
 id: 7e2f65ad-ff03-5e74-8538-222f59987cb2
 name: AIA-05 Header- or parameter-command web shell traffic
 description: |-
@@ -49,6 +51,8 @@ description: |-
   Inline-code branch (added 2026-12-12, tuning): a request carrying inline page code (End+Sub, Sub+New, __ctrl, #If+P=, #Const, HttpContext, <% followed by @ = # $ : or space) AND an execution/file token (WScript.Shell, Process.Start, .Exec(, File.ReadAllText/WriteAllBytes/Delete and the rest of File.*, Directory.GetFiles/GetDirectories, AppDomainAppPath, Server.MapPath, Request.Headers(, DownloadFile/WebClient, FromBase64String, cmd /c, powershell), answered 200 OR 500 (a 500 on a Process.Start payload still ran the command). Those requests have no script-page stem, so the base branch never saw them.
   review 7 (2026-12-12): CmdTok / DecodedCmd need a WHOLE command token - at the start of the value or after a space / shell metacharacter / quote / ( / \, followed by the end, a space, .exe or a metacharacter (argument forms net user, reg query, cmd /c, type / dir + argument keep their shape); an application value such as cmd=netstat_report or c=whoamiReport is not command evidence (test lab bn30; atk35 positive control).
   Derived from: ARTEX H2 (upload-folder script serving), NemesIIS Sentinel hunt 16 (page first seen after a write).
+analystDescription: |-
+  Catches web requests that carry a command: a command parameter on a script page, a base64 parameter that decodes to a command, or inline page code with an execution or file token answered 200 or 500. High when a second such request from the same source to the same server follows within 30 minutes, otherwise Medium; it is web evidence only and never isolates a host. First step: check the EDR on that server for programs started under the web worker at the same times and find the page that receives the commands.
 severity: High
 requiredDataConnectors:
 - connectorId: AzureMonitor(IIS)
@@ -70,9 +74,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -156,6 +161,7 @@ query: |-
   | extend AIA_ID = "AIA-05", Confidence = iff(coalesce(Corroborated, false), "High", "Medium"), AIA_Mode = Mode
   | extend AgentScore = tostring(iff(Confidence == "High", 40, 20) + iff(Tempo, 15, 0))
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "command-parameter / header web shell traffic", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
   | project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, sSiteName, csUriStem, SampleUrl, N, Posts, MedianGapS, Tempo, New, B64, Cmd, Upload, Inline, Corroborated,
             Statuses, UAs, BlockOK, SupportTime, AttackerIP, EvidenceSource, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

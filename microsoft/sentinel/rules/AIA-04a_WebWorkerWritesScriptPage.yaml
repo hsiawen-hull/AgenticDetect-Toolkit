@@ -1,28 +1,39 @@
-# AIA-04 - AIA-04 Web worker wrote a script page
+# AIA-04a - AIA-04a Web worker wrote a script page
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
-# Tuning: replace each __AIA_EXCLUDE_CMS_FOLDER_n__ placeholder with the FULL path of a CMS upload / page folder
-# (e.g. C:\inetpub\wwwroot\portal\uploads; a trailing separator is optional), or leave it as it is (it matches nothing; never
-# set it to an empty value). 2026-12-13: bounded folder prefix (was has_any = a term match on FolderPath): only paths UNDER
-# that folder are excluded - a neighbouring folder (uploads2) or the same folder name elsewhere still alerts.
+# Tuning (v0.1.2-test: watchlists only, the query is never edited): CMS upload / page folders = AIA_Config rows CmsExclude (the
+# FULL folder path, e.g. C:\inetpub\wwwroot\portal\uploads; a trailing separator is optional), extra site roots = AIA_Config rows
+# WebRoot (e.g. D:\Sites). Bounded folder prefix: only paths UNDER a CmsExclude folder are excluded - a neighbouring folder
+# (uploads2) or the same folder name elsewhere still alerts. Pilot scope: AIA_AssetClass column Pilot = yes.
 # Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
 # query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
 # shipped query):
 #   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
 #       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
-#   [query line 19, final expression] review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
-#   [query line 21, final expression] review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
-#   [query line 23, final expression] 2026-12-13: the writer branch carries the __AIA_WEBROOT_n__ placeholders too (it is a subset of the parent-is-worker branch above, so detection is unchanged; the hard-coded list was a documented gap)
-#   [query line 24, final expression] review 1: web roots only (add your site roots to the __AIA_WEBROOT_n__ placeholders); deployment identities (WMSvc/msdeploy) are not web workers
-#   [query line 25, final expression] 2026-12-13: CMS folders = a BOUNDED path prefix (was has_any, a term match): the written path ('/' normalised to '\', plus a trailing '\') starts with the configured FULL folder path (trailing separators trimmed, plus one '\'), case-insensitive. A neighbouring folder (uploads2 next to uploads) never matches; leave unused placeholders as they are (never empty: an empty value would exclude every UNC path)
+#   [let PilotSet] v0.1.2-test: AIA_AssetClass rows with Pilot = yes (HostKey + IP); [query line 43] the rule alerts only for them when any
+#       exists (applied to the alert target after all correlation); no pilot row = every host
+#   [let CfgVals] v0.1.2-test (easy import): no placeholders - extra web roots and CMS folders are AIA_Config rows (WebRoot / CmsExclude,
+#       plain full folder paths, one row each, key may repeat): '/' -> '\', trailing separators trimmed, one '\' added, lower-cased; a
+#       value that names no real folder below a drive / share (drive or share root, wildcard, '..', relative name) is ignored; "|NONE|" keeps mv-apply from dropping
+#       the row when no value is set. Web root = a built-in root OR the written path STARTS WITH a configured root (prefix, startswith, never
+#       a regex built from district text); CMS folder = the same bounded prefix (a neighbouring folder never matches; empty = no exclusion)
+#   [query line 24, final expression] review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
+#   [query line 29, final expression] review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
+#   [query line 31, final expression] 2026-12-13: the writer branch carries the configured web roots too (InRoot; it is a subset of the parent-is-worker branch above, so detection is unchanged; the hard-coded list was a documented gap)
+#   [query line 32, final expression] review 1: web roots only (InRoot = built-in roots + AIA_Config WebRoot); deployment identities (WMSvc/msdeploy) are not web workers
+#   [query line 33, final expression] 2026-12-13: CMS folders = a BOUNDED path prefix (was has_any, a term match): the written path ('/' normalised to '\', plus a trailing '\') starts with the configured FULL folder path (trailing separators trimmed, plus one '\'), case-insensitive. A neighbouring folder (uploads2 next to uploads) never matches; v0.1.2-test: the folders are AIA_Config CmsExclude rows (an empty or root-only value is ignored, never 'exclude everything')
 id: e1547d18-63c6-54e1-a5fa-b60b781b9fd6
-name: AIA-04 Web worker wrote a script page
+name: AIA-04a Web worker wrote a script page
 description: |-
   2026-12-13 (SPEC "High = sequence"): a MEDIUM WRITE step signal. One step alone never contains a host; AIA-SEQ (>= 3 distinct steps on the host in a sliding 60 min) or AIA-03 (KEY) is the High. Medium response: notify (class A / X page), no isolation, no automated kill / quarantine (ASR / AV stay the T0 prevention).
   A web worker (or its shell child, or certutil/bitsadmin/curl into a web root) created or changed an .aspx/.ashx/.asmx/.php/.jsp-type page outside Temporary ASP.NET Files: web-shell or key-dump page drop. CMS apps that save pages through the worker need a folder exclusion.
   Derived from: NemesIIS Defender hunts 4 and 13 / Sentinel hunt 7.
+analystDescription: |-
+  Catches the web worker, its child or a download tool started by the worker creating or changing a script page (aspx, php, jsp and similar) under a web root, including the WebRoot folders listed in AIA_Config. Medium (High severity on class A or X); High only as part of AIA-SEQ. First step: find the page and preserve it (copy and hash) before anyone removes it, then check the IIS log for requests to it.
 severity: Medium
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -40,9 +51,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -51,29 +63,37 @@ query: |-
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
   let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
   let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
+  let CfgVals = _GetWatchlist('AIA_Config') | project K = tostring(SearchKey), V = trim(@"\s+", tostring(column_ifexists("Value", ""))) | where isnotempty(V);
+  let SiteDirs = CfgVals | extend N = tolower(strcat(trim_end(@"[\\/]+", replace_string(V, "/", @"\")), @"\")) | where N matches regex @"^([a-z]:|\\\\[^\\/:*?""<>|]+\\[^\\/:*?""<>|]+)?(\\[^\\/:*?""<>|]+)+\\$" and N !contains @"\..\" and N !contains @"\.\";
+  let WebRoots = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "WebRoot" | summarize make_set(N)));
+  let CmsDirs = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "CmsExclude" | summarize make_set(N)));
   DeviceFileEvents
   | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
   | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
   | where not(FolderPath has @"\Temporary ASP.NET Files\")
   | where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
+  | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
+  | mv-apply R = WebRoots to typeof(string) on (summarize CfgRoot = countif(CmsKey startswith R) > 0)
+  | extend InRoot = CfgRoot or FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)"
   | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
       or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
           and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-          and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")
-  | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-  | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
-  | where not(CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\")), @"\") or CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\")), @"\"))
+          and InRoot)
+  | where InRoot
+  | mv-apply C = CmsDirs to typeof(string) on (summarize InCms = countif(CmsKey startswith C) > 0)
+  | where not(InCms)
   | extend HashAlgo = "SHA256"
   | extend HostKey = tolower(tostring(split(DeviceName, ".")[0]))
   | where HostKey !in (AllowHosts)
   | lookup kind=leftouter ClassByHost on HostKey
   | extend AllClasses = coalesce(HostClasses, dynamic([]))
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
-  | extend AIA_ID = "AIA-04", Step = "WRITE", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
+  | extend AIA_ID = "AIA-04", AIA_Rule = "AIA-04a", Step = "WRITE", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
-  | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "web worker wrote a script page", " on ", HostKey)
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet)
+  | extend AIA_Title = strcat(AIA_Rule, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "web worker wrote a script page", " on ", HostKey)
   | project TimeGenerated, HostKey, DeviceName, DeviceId, ActionType, FolderPath, FileName, SHA1, SHA256, HashAlgo, InitiatingProcessFileName,
-            InitiatingProcessCommandLine, InitiatingProcessAccountName, AIA_ID, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
+            InitiatingProcessCommandLine, InitiatingProcessAccountName, AIA_ID, AIA_Rule, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title
 entityMappings:
 - entityType: Host
   fieldMappings:
@@ -95,6 +115,7 @@ eventGroupingSettings:
   aggregationKind: AlertPerResult
 customDetails:
   AIA_ID: AIA_ID
+  AIA_Rule: AIA_Rule
   Step: Step
   Confidence: Confidence
   AssetClass: AssetClass
@@ -103,7 +124,7 @@ customDetails:
   AssetOwner: AssetOwner
 alertDetailsOverride:
   alertDisplayNameFormat: '{{AIA_Title}}'
-  alertDescriptionFormat: AIA-04 Web worker wrote a script page. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule
+  alertDescriptionFormat: AIA-04a Web worker wrote a script page. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule
     description.
   alertSeverityColumnName: AlertSeverity
 incidentConfiguration:
@@ -122,3 +143,4 @@ version: 1.2.0
 tags:
 - AIA
 - AIA-04
+- AIA-04a

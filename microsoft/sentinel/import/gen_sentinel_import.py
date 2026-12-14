@@ -22,6 +22,13 @@ Functions: one ARM template per saved function (Microsoft.OperationalInsights/wo
 Deploy the functions FIRST (Azure portal "Deploy a custom template", or `az deployment group create`), then import the
 rules. No organisation data is read or written: the workspace is chosen at import / deployment time.
 
+v0.1.2-test (easy import): the rule `description` is the short ANALYST text - first line "AgenticDetect-Toolkit
+v<TOOLKIT_VERSION>, rule <ID>. AIA = AI-agent attack: ..." (the AIA definition, AIA_DEFINITION; ID = the alert-title rule ID), then the YAML `analystDescription` (2-4 plain sentences: what
+it catches, severity, first step); the long developer `description` stays in the YAML only. Every rule query gets one final
+line `| extend AIA_Version = "v<TOOLKIT_VERSION>"` and the custom detail AIA_Version. Site values (web roots, CMS / deploy
+exclusions, internal ranges) and the pilot scope come from the AIA_Config / AIA_AssetClass watchlists, so the shipped files
+are imported unedited. --check / --selftest verify all of it.
+
 YAML is read with the test lab's standard-library loader (testlab/miniyaml.py, found by walking up from this file);
 PyYAML is used only if miniyaml is not found. `--selftest` additionally cross-checks miniyaml against PyYAML when both exist.
 """
@@ -43,6 +50,13 @@ ALL_FUNCTIONS = "AIA_all_functions.json"
 # copied verbatim from the YAML when present (ARM alertRules property names)
 COPY_KEYS = ("entityMappings", "customDetails", "alertDetailsOverride", "eventGroupingSettings")
 DEFAULT_SUPPRESSION = ("PT5H", False)     # Sentinel's own defaults (5 h, suppression off); both are required properties
+TOOLKIT_VERSION = "0.1.2-test"
+VERSION_LINE = '| extend AIA_Version = "v%s"' % TOOLKIT_VERSION
+TITLE_ID = {}                             # file ID -> title rule ID (empty since AIA-03b was renamed AIA-03w)
+ANALYST_MAX = 1000
+DESCRIPTION_MAX = 5000                    # Sentinel analytics-rule description limit
+AIA_DEFINITION = ("AIA = AI-agent attack: an intrusion run by an AI agent (an LLM-driven attack tool) rather than a person "
+                  "typing commands.")
 
 
 
@@ -114,9 +128,50 @@ def _workspace_id(kind_path, name):
            "'Microsoft.SecurityInsights'),'/%s/%s')]" % (kind_path, name)
 
 
-def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False):
+def rule_id_of(stem):
+    """The alert-title rule ID of a rule file stem (AIA-04a_..., AIA-03b_... -> AIA-03w)."""
+    fid = stem.split("_")[0]
+    return TITLE_ID.get(fid, fid)
+
+
+def analyst_problems(y, rid):
+    """The analystDescription contract: present, one paragraph, 2-4 plain sentences, <= ANALYST_MAX characters, names no
+    placeholder and carries no markdown."""
+    a = str(y.get("analystDescription") or "").strip()
+    if not a:
+        return ["%s: no analystDescription (2-4 plain sentences: what it catches, severity, first step)" % rid]
+    probs = []
+    n = len([x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", a) if x.strip()])
+    if not 2 <= n <= 4:
+        probs.append("%s: analystDescription has %d sentences (2-4)" % (rid, n))
+    if "\n" in a or len(a) > ANALYST_MAX or re.search(r"[`*#]|__AIA_|\]\(", a):
+        probs.append("%s: analystDescription must be one plain paragraph <= %d characters (no markdown, no placeholder)" % (
+            rid, ANALYST_MAX))
+    if not re.search(r"\bFirst step\b", a) or not re.search(r"\b(High|Medium|Low)\b", a):
+        probs.append("%s: analystDescription must give the severity and the first step" % rid)
+    return probs
+
+
+def first_line(rid):
+    """The description's first line: version, rule ID and the AIA definition (design decision 2026-12-13: readers don't know AIA)."""
+    return "AgenticDetect-Toolkit v%s, rule %s. %s" % (TOOLKIT_VERSION, rid, AIA_DEFINITION)
+
+
+def analyst_description(y, rid):
+    return "%s\n%s" % (first_line(rid), str(y.get("analystDescription") or "").strip())
+
+
+def shipped_query(y, filt=None):
+    """The query as imported: the YAML query minus whole-line // comments, the version line, then the optional filter."""
+    q = strip_comment_lines(y["query"]).rstrip("\n") + "\n" + VERSION_LINE
+    if filt:
+        q += "\n" + filt.strip()
+    return q
+
+
+def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False, rid_title=None):
     """(template, query length) or (None, length) when the query is over LIMIT."""
-    q = strip_comment_lines(y["query"]).rstrip("\n")
+    q = shipped_query(y)
     if filt:
         q += "\n" + filt.strip()
     if len(q) > LIMIT:
@@ -130,7 +185,10 @@ def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False):
     if kind not in ("Scheduled", "NRT"):
         raise ValueError("%s: unsupported kind %r" % (y.get("name"), kind))
     sup_d = y.get("suppressionDuration")
-    p = {"displayName": y["name"], "description": y.get("description", ""), "severity": y["severity"],
+    probs = analyst_problems(y, rid_title or y.get("name"))
+    if probs:
+        raise ValueError("; ".join(probs))
+    p = {"displayName": y["name"], "description": analyst_description(y, rid_title), "severity": y["severity"],
          "enabled": bool(enabled), "query": q,
          "suppressionDuration": iso(sup_d) if sup_d else DEFAULT_SUPPRESSION[0],
          "suppressionEnabled": bool(y.get("suppressionEnabled", DEFAULT_SUPPRESSION[1])),
@@ -155,6 +213,7 @@ def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False):
     for k in COPY_KEYS:
         if y.get(k):
             p[k] = json.loads(json.dumps(y[k]))
+    p.setdefault("customDetails", {})["AIA_Version"] = "AIA_Version"
     ic = json.loads(json.dumps(y.get("incidentConfiguration") or {"createIncident": True}))
     g = ic.get("groupingConfiguration")
     if g and g.get("lookbackDuration"):
@@ -201,8 +260,8 @@ def generate(rules_dir, funcs_dir, load, pilot=False, filt=None, fresh_ids=False
         if not fn.endswith(".yaml"):
             continue
         y = load(open(os.path.join(rules_dir, fn), encoding="utf-8").read())
-        t, n = build_rule(y, pilot, filt, fresh_ids, enabled)
         stem = fn[:-5]
+        t, n = build_rule(y, pilot, filt, fresh_ids, enabled, rid_title=rule_id_of(stem))
         if t is None:
             msgs.append("SKIP  %s: query %d chars > %d after stripping comment lines (needs a split)" % (stem, n, LIMIT))
             skipped += 1
@@ -261,10 +320,27 @@ def selftest(rules_dir, funcs_dir, load, files):
                 probs.append("%s: query %d > %d" % (rel, len(q), LIMIT))
         if rel.startswith("rules/"):
             y = yamls[("rules", rel[6:-5])]
-            want = strip_comment_lines(y["query"]).rstrip("\n")
+            want = shipped_query(y)
             p = t["resources"][0]["properties"]
             if p["query"] != want:
-                probs.append("%s: query does not round-trip to the YAML query minus comment lines" % rel)
+                probs.append("%s: query does not round-trip to the YAML query minus comment lines + the version line" % rel)
+            rid = rule_id_of(rel[6:-5])
+            probs += ["%s: %s" % (rel, x) for x in analyst_problems(y, rid)]
+            if p.get("description") != analyst_description(y, rid) or \
+                    p.get("description", "").split("\n", 1)[0] != first_line(rid):
+                probs.append("%s: description is not the analyst text (first line %r)" % (rel, first_line(rid)))
+            if AIA_DEFINITION not in p.get("description", "").split("\n", 1)[0]:
+                probs.append("%s: the AIA definition is missing from the description's first line" % rel)
+            if len(p.get("description", "")) > DESCRIPTION_MAX:
+                probs.append("%s: description over %d characters" % (rel, DESCRIPTION_MAX))
+            if str(y.get("description") or "").strip() and str(y["description"]).strip()[:60] in p.get("description", ""):
+                probs.append("%s: the developer description leaked into the imported description" % rel)
+            if (p.get("customDetails") or {}).get("AIA_Version") != "AIA_Version" or not p["query"].rstrip().endswith(VERSION_LINE):
+                probs.append("%s: AIA_Version custom detail / version line missing" % rel)
+            if len(p.get("customDetails") or {}) > 20:
+                probs.append("%s: more than 20 custom details (Sentinel limit)" % rel)
+            if re.search(r"__AIA_[A-Za-z0-9_]+__", p["query"]):
+                probs.append("%s: placeholder in the imported query (site values belong in AIA_Config)" % rel)
             if t["resources"][0]["kind"] != y.get("kind", "Scheduled"):
                 probs.append("%s: kind differs from the YAML" % rel)
             if str(y["id"]) not in t["resources"][0]["name"]:

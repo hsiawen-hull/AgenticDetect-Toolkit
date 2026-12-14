@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "AIA watchlist AIA_Allowlist (AgenticDetect-Toolkit). Creates the list only with createPlaceholderWatchlists_OverwritesExisting = true, which REPLACES an existing list of that alias: use it only when the alias does not exist.",
+    "generator": "microsoft/sentinel/deploy/gen_deploy.py"
+  },
+  "parameters": {
+    "workspace": {
+      "type": "String",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace that has Microsoft Sentinel (same resource group as this deployment)"
+      }
+    },
+    "createPlaceholderWatchlists_OverwritesExisting": {
+      "type": "Bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "DEFAULT false (nothing is created). true REPLACES any existing AIA_Allowlist watchlist with the placeholder content - your filled-in values are lost. Set true ONLY when Settings > Watchlists shows no such alias; otherwise add rows through the portal or upload the CSV template."
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[parameters('createPlaceholderWatchlists_OverwritesExisting')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/Watchlists",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/AIA_Allowlist')]",
+      "properties": {
+        "displayName": "AIA_Allowlist",
+        "watchlistAlias": "AIA_Allowlist",
+        "provider": "AgenticDetect-Toolkit",
+        "source": "Local file",
+        "description": "AIA allowlist (Type IP, CIDR, Host, LLMHost, Proxy, OwnNet). Replace the placeholder row.",
+        "itemsSearchKey": "Value",
+        "contentType": "text/csv",
+        "numberOfLinesToSkip": 0,
+        "rawContent": "Value,Type,Owner,Reason,Expires\r\n192.0.2.1,Example,PLACEHOLDER,PLACEHOLDER ROW - replace or delete (Type Example is read by no rule),\r\n"
+      }
+    }
+  ]
+}

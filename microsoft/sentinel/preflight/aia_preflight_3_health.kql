@@ -1,0 +1,63 @@
+// AgenticDetect-Toolkit v0.1.2-test - AIA PRE-FLIGHT 3 of 4: HEALTH AND AIA RULES. AIA = AI-agent attack: an intrusion run
+// by an AI agent (an LLM-driven attack tool) rather than a person typing commands.
+// Needs Microsoft Sentinel (Sentinel Logs, or Advanced hunting in a workspace onboarded to the unified portal). Defender-only
+// tenants: use aia_find_webroots_defender.kql; the pre-flight queries don't apply.
+// READ-ONLY. Set the time picker to "Set in query": the time range is in the query (Health, Alerts below).
+// One row per check: Status OK / WARN / FAIL, Fix = what to do. Without health rows the rule checks say WARN "unknown";
+// "no failure observed" is not "verified successful" (the success count says that). Before you enable anything, expect "no AIA rule ran";
+// after you enable rules one by one, run it again: every enabled AIA rule should run with no failure.
+// Logs cannot see DISABLED rules or saved functions: the last row is the portal check for those.
+// [ASSUMPTION] SentinelHealth columns SentinelResourceType ("Analytics Rule"), SentinelResourceName, SentinelResourceId,
+// Status ("Success" / "Failure" / ...), Description; SecurityAlert.AlertName holds the dynamic AIA title.
+let Health = 7d;
+let Alerts = 14d;
+let H = union isfuzzy=true
+  (datatable(TimeGenerated:datetime, SentinelResourceType:string, SentinelResourceName:string, SentinelResourceId:string, Status:string, Description:string, OperationName:string, Reason:string)[]),
+  (SentinelHealth | where TimeGenerated > ago(Health) | project TimeGenerated, SentinelResourceType, SentinelResourceName, SentinelResourceId, Status, Description, OperationName = tostring(column_ifexists("OperationName", "")), Reason = tostring(column_ifexists("Reason", "")));
+let Aia = H | where SentinelResourceType =~ "Analytics Rule" and SentinelResourceName startswith "AIA-";
+let HealthRows = H | summarize N = count(), Rules = countif(SentinelResourceType =~ "Analytics Rule")
+  | project Order = 10, Check = "Health monitoring (SentinelHealth)", Status = iff(N > 0 and Rules > 0, "OK", "WARN"),
+      Detail = case(N == 0, "no SentinelHealth rows in 7 days: health monitoring is off", Rules == 0, "health on, but no analytics-rule rows (no rule enabled yet, or analytics health not selected)", strcat(Rules, " analytics-rule health rows in 7 days")),
+      Fix = iff(N > 0 and Rules > 0, "", "Microsoft Sentinel > Settings > Settings > Auditing and health monitoring > Enable (include Analytics rules)");
+let HA1 = toscalar(H | where TimeGenerated > ago(1d) and SentinelResourceType =~ "Analytics Rule" | count);
+let HA7 = toscalar(H | where SentinelResourceType =~ "Analytics Rule" | count);
+let A1 = toscalar(Aia | where TimeGenerated > ago(1d) | count);
+let A7 = toscalar(Aia | count);
+let Unknown = "unknown: no health data (no analytics-rule rows in SentinelHealth in the window), so this cannot be checked";
+let HFix = "Turn on health monitoring (first row), wait a day, run again";
+let NoAia = "no AIA rule runs recorded (expected before you enable any; after enabling, wait one rule period)";
+let Ran = Aia | where TimeGenerated > ago(1d) | summarize Names = make_set(SentinelResourceName, 50), N = dcount(SentinelResourceName), Runs = count(), Good = countif(Status =~ "Success")
+  | project Order = 20, Check = "AIA rules running (enabled), 24 hours", Status = case(HA1 == 0 or A1 == 0, "WARN", Good == 0, "FAIL", "OK"),
+      Detail = case(HA1 == 0, Unknown, A1 == 0, NoAia, Good == 0, "AIA rules ran but no successful run recorded: open the rule's Insights / health", strcat(N, " AIA rule(s) recorded ", Runs, " run(s), ", Good, " verified successful: ", strcat_array(Names, "; "))),
+      Fix = case(HA1 == 0, HFix, Good == 0, "Open each AIA rule's Insights / health; see the failure row", "");
+// [ASSUMPTION] an auto-disable shows in SentinelHealth as a row whose OperationName / Description / Reason mentions "disabled".
+let PerRule = Aia | where TimeGenerated > ago(1d)
+  | summarize arg_max(TimeGenerated, Status, Description), Runs = count(), Good = countif(Status =~ "Success"),
+      AutoOff = countif(strcat(OperationName, " ", Description, " ", Reason) has "disabled") by SentinelResourceName
+  | extend Latest = Status, LatestOk = Status =~ "Success"
+  | project Order = 23, Check = strcat("AIA rule ", SentinelResourceName, ", latest run"), Status = iff(LatestOk and AutoOff == 0, "OK", "FAIL"),
+      Detail = strcat("latest run ", TimeGenerated, ": ", Latest, iff(LatestOk, "", strcat(" - ", substring(Description, 0, 150))), "; ", Good, " of ", Runs, " runs succeeded in 24 h",
+          iff(AutoOff > 0, "; health shows an AUTO-DISABLE event [ASSUMPTION]", ""), "; enabled state: check the portal"),
+      Fix = iff(LatestOk and AutoOff == 0, "Enabled state is not visible in Logs: confirm it in Analytics", "Open the rule's Insights / health, fix the cause, re-enable it if Sentinel disabled it");
+let Failed = Aia | where TimeGenerated > ago(1d)
+  | summarize Bad = make_set_if(strcat(SentinelResourceName, ": ", Status, " - ", substring(Description, 0, 200)), Status !~ "Success", 20), N = countif(Status !~ "Success"), Runs = count()
+  | project Order = 21, Check = "AIA rule failures, 24 hours", Status = case(HA1 == 0 or A1 == 0, "WARN", N > 0, "FAIL", "OK"),
+      Detail = case(HA1 == 0, Unknown, A1 == 0, NoAia, N > 0, strcat_array(Bad, " | "), strcat("no failure observed in ", Runs, " recorded AIA run(s)")),
+      Fix = case(HA1 == 0, HFix, N > 0, "Open each rule named: a missing table, watchlist column or saved function is the usual cause (pre-flight 1 and 2). Disable it until fixed", "");
+let Dups = Aia | summarize Ids = dcount(SentinelResourceId) by SentinelResourceName | where Ids > 1
+  | summarize Names = make_set(SentinelResourceName, 20), N = count()
+  | project Order = 22, Check = "Duplicate AIA rules, 7 days", Status = iff(HA7 == 0 or A7 == 0 or N > 0, "WARN", "OK"),
+      Detail = case(HA7 == 0, Unknown, A7 == 0, NoAia, N > 0, strcat("two copies running: ", strcat_array(Names, "; ")), "no AIA rule name observed under two rule IDs (only rules that ran are visible)"),
+      Fix = case(HA7 == 0, HFix, N > 0, "A hand-made copy and an imported copy both run (duplicate alerts): disable or delete the hand-made one", "");
+let SA = toscalar(union isfuzzy=true (datatable(TimeGenerated:datetime)[]), (SecurityAlert | where TimeGenerated > ago(Alerts) | project TimeGenerated) | count);
+let AlertRows = union isfuzzy=true (datatable(AlertName:string)[]), (SecurityAlert | where TimeGenerated > ago(Alerts) and AlertName startswith "AIA-" | project AlertName)
+  | summarize N = count(), Rules = dcount(tostring(split(AlertName, " ")[0]))
+  | project Order = 30, Check = "AIA alerts, 14 days", Status = iff(SA == 0, "WARN", "OK"),
+      Detail = iff(SA == 0, "unknown: no SecurityAlert rows in 14 days (table missing or not connected), so AIA alerts cannot be counted", strcat(N, " AIA alert(s) from ", Rules, " AIA rule(s) among ", SA, " alerts")),
+      Fix = iff(SA == 0, "Connect Defender XDR incidents and alerts / check the Sentinel alert table", "");
+let Manual = print Order = 90, Check = "Imported but disabled rules, saved functions (portal check)", Status = "WARN",
+    Detail = "Logs cannot list disabled rules or saved functions: check them by hand",
+    Fix = "Analytics: search AIA- (each imported rule shows Disabled until you enable it; no AIA- name twice). Logs: AIA_SEQ_ProcSteps | take 1 must run (functions deployed). Watchlists: each AIA_ alias listed";
+union HealthRows, Ran, Failed, Dups, PerRule, AlertRows, Manual
+| sort by Order asc, Check asc
+| project Check, Status, Detail, Fix

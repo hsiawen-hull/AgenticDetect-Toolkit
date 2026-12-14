@@ -1,6 +1,8 @@
 # AIA-09 - AIA-09 Systematic probing followed by a 200 on an exploit-like path
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # 2026-12-13: the 5-minute window SLIDES per (SrcIP, logging server Computer) - self-join, no bin() buckets (design decision A).
@@ -23,18 +25,18 @@
 #       reviews 3 / 4 unchanged in meaning: the sweep COMPLETES at the FIRST window end whose window holds >= 50 distinct
 #       paths, >= 80 % 4xx and burst cadence, judged over the requests up to that end only (Done); the follow-up 200 must
 #       come after Done.
-#   [query line 42, in let Hits] review 6: the site root / default page never counts as the follow-up, on EVERY branch (strong or shaped): it answers
+#   [query line 43, in let Hits] review 6: the site root / default page never counts as the follow-up, on EVERY branch (strong or shaped): it answers
 #       200 to any query string, so an exec or secret token in the query proves nothing either
-#   [query line 50, final expression] review 2: the qualifying 200 must FOLLOW the sweep; review 3: it must follow the sweep's COMPLETION (Done, the
+#   [query line 51, final expression] review 2: the qualifying 200 must FOLLOW the sweep; review 3: it must follow the sweep's COMPLETION (Done, the
 #       50th distinct path), not merely its first 4xx: "404, 200, then 49 more 404s" is not probing-then-hit
-#   [query line 58, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#   [query line 59, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
 #       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
 #       (fail closed: BlockOK false).
 #       review 5: every level collects at most 21 values, so "more than 20" is detected exactly instead of truncated:
 #       more than 20 distinct target IPs, or more than 21 distinct per-window IP sets (a set could be dropped), fails closed
 #       (class "X", BlockOK false). TargetIPStr (custom detail) keeps the first 20.
-#   [query line 71, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
-#   [query line 72, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
+#   [query line 72, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
+#   [query line 73, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
 #   [let Ends] 2026-12-13 (same class as the verified HIGH NETRECON finding): the left-hand side of the self-join is the DISTINCT
 #       window ends (SrcIP, TargetHost, TimeGenerated). W3C logs have 1-second resolution: before, m requests in one second each
 #       joined the whole window, so N / N4xx were multiplied by m and every request time appeared m times in Times (extra zero
@@ -47,6 +49,8 @@ description: |-
   One source requests >=50 distinct paths in a 5-minute window with >=80% 4xx and low-variance gaps (stdev <= max(median, 1 s)), then gets a 200 on an exploit-like path (traversal, config/.env/.git, admin consoles, script in an upload folder) within 30 min.
   Tuned 2026-12-12: the follow-up 200 stays required, but a 200 on the site root / default page no longer counts (it answers 200 to any query string, so "/?x=../.." proves nothing). Good follow-ups: script in an upload folder, backup/config/archive file, .git/.env, exec-shaped request, or an exploit shape on a path other than the root. Gap variation is measured within bursts (gaps > 20 s are left out), so one pause cannot hide a steady sweep (same fix as the analyzer).
   Derived from: new (SPEC thresholds); exploit-like 200 list extends ARTEX H2.
+analystDescription: |-
+  Catches one source asking for 50 or more different paths in 5 minutes, mostly answered 4xx at a steady machine pace, followed by a 200 on an exploit-like path. Medium (High severity on class A or X). First step: read the URL in the alert and the matching IIS record without opening the URL in a browser, and ask the server owner whether that path should be public.
 severity: Medium
 requiredDataConnectors:
 - connectorId: AzureMonitor(IIS)
@@ -68,9 +72,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -139,6 +144,7 @@ query: |-
   | extend SupportTime = TimeGenerated
   | extend AIA_ID = "AIA-09", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "systematic probing then 200 on an exploit-like path", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
   | project TimeGenerated, WStart, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Paths, N, Pct4xx, MedianGapS, HitUrls, SampleUrl,
             BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

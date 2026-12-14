@@ -90,9 +90,13 @@ D (internal non-critical server) and E (endpoint). **Untagged devices are class 
 |---|---|---|---|
 | 1 | `AIA-Conflict` | Tag Equals `AIA-Conflict` | Semi – require approval for **any** remediation |
 | 2 | `AIA-Class-A` | Tag Equals `AIA-Class-A` | Semi – require approval for **any** remediation |
+| 2b | `AIA-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | Tag Equals `AIA-Hosting-B` | **the same AIR level as `AIA-Class-B`** (review 12: never a different one) |
 | 3 | `AIA-Class-B` | Tag Equals `AIA-Class-B` | Semi – require approval for core folders (or stricter) |
+| 3b | `AIA-Hosting-C` (immediately above `AIA-Class-C`) | Tag Equals `AIA-Hosting-C` | **the same AIR level as `AIA-Class-C`** (review 12: never a different one) |
 | 4 | `AIA-Class-C` | Tag Equals `AIA-Class-C` | District choice |
+| 4b | `AIA-Hosting-D` (immediately above `AIA-Class-D`) | Tag Equals `AIA-Hosting-D` | **the same AIR level as `AIA-Class-D`** (review 12: never a different one) |
 | 5 | `AIA-Class-D` | Tag Equals `AIA-Class-D` | District choice |
+| 5b | `AIA-Hosting-E` (immediately above `AIA-Class-E`) | Tag Equals `AIA-Hosting-E` | **the same AIR level as `AIA-Class-E`** (review 12: never a different one) |
 | 6 | `AIA-Class-E` | Tag Equals `AIA-Class-E` | District choice |
 | last | Ungrouped devices (default) | (built in) | Same as class B |
 
@@ -113,6 +117,33 @@ D (internal non-critical server) and E (endpoint). **Untagged devices are class 
   | extend Tags = extract_all(@"(AIA-Class-[A-E])", tostring(DeviceManualTags)) | where array_length(set_union(Tags, Tags)) > 1`.
 - Untagged devices land in "Ungrouped devices (default)". Every rule's class-B instance includes that group, which is
   what makes untagged = B.
+- **Role hosting = alert only (design decision 2026-12-13).** Shared / student web hosting servers (users legitimately
+  upload and run code; coursework calling `shell_exec` looks exactly like a web shell; a compromised student account is a
+  ready-made web shell) get **no device action of any kind**, in any mode or variant, whatever their class. Tag them
+  `AIA-Hosting-<class>` **as well as** their class tag (`AIA-Hosting-C` + `AIA-Class-C`; the inventory `Role` column says
+  `hosting`). Two independent locks: (1) the ACTION GATE returns `VerifiedClass` "H" for a device with an `AIA-Hosting*`
+  tag or group, which no `-ACT-` instance carries (Strict and the gated AIA-SEQ / A-B copies of NRT); (2) the groups
+  `AIA-Hosting-B` / `-C` / `-D` / `-E`, each ranked **immediately above its own class group** (review 9), take a hosting
+  device out of its class group, so the NRT Continuous C/D/E instances of AIA-03 never see it. Tag `AIA-Hosting-<X>` for
+  **every** class tag `X` the device carries: a device lands exactly where it would without hosting, one step up into that
+  class's hosting twin (a B+C hosting device lands in `AIA-Hosting-B`, as a B+C device lands in B), so conflict routing,
+  scope, severity and title are those of its non-hosting self; only actions are removed. **Detection stays class-specific (review
+  2026-12-13):** `AIA-Hosting-X` goes into the scope of **exactly the instances that include `AIA-Class-X`**, so a hosting
+  device raises exactly the alerts, severity and `[ClassX]` title its real class gets, never more (a hosting E device is
+  never pulled into the server-only AIA-11o / AIA-12 instances; `AIA-Hosting-B` follows Ungrouped and `AIA-Class-B`).
+  The one exception is an instance that can act: AIA-03's Continuous C / D / E instances (NRT variant) - give AIA-03 three
+  alert-only twins `AIA-03-HC` / `-HD` / `-HE` (same query, frequency, severity and title as the C / D / E instance, no
+  action) scoped to `AIA-Hosting-C` / `-D` / `-E`. Never add an `AIA-Hosting*` group to an `-ACT-` instance. A class A
+  hosting device stays in `AIA-Class-A` (paging unchanged; its `-ACT-A` copy is stopped by the gate; tag it
+  `AIA-Hosting-A` for the gate). **AIR (review 12): each hosting group copies the
+  automation level of the group its devices come from** (`AIA-Hosting-B` = `AIA-Class-B` / Ungrouped's level, and so on), so
+  Defender's own automated investigation and remediation on a hosting device is exactly what it was - the AIA cap comes only
+  from the ACTION GATE ("H": never an `-ACT-` instance) and from creating no block indicators. If one class holds devices with
+  different AIR levels (district groups of your own), make one hosting group per (class, AIR level), each a copy of that
+  level, ranked immediately above the group it mirrors.
+  **What Role hosting does not change:** Role hosting stops AIA's own automated actions. It does not change Defender's own automated investigation and remediation (AIR): if the device's group allows automatic remediation, AIR can still quarantine files on a hosting server, exactly as before. Districts that want no automatic remediation on student or shared servers decide that in their own AIR settings, as a separate change outside AIA. Prevention you
+  already run (AV
+  real-time, ASR, EDR block mode, indicators) is the district's own and is not changed by the pack.
 - AIR remediation quarantines files on its own. The SPEC allows no automatic action on A beyond the matrix, hence the
   approval levels in the table.
 
@@ -147,7 +178,9 @@ For each instance:
    - Alert title: `AIA-01 [ClassB][High] … on {{DeviceName}}`. The title must start with `AIA-nn`, because AIA-06 and the
      score query match on that prefix.
    - Severity, category and MITRE technique: from the header.
-   - Description and recommended actions: copy the header's Response and Tuning lines.
+   - Description and recommended actions: start the description with the line `AgenticDetect-Toolkit v0.1.2-test, rule
+     AIA-xx. AIA = AI-agent attack: an intrusion run by an AI agent (an LLM-driven attack tool) rather than a person typing
+     commands.` (readers don't know the acronym), then copy the header's Response and Tuning lines.
 4. **Impacted entities:** Device = `DeviceId`. Also User = `AccountName` (process rules) or `InitiatingProcessAccountName`
    (file rules).
 5. **Actions:** set them from the profile table below and the current rollout mode. **Never** tick disable user, force
@@ -303,6 +336,43 @@ containment pauses until the next step), turn the `-ACT-C/-D/-E` instances back 
 - Test lab: `defender_AIA-SEQ.py`; safety invariant S11 (a High device action needs AIA-SEQ with ≥ 3 distinct steps or
   AIA-03 KEY, checked against ground truth).
 
+## 3c. Creating the detections without an import (v0.1.2-test)
+
+**Defender XDR custom detection rules cannot be imported from a file** (no ARM template, no import button; the Sentinel
+"Deploy to Azure" templates in `../sentinel/deploy/` do not cover Defender). Each instance is created by hand in
+**Advanced hunting > Create detection rule** (§3), so a later pack version never overwrites your edits - and never
+updates them either: re-apply changed query text yourself.
+
+**Order** (each step only adds; Audit = no response action ticked anywhere):
+1. Device tags and device groups first (§2): `AIA-Class-A` … `AIA-Class-E`, `AIA-Conflict`, and the role tags
+   `AIA-Role-Scanner` / `AIA-Role-Management` / `AIA-Role-DC`. An instance can only be scoped to a group that exists.
+2. `AIA-CONF` (the class-conflict check), so a double-tagged device is caught before anything else runs.
+3. The step signals, alert only: `AIA-03` (KEY PROVEN), `AIA-03e`, `AIA-04a` first (the same starter idea as Sentinel
+   stage 1), then `AIA-04b`, `AIA-01`, `AIA-02`.
+4. `AIA-06` (it anchors on the step-signal alerts of step 3, so those must exist) and `AIA-14`.
+5. `AIA-SEQ` (hourly), then the optional ones (`AIA-08a`, `AIA-08b`, `AIA-11`, `AIA-11o`, `AIA-12`).
+6. Only at **Full**, and only after the rollout checklist (§7): the `<rule>-ACT-<class>` instances with the ACTION GATE.
+
+**Placeholders to fill before you save.** Defender cannot read the Sentinel watchlists: use the same values you put in
+`AIA_Config` / `AIA_Allowlist`, one placeholder per value, and keep the two in step by hand.
+
+| Placeholder | In | Value |
+|---|---|---|
+| `__AIA_WEBROOT_n__` | AIA-04a, AIA-04b, AIA-SEQ | extra site roots (`AIA_Config` `WebRoot`; `../sentinel/preflight/aia_find_webroots_defender.kql` suggests them from Defender data) |
+| `__AIA_EXCLUDE_CMS_FOLDER_n__` | AIA-04a, AIA-SEQ | CMS upload / page folders, full path (`CmsExclude`) |
+| `__AIA_DEPLOY_TOOL_n__` + `__AIA_EXCLUDE_DEPLOY_FOLDER_n__` | AIA-04b, AIA-SEQ | approved deployment program + its staging folder (`DeployTool` + `DeployFolder`) |
+| `__AIA_INTERNAL_NET_n__` | AIA-14, AIA-SEQ | extra internal ranges (`InternalNet`) |
+| `__aia_allow_host_n__` | AIA-01, AIA-02, AIA-04a, AIA-04b, AIA-14, AIA-SEQ | the `AIA_Allowlist` Host entries (lower-case short names) |
+| `__AIA_INSTANCE_CLASS__` | the ACTION GATE of each `-ACT-<class>` instance | that instance's class letter |
+
+A placeholder you do not need can stay as it is (the literal `__..__` text matches nothing). **Never replace one with an
+empty value**: an empty entry would widen a web root or an exclusion to everything. Use the same validation as the
+Sentinel side (pre-flight 2, `../sentinel/preflight/`): a real folder below a drive or share, no wildcards, no `..`.
+
+**Scope = device groups, not a pilot column.** The Sentinel `Pilot` column has no effect here: scope each instance to
+its class's device groups (§3, "Scope"); for a pilot, a pilot-only device group or a final `| where DeviceName in~ (...)`
+line on a pilot copy.
+
 ## 4. T0: prevention (before any rule fires)
 
 **The pack's Audit mode blocks nothing** (review 1). The AIA-specific controls below are set to their audit/warn form
@@ -323,6 +393,13 @@ block mode, tamper protection) are baseline hygiene and are not changed by the A
 
 If an ASR rule or indicator is already in Block for other reasons, leave it: the rule here is that the AIA rollout does not
 *add* blocking before Full.
+
+**Role hosting (`AIA-Hosting*` devices, design decision 2026-12-13): the pack adds no blocking there in any mode.** Scope the
+pack's Full-mode Block settings above (the AIA rows that change from Audit to Block / High: Block at First Sight level, the
+three ASR rules, network protection) to **exclude** the `AIA-Hosting*` devices: they stay at the pack's Audit form. Whatever
+was already in Block on those devices before the pack stays as it was (the pack never weakens existing protection). No
+"one validated attacker IP" block indicator is created from an alert on an `AIA-Hosting*` device - inbound or outbound (an
+AIA-11o connection **from** a hosting server: blocking the listed remote would cut that server's own traffic).
 
 The webshell ASR rule: Microsoft documents it for servers running the Exchange role. Whether it covers a plain IIS or
 PHP server is **unverified**, so test it in audit mode on one web server and check the ASR report before you depend on it.
@@ -373,6 +450,8 @@ Go to **Settings > Microsoft Defender XDR > Email notifications > Incidents > Ad
 | Low | no rule | | | Digest: review daily with the incident queue filter Tags `AIA-Digest` / severity Low |
 
 - Turn on "Notify only on the first occurrence of the severity in an incident" to avoid repeat mail.
+- **Role hosting (review 6):** keep the device-group filter at **All**. If you narrow a rule to class groups, add the
+  `AIA-Hosting-<class>` group next to every `AIA-Class-<class>` it names, or a hosting device's alerts reach nobody.
 - Notification rules filter by **severity, device group and service/detection source**, not by tag or title (as far as we
   know; check your portal). So the rules put class × confidence into **severity**:
   - High confidence → High on every class.
@@ -628,3 +707,32 @@ and Full could isolate C-E. Now:
   `aspnet_regiis -pdf` under the lab worker = AIA-03 High + isolation in Full on C-E.
 
 **Known limits (residual risk, documented):** a printed key string inside a larger script (a mixed statement, a here-string, a comment, a double-quoted `$x.ValidationKey`) still matches KEY EXPRESSION and still counts as **one KEY step** in AIA-SEQ. A sequence High also needs two other distinct steps on the same host within 60 min, at least one EDR-seen; the KEY step alone never acts.
+
+## Changes 2026-12-13 (v0.1.2-test "easy import", part A: Microsoft) - Defender unchanged, by design
+
+The Sentinel rules now take their pilot scope (`AIA_AssetClass` column `Pilot`) and their site values (`AIA_Config` keys
+`WebRoot`, `CmsExclude`, `DeployTool`, `DeployFolder`, `InternalNet`) from watchlists at query time, so a district imports
+the Sentinel files unedited (`../sentinel/README.md` §11). **Defender XDR custom detections cannot read Sentinel
+watchlists**, so nothing here changes:
+- **Pilot scope stays the device scope of each rule instance**: the device group the instance is scoped to (or a
+  `| where DeviceName in~ (...)` line on a pilot copy). The `Pilot` column has no effect on Defender; keep the two lists
+  in step by hand when you pilot both platforms.
+- **Site values stay placeholders in the query**: `__AIA_WEBROOT_n__` (AIA-04a, AIA-04b), `__AIA_EXCLUDE_CMS_FOLDER_n__`
+  (AIA-04a, AIA-SEQ), `__AIA_DEPLOY_TOOL_n__` / `__AIA_EXCLUDE_DEPLOY_FOLDER_n__` (AIA-04b, AIA-SEQ),
+  `__AIA_INTERNAL_NET_n__` (AIA-14, AIA-SEQ), `__aia_allow_host_n__`, as described in §7. Fill them with the same values
+  you put in `AIA_Config` / `AIA_Allowlist`. A Defender rule is created in the portal (no fixed-ID import), so the
+  edits are not wiped by a Sentinel re-import.
+- **Titles** already carry the exact rule (`AIA-03` = KEY PROVEN, `AIA-03e`, `AIA-04a`, `AIA-04b`, `AIA-08a`, `AIA-08b`,
+  `AIA-11o`); Sentinel now matches them except that its KEY PROVEN rule is titled `AIA-03a`. The `startswith "AIA-"`
+  counts and the hunting score's `^(AIA-\d\d|AIA-SEQ)` parse are unchanged.
+
+
+## Role hosting = alert only (design decision 2026-12-13)
+
+Tag `AIA-Hosting-<class>` + device groups `AIA-Hosting-B` / `-C` / `-D` / `-E` (§2): the ACTION GATE returns "H" (no `-ACT-`
+instance acts), each group sits only in the alert-only scopes its real class has (AIA-03 C/D/E: alert-only twins), and the pack's Full-mode Block settings exclude it (§4). Detections unchanged. Test lab S17.
+
+**Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).
+
+Review 12: each `AIA-Hosting-<class>` group has the same AIR automation level as the group its devices
+come from - Defender's own automation on a hosting device never changes (§2).

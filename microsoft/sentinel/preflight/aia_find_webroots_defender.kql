@@ -1,0 +1,54 @@
+// AgenticDetect-Toolkit v0.1.2-test - AIA WEB-ROOT FINDER (Defender XDR Advanced hunting, no Sentinel). AIA = AI-agent attack: an intrusion
+// run by an AI agent (an LLM-driven attack tool) rather than a person typing commands.
+// READ-ONLY. Lists candidate web-root folders per web server from evidence, as ready-to-review AIA_Config rows
+// (Key = WebRoot, Value = folder). Twin of aia_find_webroots.kql for Defender XDR Advanced hunting WITHOUT Sentinel: only
+// Defender tables (no W3CIISLog, no watchlists), also valid in Sentinel Logs when the Device* tables are streamed. Fill the
+// same values into the Defender placeholders __AIA_WEBROOT_n__ (microsoft/defender/README.md) and, with Sentinel, AIA_Config WebRoot.
+// Set the time picker to "Set in query": the time range is in the query (Lookback; Advanced hunting keeps 30 days).
+// Evidence: (A) assemblies w3wp.exe loaded from an application's \bin\ folder (root = the folder above \bin\);
+// (B) folders holding a web.config that was written; (C) script pages (.aspx, .php, ...) written by any process;
+// (D) files written by a web worker (the rules' worker list: IIS, PHP, Apache, nginx, Tomcat / Java app servers). Nested folders collapse to the shortest one.
+// Not usable: App_Web compiles (their source paths are not logged; Temporary ASP.NET Files names only the virtual path).
+// EVERY device that ran a web worker in the lookback gets a row: a server with
+// no evidence gets "NO EVIDENCE FOUND" - silence never means "no web root". Review every row before you paste it: a
+// folder the worker writes into can also be an attacker's drop folder. Never derive CmsExclude rows from this list.
+// Rows marked "built-in" need no AIA_Config row: the ORIGINAL path is tested with the rules' own built-in-root regex.
+let Lookback = 30d;
+let Workers = dynamic(["w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe"]);
+let Java = dynamic(["java.exe", "javaw.exe", "java"]);
+let JavaHint = dynamic(["catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"]);
+let Skip = @"(?i)^[a-z]:\\(windows|programdata|users|\$recycle\.bin|system volume information)(\\|$)|\\temporary asp\.net files(\\|$)";
+let Folder = (T:(DeviceName:string, FolderPath:string, FileName:string)) { T | extend Root = iff(FolderPath endswith strcat(@"\", FileName), substring(FolderPath, 0, strlen(FolderPath) - strlen(FileName) - 1), FolderPath) };
+let Ev = union isfuzzy=true (datatable(DeviceName:string, Root:string, E:string)[]),
+  (DeviceImageLoadEvents | where Timestamp > ago(Lookback) and InitiatingProcessFileName =~ "w3wp.exe" and FolderPath contains @"\bin\"
+      | project DeviceName, Root = extract(@"(?i)^(.+?)\\bin\\", 1, FolderPath), E = "A: w3wp loaded \\bin\\ assemblies"),
+  (DeviceFileEvents | where Timestamp > ago(Lookback) and FileName =~ "web.config" | project DeviceName, FolderPath, FileName | invoke Folder() | project DeviceName, Root, E = "B: web.config written"),
+  (DeviceFileEvents | where Timestamp > ago(Lookback) and FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|cshtml|svc|php[0-9]?|phtml|jsp|jspx)$"
+      | project DeviceName, FolderPath, FileName | invoke Folder() | project DeviceName, Root, E = "C: script page written"),
+  (DeviceFileEvents | where Timestamp > ago(Lookback) and (InitiatingProcessFileName in~ (Workers) or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ (Java) and InitiatingProcessCommandLine has_any (JavaHint)))
+      | project DeviceName, FolderPath, FileName | invoke Folder() | project DeviceName, Root, E = "D: written by a web worker")
+  | where isnotempty(Root) and not(Root matches regex Skip)
+  | extend Server = tolower(DeviceName), Key = tolower(Root)
+  | summarize Evidence = make_set(E), Events = count(), Root = take_any(Root) by Server, Key;
+// collapse nested folders: keep a folder only when no other candidate of the same server is its parent
+let Top = Ev | join kind=leftanti (Ev | project Server, Parent = Key | join kind=inner (Ev | project Server, Key) on Server
+      | where Key startswith strcat(Parent, @"\") | distinct Server, Key) on Server, Key;
+let Known = union isfuzzy=true (datatable(Server:string, Source:string)[]),
+  (DeviceProcessEvents | where Timestamp > ago(Lookback) and (FileName in~ (Workers) or FileName startswith "php-fpm" or (FileName in~ (Java) and ProcessCommandLine has_any (JavaHint))) | distinct DeviceName | project Server = tolower(DeviceName), Source = "web worker ran")
+  | where isnotempty(Server)
+  | summarize Sources = make_set(Source) by Server;
+let Found = Top
+  | extend V = Root
+  | extend N = tolower(strcat(trim_end(@"[\\/]+", replace_string(V, "/", @"\")), @"\"))
+  | extend DirOk = N matches regex @"^([a-z]:|\\\\[^\\/:*?""<>|]+\\[^\\/:*?""<>|]+)?(\\[^\\/:*?""<>|]+)+\\$" and N !contains @"\..\" and N !contains @"\.\"
+  | extend BuiltIn = strcat(Root, @"\") matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)" or strcat(Root, "/") matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)"
+  | project Server, Key = "WebRoot", Value = Root, Evidence = strcat_array(Evidence, "; "), Events,
+      Note = case(BuiltIn, "built-in root: no AIA_Config row needed", not(DirOk), "not a valid AIA_Config folder (AIA_Config would ignore it): use its parent or skip", Root contains @"\Program Files", "product folder (Program Files): add only if it is a site you run", "candidate: review, then add"),
+      CsvRow = iff(BuiltIn or not(DirOk), "", strcat("WebRoot,", Root, ",candidate from ", Server));
+let Silent = Known | join kind=leftanti (Found | distinct Server) on Server
+  | project Server, Key = "", Value = "", Evidence = strcat("seen as: ", strcat_array(Sources, ", ")), Events = long(0),
+      Note = "NO EVIDENCE FOUND (if this server hosts web pages): run Get-Website | Select Name, PhysicalPath (IIS) or read the web server config (Apache DocumentRoot, nginx root, PHP) on the server and add WebRoot rows by hand", CsvRow = "";
+union Found, Silent
+| extend Rank = case(Note startswith "NO EVIDENCE", 0, Note startswith "candidate", 1, Note startswith "product", 2, Note startswith "not a valid", 3, 4)
+| sort by Server asc, Rank asc, Events desc
+| project-away Rank

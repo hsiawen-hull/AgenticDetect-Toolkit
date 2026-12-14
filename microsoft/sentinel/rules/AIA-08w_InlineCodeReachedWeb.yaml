@@ -1,6 +1,8 @@
 # AIA-08w - AIA-08w Inline page code reached/compiled, no execution (IIS web view of AIA-08)
 # AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md.
-# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
+# Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist. v0.1.2-test: when any
+# AIA_AssetClass row has Pilot = yes, the rule alerts only for those rows' hosts / IPs (filter on the alert target, after all
+# correlation; inputs stay complete); no pilot row = every host. The alert title starts with the exact rule ID.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # ASSUMPTION / UNVERIFIED: IIS W3C logs arrive 3-10 min late; scheduled every 10 min over 40 min to absorb the lag (duplicates are grouped into one incident).
@@ -15,20 +17,22 @@
 #       reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
 #       one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
 #       re-checks everything at run time).
-#   [query line 35, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#   [query line 36, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
 #       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
 #       (fail closed: BlockOK false).
 #       review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
 #       (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
 #       neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
-#   [query line 47, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
-#   [query line 48, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
+#   [query line 48, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
+#   [query line 49, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
 id: 47bb8430-c041-4e49-a2f0-1cf22e3b620f
 name: AIA-08w Inline page code reached/compiled, no execution (IIS web view of AIA-08)
 description: |-
   A request carrying inline page code (End+Sub, Sub+New, __ctrl, #If+P=, #Const, HttpContext, <% followed by @ = # $ : or space) was answered 200 or 500, with no execution/file token and no secret token in it (those are AIA-05 and AIA-03w). A 200/500 to that shape means the injected page compiled: the host is still vulnerable. Route the alert to the patch owner as well as the SOC.
   Added 2026-12-12: separates successful single-shot probes from failed ones. The EDR rule AIA-08 (App_Web_* compile / AV exploit block with no child) stays authoritative when EDR is present.
   Derived from: SPEC AIA-08; analyzer AIA-08w.
+analystDescription: |-
+  Catches a request with inline page code answered 200 or 500 without command or secret words: a lead that the injected code reached the page compiler and the server may still be vulnerable. Medium (High severity on class A or X). First step: route it to the patch owner as well as the SOC, and check for later AIA-05 or AIA-03w alerts from the same address.
 severity: Medium
 requiredDataConnectors:
 - connectorId: AzureMonitor(IIS)
@@ -48,9 +52,10 @@ query: |-
   let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
+  let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)
       | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;
@@ -95,6 +100,7 @@ query: |-
   | extend SupportTime = TimeGenerated
   | extend AIA_ID = "AIA-08w", Confidence = "Medium", AgentScore = tostring(20), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
+  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "inline page code answered 200/500 (host still vulnerable)", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))
   | project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, sSiteName, N, Statuses, UAs, SampleUrl,
             BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title

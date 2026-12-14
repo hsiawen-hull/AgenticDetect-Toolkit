@@ -1,0 +1,83 @@
+// AgenticDetect-Toolkit v0.1.2-test - AIA PRE-FLIGHT 2 of 4: WATCHLISTS. AIA = AI-agent attack (an intrusion run by an AI agent).
+// Needs Microsoft Sentinel (Sentinel Logs, or Advanced hunting in a workspace onboarded to the unified portal). Defender-only
+// tenants: use aia_find_webroots_defender.kql; the pre-flight queries don't apply.
+// READ-ONLY. Set the time picker to "Set in query". AIA_Config checks = the rules' own validation (lab drift guard).
+let Keys = dynamic(["Mode", "BlockDays", "WebRoot", "CmsExclude", "DeployTool", "DeployFolder", "InternalNet"]);
+let WL = datatable(Order:int, Alias:string, Miss:string, Need:string) [
+  10, "AIA_Config", "FAIL", "every rule (Mode) and the site values",
+  11, "AIA_AssetClass", "FAIL", "every rule (asset class, Role, Pilot)",
+  12, "AIA_Allowlist", "WARN", "every rule (exclusions)",
+  13, "AIA_TI", "WARN", "AIA-11 only (optional)",
+  14, "ARTEX_AI", "WARN", "AIA-11 only (optional; shared with the ARTEX hunts)",
+  15, "NemesIIS_IOC", "WARN", "AIA-11 only (optional; shared with the NemesIIS hunts)",
+  16, "AIA_Released", "WARN", "the optional firewall-block playbook only (keep the 0.0.0.0 marker row)"
+];
+let Cnt = (T:(*)) {T | summarize Rows = count(), Ph = countif(tostring(pack_all()) has_any ("PLACEHOLDER", "EXAMPLE ROW"))};
+let Counts = union
+  (Cnt(_GetWatchlist('AIA_Config')) | extend Alias = "AIA_Config"),
+  (Cnt(_GetWatchlist('AIA_AssetClass')) | extend Alias = "AIA_AssetClass"),
+  (Cnt(_GetWatchlist('AIA_Allowlist')) | extend Alias = "AIA_Allowlist"),
+  (Cnt(_GetWatchlist('AIA_TI')) | extend Alias = "AIA_TI"),
+  (Cnt(_GetWatchlist('ARTEX_AI')) | extend Alias = "ARTEX_AI"),
+  (Cnt(_GetWatchlist('NemesIIS_IOC')) | extend Alias = "NemesIIS_IOC"),
+  (_GetWatchlist('AIA_Released') | summarize Rows = count(), Ph = countif(1 == 0), Marker = countif(tostring(SearchKey) == "0.0.0.0") | extend Alias = "AIA_Released");
+let WlRows = WL | join kind=leftouter Counts on Alias
+  | extend Rows = coalesce(Rows, long(0)), Ph = coalesce(Ph, long(0))
+  | project Order, Check = strcat("Watchlist ", Alias),
+      Status = case(Rows == 0, Miss, Ph > 0, "WARN", Alias == "AIA_Released" and Marker == 0, "WARN", "OK"),
+      Detail = case(Rows == 0, "missing or empty", Ph > 0, strcat(Ph, " placeholder / example row(s) of ", Rows), Alias == "AIA_Released" and Marker == 0, "no 0.0.0.0 marker row: the playbook fails closed", strcat(Rows, " row(s)")),
+      Fix = case(Rows == 0, strcat("Needed by ", Need, ". Wait 10-15 min and check Settings > Watchlists for the alias. If the alias exists, upload rows through the portal; deploy the template (microsoft/sentinel/deploy/watchlists/", Alias, ".json) only when the alias does not exist."), Ph > 0, "Replace or delete the example rows", Alias == "AIA_Released" and Marker == 0, "Add the marker row from watchlist_AIA_Released.csv", "");
+let AIA_Class = _GetWatchlist('AIA_AssetClass')
+    | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", "")), IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";
+let Empty = "unknown: AIA_AssetClass missing, empty or still loading";
+let EFix = "Fill AIA_AssetClass (or wait after an upload), run again";
+let PilotRows = AIA_Class
+  | extend P = trim(@"\s+", tostring(column_ifexists("Pilot", "")))
+  | summarize N = count(), Ok = make_set_if(HostKey, IsPilot and isnotempty(HostKey), 30), IpOnly = make_set_if(IPKey, IsPilot and isempty(HostKey), 30), Odd = make_set_if(P, not(IsPilot) and isnotempty(P), 10)
+  | project Order = 20, Check = "Pilot rows (AIA_AssetClass Pilot)",
+      Status = iff(N == 0 or array_length(Ok) == 0 or array_length(IpOnly) > 0 or array_length(Odd) > 0, "WARN", "OK"),
+      Detail = iff(N == 0, Empty, strcat(iff(array_length(Ok) > 0, strcat("pilot ON for: ", strcat_array(Ok, ", ")), strcat("No pilot hosts: every rule will alert for EVERY host. Add Pilot=yes rows (with Host) before enabling rules, or accept district-wide scope deliberately.", iff(array_length(IpOnly) > 0, " (only IP-only pilot rows)", ""))),
+          iff(array_length(IpOnly) > 0, strcat("; IGNORED IP-only pilot rows: ", strcat_array(IpOnly, ", ")), ""), iff(array_length(Odd) > 0, strcat("; Pilot values not read as yes: ", strcat_array(Odd, ", ")), ""))),
+      Fix = case(N == 0, EFix, array_length(IpOnly) > 0 or array_length(Odd) > 0, "Pilot rows need a Host (Host and IP on one row) and the value yes", array_length(Ok) == 0, "Add Pilot=yes rows (with Host), or accept district-wide scope deliberately", "");
+let HostingRows = AIA_Class | extend R = tostring(column_ifexists("Role", ""))
+  | summarize N = count(), H = make_set_if(iff(isempty(HostKey), IPKey, HostKey), R matches regex @"(?i)(^|;)[[:blank:]]*hosting[[:blank:]]*(;|$)", 30)
+  | project Order = 22, Check = "Hosting hosts (INFO)", Status = iff(N == 0, "WARN", "OK"), Detail = case(N == 0, Empty, array_length(H) == 0, "none", strcat("alert only, no automated action: ", strcat_array(H, ", "))), Fix = iff(N == 0, EFix, "");
+let Conflicts = toscalar(AIA_Class | where Class in ("A", "B", "C", "D", "E") | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K)
+  | summarize C = dcount(Class) by K | where C > 1 | summarize make_set(K, 20));
+let ClassRows = AIA_Class
+  | summarize BadClass = make_set_if(strcat(HostKey, IPKey, "=", Class), Class !in ("A", "B", "C", "D", "E"), 20), NoKey = countif(isempty(HostKey) and isempty(IPKey)), N = count()
+  | project Order = 21, Check = "Asset classes (AIA_AssetClass Class)",
+      Status = iff(N == 0 or array_length(BadClass) > 0 or NoKey > 0 or array_length(Conflicts) > 0, "WARN", "OK"),
+      Detail = iff(N == 0, Empty, strcat(N, " row(s)", iff(array_length(BadClass) > 0, strcat("; class not A-E (row ignored, host = untagged = B): ", strcat_array(BadClass, ", ")), ""),
+          iff(NoKey > 0, strcat("; ", NoKey, " row(s) with no Host and no IP"), ""), iff(array_length(Conflicts) > 0, strcat("; in two classes (= class X, notify only): ", strcat_array(Conflicts, ", ")), ""))),
+      Fix = case(N == 0, EFix, array_length(BadClass) > 0 or NoKey > 0 or array_length(Conflicts) > 0, "One class A-E per host / IP", "");
+let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
+let ModeN = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | count);
+let ModeRows = print Order = 30, Check = "AIA_Config Mode",
+    Status = iff(ModeN == 1 and AIA_ModeRaw == "Audit", "OK", "WARN"),
+    Detail = case(ModeN == 0, "no Mode row: the rules use Audit", ModeN > 1, strcat(ModeN, " Mode rows: one is picked at random"), AIA_ModeRaw in ("Audit", "ContainLight", "Full"), strcat("Mode = ", AIA_ModeRaw), strcat("Mode '", AIA_ModeRaw, "' is not Audit / ContainLight / Full (exact spelling): the rules use Audit")),
+    Fix = iff(ModeN == 1 and AIA_ModeRaw == "Audit", "", "One Mode row; start with Audit (docs/DEPLOY.md section 6)");
+let Cfg = _GetWatchlist('AIA_Config') | project K = tostring(SearchKey), V = trim(@"\s+", tostring(column_ifexists("Value", "")))
+  | extend N = tolower(strcat(trim_end(@"[\\/]+", replace_string(V, "/", @"\")), @"\"))
+  | extend DirOk = N matches regex @"^([a-z]:|\\\\[^\\/:*?""<>|]+\\[^\\/:*?""<>|]+)?(\\[^\\/:*?""<>|]+)+\\$" and N !contains @"\..\" and N !contains @"\.\"
+  | extend D = tostring(split(replace_string(V, "/", @"\"), @"\")[-1])
+  | extend Rooted = N matches regex @"^([a-z]:\\|\\\\)" or V startswith "/";
+let Folders = Cfg | where K in~ ("WebRoot", "CmsExclude", "DeployFolder") and isnotempty(V);
+let Tools = toscalar(Cfg | where K =~ "DeployTool" and isnotempty(V) and isnotempty(D) | count);
+let Dirs = toscalar(Folders | where K =~ "DeployFolder" and DirOk | count);
+let ValueRows = union
+  (Folders | project Order = 31, Check = strcat("AIA_Config ", K, " = ", V),
+      Status = iff(DirOk and Rooted, "OK", "WARN"),
+      Detail = case(not(DirOk), "IGNORED by the rules: not a folder below a drive or share (drive / share root, wildcard, .., relative name or bad character)",
+          not(Rooted), "no drive or share: a Windows file path never starts with it, so AIA-04a and the AIA-SEQ file steps never match it (only command-line matches do)",
+          strcat("read as ", N)),
+      Fix = case(not(DirOk), "Use a full path such as D:\\Sites or \\\\server\\share\\web", not(Rooted), "Windows server: add the drive, e.g. D:\\SharedData\\Websites", "")),
+  (Cfg | where K =~ "DeployTool" and isnotempty(V) | project Order = 32, Check = strcat("AIA_Config DeployTool = ", V), Status = iff(isnotempty(D), "OK", "WARN"),
+      Detail = iff(isnotempty(D), strcat("read as the file name ", D), "IGNORED: no file name (the value ends with a separator)"), Fix = iff(isnotempty(D), "", "Give the program's file name, e.g. msdeploy.exe")),
+  (Cfg | where K !in~ (Keys) | project Order = 34, Check = strcat("AIA_Config key ", K), Status = "WARN", Detail = "no rule reads this key (typo?)", Fix = strcat("Keys: ", strcat_array(Keys, ", "))),
+  (print Order = 35, Check = "AIA_Config DeployTool + DeployFolder pair", Status = iff((Tools > 0) == (Dirs > 0), "OK", "WARN"),
+      Detail = case(Tools == 0 and Dirs == 0, "none configured", Tools > 0 and Dirs > 0, strcat(Tools, " tool(s), ", Dirs, " folder(s): a command is excluded only when both match"), Dirs > 0, "DeployFolder without a DeployTool excludes NOTHING", "DeployTool without a valid DeployFolder excludes NOTHING"),
+      Fix = iff((Tools > 0) == (Dirs > 0), "", "Add the missing half (DeployTool = file name, DeployFolder = folder) or remove the other"));
+union WlRows, PilotRows, ClassRows, HostingRows, ModeRows, ValueRows
+| sort by Order asc, Check asc
+| project Check, Status, Detail, Fix
