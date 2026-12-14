@@ -21,6 +21,10 @@ must not put load on them:
   keeping the rule's **inputs** complete: for example, the targeted-fingerprint breadth check needs the logs of every
   internet-facing server, so filtering inputs to the pilot servers would make broad scanning look targeted. If that
   can't be done within the capacity budget, keep the rule as a search and note the limitation.
+  In Microsoft Sentinel (since v0.1.2-test) this is built in: put `yes` in the `Pilot` column of the `AIA_AssetClass`
+  watchlist for each pilot server, and every Sentinel rule raises alerts only for those servers while still reading
+  every server's data. Nothing is edited in the queries. A pilot row needs a `Host`; the Sentinel pre-flight query
+  `aia_preflight_2_watchlists.kql` warns when no pilot server is set, because then every server can alert.
   Class groups for automated response come later, with their own DEPLOY tests.
 - **Never act.** Every rule in the pilot is watch-only (step 3). No kill, quarantine, isolation, network containment
   or IP block, and no rule changes on firewalls.
@@ -93,7 +97,7 @@ Deploy the rules for real, but watch-only:
 |---|---|
 | Defender XDR | Custom detections with **no response actions** selected |
 | Sentinel | Analytics rules with **no automation rule actions** beyond tagging, and no playbook |
-| CrowdStrike | IOA logic as **Next-Gen SIEM / Event Search queries only** (deploying the IOA rule group would mean changing a production prevention policy); Next-Gen SIEM saved searches scoped to the pilot servers; Fusion workflows **disabled** for the pilot |
+| CrowdStrike | IOA logic as **Next-Gen SIEM / Event Search queries only** (an IOA rule group takes effect only when assigned to a prevention policy, which changes production protection; the import loader can create the group disabled and unassigned, which changes nothing, but never assign it in the pilot); Next-Gen SIEM saved searches scoped to the pilot servers; Fusion workflows **disabled** for the pilot |
 | FortiEDR | Leave existing Collector Groups, policies and **playbooks unchanged** (a group carries one playbook; never replace it). Save each AIA query with **Trigger Playbook Actions off** and every query action off, and with a classification you have verified none of your playbooks acts on. Changing the classification can stop the FortiSIEM sequence from recognising the step, so verify the event transport and the sequence's mapping in FortiSIEM; if you can't, record the FortiEDR part of the sequence as untested. If none of this can be confirmed, run the queries as manual Threat Hunting searches only |
 | FortiGate | **Leave FortiGate configuration out of the production pilot.** Applying a sensor to a policy replaces the one already there. Use FortiGate's existing logs only. Test the AIA signatures and SSL inspection only in a lab, or on a test VIP and policy demonstrably isolated from production traffic; otherwise leave FortiGate configuration untouched |
 | FortiSIEM | Notification Policies only; no remediation |
@@ -111,8 +115,10 @@ And keep the blast radius small:
   already run in the tenant, don't pilot alongside them; change them through DEPLOY's process instead.
 - **Check existing automation first.** Make sure nothing in your environment acts on `AIA-` alerts: automated
   investigation and remediation, Defender automatic attack disruption, SOAR playbooks, automation rules, Fusion
-  workflows, FortiSIEM remediation or EDR policy-driven mitigation. Because no AIA rules ran before the pilot, excluding
-  `AIA-` touches nothing else; confirm that the exclusion matches nothing outside this pack. Also check **incident grouping**: platforms
+  workflows, FortiSIEM remediation or EDR policy-driven mitigation. The owner must confirm none of it can act
+  or page on AIA alerts. If something would, keep the rules as searches until an exclusion has been planned and
+  approved as its own change by that system's owner (because no AIA rules ran before, an `AIA-` exclusion should touch
+  nothing else; confirm it matches nothing outside this pack). Also check **incident grouping**: platforms
   can merge a pilot alert into an incident with real detections, and an exclusion written on incidents would then
   suppress automation for those too. Exclude at the alert or rule level, never on whole incidents. If an exclusion
   could suppress action on any existing detection, keep the pilot rules as searches.

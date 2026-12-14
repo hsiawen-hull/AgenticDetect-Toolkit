@@ -49,6 +49,13 @@ placeholders, no site data.
 | AIA-14 | **Server conducts internal network / identity reconnaissance (NETRECON step signal):** the host as the SOURCE of ≥ 20 distinct internal IPs or ≥ 15 distinct ports on one internal host in a sliding 5 min, an LDAP burst (≥ 30 LDAP connections in 5 min from a child of the web worker), AD-enumeration commands under the worker, or ≥ 10 distinct accounts failing authentication in a sliding 10 min with the host as the source; allowlisted / scanner / management / DC sources excluded | Medium (NETRECON step signal; notify only, never an IP block: the source is the site's own server) | EDR network events, east-west firewall logs, Windows / identity auth logs |
 | AIA-13 | **Agent user-agents** (tool UAs, `(NemesIIS)`, bare `Mozilla/5.0`, python-httpx/aiohttp/Go-http-client) on exploit-like paths. **Never alone**: they score only as a booster | Booster | IIS / WAF |
 
+**AIA-04a blind spot (2026-12-13, field input):** A page uploaded by a file-transfer service (FTP / SFTP / WebDAV) is
+written by that service, not the web worker, so AIA-04a cannot see a web shell dropped that way at write time; its
+later activity may be caught if it matches a rule (AIA-01 / 02 / 03e / SEQ) and that rule's data is collected, but
+nothing guarantees it - pre-flight 4 (`microsoft/sentinel/preflight/aia_preflight_4_coverage.kql`) lists the web
+servers where this applies. Backlog: candidate rule "page-type file written into a web root by a file-transfer
+service" (Low / Medium, for hosting servers).
+
 **Agent score** (per source IP, and per host, over 30 min):
 - Weights: high = 40, medium = 20, low = 5; tempo booster (median gap ≤ 3 s across **≥ 5** signal events) = 15; AIA-13
   booster = 5.
@@ -512,6 +519,11 @@ Asset classes:
 - **D:** internal non-critical server.
 - **E:** endpoint.
 - **Untagged = B.**
+- **Role vocabulary (fixed):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`,
+  `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is
+  ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`).
+- **Role `hosting`:** shared / student web hosting servers. **Alerts and paging only - no automated host or network
+  action of any kind**, whatever the class or Mode (below).
 
 | | High | Medium | Low |
 |---|---|---|---|
@@ -520,6 +532,7 @@ Asset classes:
 | C | **auto-isolate** + block IP + collect investigation package | auto-block IP, notify; T0 prevention only | digest |
 | D | auto-isolate + block IP | block IP, notify; T0 prevention only | digest |
 | E | auto-isolate | notify; T0 prevention only | digest |
+| Role `hosting` (any class, 2026-12-13) | **alert + page only**: no automated action of any kind | notify / page as the class; **no** IP block, no T0 action from the pack | as the class |
 
 - **Class A High, precisely:** automatic **process kill** (where the platform has one) and automatic **file
   quarantine** of the dropped file, plus an immediate page. The class A **human-release** rule covers **IP blocks
@@ -541,6 +554,11 @@ Asset classes:
 - A host in more than one class (any combination) gets no automated action: notification only. Exceptions, for
   C/D/E-only conflicts: Defender's optional Near-real-time response variant (Rollout modes) and SentinelOne's ranked
   dynamic groups (below).
+- **Role `hosting` = alert only, every row of the matrix, every Mode:** a host whose inventory Role holds the whole
+  role `hosting` (`;`-separated, any case) gets **no** IP block or hold, kill, block-write, quarantine, isolation,
+  collect package or app-pool recycle; the alerts still fire with their usual severity and routing (paging included).
+  No exception, no relaxation (unlike conflicts). Test-lab invariant S17. Details: the Role table in docs/DEPLOY.md
+  and each platform README.
 - Class E never gets an automated IP block (E Medium = notify; E High = isolate on endpoint evidence only).
 - **FortiEDR:** single-event scheduled queries (no regex, no sequence): Medium step signals classified Suspicious
   (notify), `AIA-03` Malicious (only the `aspnet_regiis.exe` decrypt image - the one read Lucene can prove = KEY
@@ -657,11 +675,14 @@ asset class (e.g. tag `AIA-High`, `AIA-ClassB`).
   The split does not change the semantics (per-host sliding 60 min, FINGERPRINT targeted and <= 24 h before the first
   post-exploit step, NETRECON, KEY tiers, rolling de-dup, the `WindowIngested` slice, 26-h query period). Test lab S15
   enforces all of it.
-- **AIA-04a CMS-folder exclusion (`__AIA_EXCLUDE_CMS_FOLDER_n__`, Defender / Sentinel / SentinelOne / FortiEDR):** a
-  **bounded folder prefix** - the full folder path plus a separator; only paths under that folder are excluded (never
-  a neighbouring `uploads2`, never the folder name elsewhere). KQL normalises `/` to `\` and trims trailing
-  separators; SentinelOne (`starts_with`) and FortiEDR (prefix wildcard) take the Windows path as written. Lab:
-  `atk82`, `bn56`.
+- **AIA-04a CMS-folder exclusion (Defender / SentinelOne / FortiEDR: `__AIA_EXCLUDE_CMS_FOLDER_n__`; Sentinel since
+  v0.1.2-test: `AIA_Config` rows `CmsExclude`):** a **bounded folder prefix** - the full folder path plus a separator;
+  only paths under that folder are excluded (never a neighbouring `uploads2`, never the folder name elsewhere). KQL
+  normalises `/` to `\` and trims trailing separators; SentinelOne (`starts_with`) and FortiEDR (prefix wildcard) take
+  the Windows path as written. Lab: `atk82`, `bn56`, `atk88`, `bn58`.
+- **Microsoft Sentinel configuration (v0.1.2-test):** the shipped rule / function files carry **no placeholder**;
+  every site value is an `AIA_Config` row and the pilot scope is the `AIA_AssetClass` column `Pilot` (docs/DEPLOY.md
+  section 3.1). Defender XDR cannot read watchlists: its placeholders and its device-group scope stay.
 - SentinelOne (regex <= 1,000 bytes, correlation sub-query <= 8,192 characters) and FortiEDR (no regex) limits: S12.
 
 **Platform notes:**
@@ -698,6 +719,8 @@ asset class (e.g. tag `AIA-High`, `AIA-ClassB`).
 - **No automated action is keyed on a KEY EXPRESSION rule alone**: a command-line regex cannot prove that a key
   expression ran. The only stand-alone KEY action is KEY PROVEN (the `aspnet_regiis.exe` process image, never a
   command-line string). Test-lab invariant S14 (mutation-tested).
+- **Role `hosting` never acts**: a host whose inventory Role contains `hosting` gets no automated host or network
+  action of any kind on any platform, in any Mode; alerts and paging only. Test-lab invariant S17 (mutation-tested).
 
 ## Layout
 

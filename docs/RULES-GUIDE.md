@@ -1,7 +1,7 @@
 # Catching AI-Agent Intrusions: The AgenticDetect Detection Rules Explained
 
 **Project:** [AgenticDetect-Toolkit on GitHub](https://github.com/hsiawen-hull/AgenticDetect-Toolkit)
-(https://github.com/hsiawen-hull/AgenticDetect-Toolkit), test release v0.1.1-test.
+(https://github.com/hsiawen-hull/AgenticDetect-Toolkit), test release v0.1.2-test.
 
 A plain-language guide to the Microsoft rules in this pack: the Sentinel analytics rules in
 [microsoft/sentinel/rules/](../microsoft/sentinel/rules/) and the Defender XDR custom detections in
@@ -18,6 +18,17 @@ own folder with its own README. The meaning of an ID is the same everywhere; wha
 > [quickstart](../microsoft/QUICKSTART.md)), every rule only raises alerts. Never tick a response action, never change
 > an existing protection policy, device group, exclusion or automation rule because of an alert. Containment during a
 > pilot is a decision a person makes, following [DEPLOY.md](DEPLOY.md) section 7.
+
+**Pilot scope.** In Sentinel, the pilot servers are the rows of the `AIA_AssetClass` watchlist that say `yes` in the
+`Pilot` column. While at least one `yes` row has a `Host`, every Sentinel rule raises alerts **only** for those servers
+(if no `yes` row has a Host, there is no filter and every rule alerts for every server), but still reads
+every server's data that reaches the workspace. A scan that touches many servers is recognised as broad only if those
+servers' IIS logs are collected: with IIS logs from the pilot servers only, a broad scan can look targeted to `AIA-SEQ`,
+so collect IIS logs from all internet-facing web servers before enabling `AIA-SEQ`, or keep it as a search. A pilot row needs a `Host`: a
+`yes` row with only an IP address is ignored, and if every pilot row is like that the pilot is off and every server can
+alert. During a pilot, `AIA-06` and `AIA-SCORE` only see the pilot servers' alerts, so scores can read lower than in a
+full deployment; that is expected. Defender cannot read the watchlist: its pilot is a final `DeviceName` line (or a
+device group) on each detection.
 
 ## What this project is for
 
@@ -123,13 +134,17 @@ hit, as in `AIA-08`). They arrive 3 to 10 minutes late.
 **Firewall logs.** Firewall or web-application-firewall events forwarded to Sentinel, in the `CommonSecurityLog`
 table. Some rules use them for the edge view and for traffic between internal servers.
 
-**Watchlist.** A small table you upload to Sentinel as a CSV file. The pack uses `AIA_Config` (the rollout mode),
-`AIA_AssetClass` (how critical each server is), `AIA_Allowlist` (your scanners and approved hosts) and, optionally,
-the threat-intelligence lists `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`. The quickstart's step 3 shows how to fill them.
+**Watchlist.** A small table you upload to Sentinel as a CSV file. The pack uses `AIA_Config` (the rollout mode and
+your site's values: extra web roots, CMS folders, approved deployment tools and folders, extra internal ranges),
+`AIA_AssetClass` (how critical each server is, its role, and which servers are in the pilot), `AIA_Allowlist` (your
+scanners and approved hosts) and, optionally, the threat-intelligence lists `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`.
+Since v0.1.2-test the Sentinel rules read all your site's settings from these lists, so nobody edits a query. The
+quickstart's step 5 shows how to fill them.
 
 **Saved function.** A named, reusable piece of query stored in the Sentinel workspace. `AIA-SEQ` and `AIA-14` call
 saved functions (in [microsoft/sentinel/functions/](../microsoft/sentinel/functions/)) because Sentinel limits a rule's
-query to 10,000 characters. The functions must be deployed before those rules.
+query to 10,000 characters. The functions must exist before those rules; stage 1 of the deployment
+([microsoft/sentinel/deploy/](../microsoft/sentinel/deploy/README.md)) creates them.
 
 ## 2. How severity works
 
@@ -179,6 +194,26 @@ time; the optional Near-real-time variant (never in a pilot) handles a device ta
 its top-ranked class (SPEC "Rollout modes"). Fix the inventory either way. Sentinel also shows class X when a web alert names more than 20 server addresses. The full table of
 responses per class is in [RESPONSE-MATRIX.md](RESPONSE-MATRIX.md).
 
+### Roles
+
+A role sits on top of the class: the server keeps its one class, and the role changes what the pack does with it. In
+Sentinel it is the `Role` column of `AIA_AssetClass`. The words are fixed: `dc`, `scanner`, `management` and `hosting`,
+in any letter case, several separated by `;`. Any other word is ignored, and the pre-flight checks flag it (write
+`hosting`, not `student hosting`).
+
+| Role | Put it on | What it changes |
+|---|---|---|
+| `dc` | domain controllers | never counted as a network-scanning source |
+| `scanner` | your vulnerability scanners | never counted as a network-scanning source |
+| `management` | backup, monitoring and management servers | never counted as a network-scanning source |
+| `hosting` | shared or student web servers where users upload and run their own code | **alert only: never any automated action**, in any mode and whatever the class (no IP block, no kill, no quarantine, no isolation). Alerts and severity are unchanged; a person decides |
+
+Why `hosting`: on a student web server, coursework that runs a command looks exactly like a web shell, and a
+compromised student account is a ready-made web shell. An automatic action would break teaching and can't tell the
+attacker from the class. Give these servers their normal class (usually B) **and** the role `hosting`. Each platform
+records the role in its own way (Defender and SentinelOne: a hosting tag and groups; CrowdStrike: a host group and the
+`role` column; Fortinet: a hosting group); see [DEPLOY.md](DEPLOY.md) section 3.
+
 ### Reading the alert title
 
 A Sentinel alert title looks like this:
@@ -194,6 +229,11 @@ AIA-05 [ClassC][Medium][Audit] command-parameter / header web shell traffic on w
 - `[Audit]` is the rollout mode read from `AIA_Config`: `Audit`, `ContainLight` or `Full`. A missing or misspelled
   value reads as `Audit`. The mode is a label; it does not switch any response on or off.
 
+Since v0.1.2-test every Sentinel title starts with the **exact** rule, for example `AIA-03a`, `AIA-03e`, `AIA-04a`,
+`AIA-04b` or `AIA-03w`. Each Sentinel rule also carries a short description for the analyst (what it catches, how
+severe it is, the first step) and the custom detail `AIA_Version`, the pack version that raised the alert
+(`v0.1.2-test`).
+
 Defender titles have the same shape without the mode token, for example
 `AIA-04a [ClassB][Medium] Web worker wrote a script page on DEVICE`. In Defender, severity comes from the rule
 instance: the class A and `AIA-Conflict` instances of Medium rules run at High severity.
@@ -206,27 +246,30 @@ the rule either fails or silently sees less. Sentinel rows include the tables re
 
 ### Sentinel analytics rules
 
-| Rule ID (as in the alert) | File | What it catches | Severity | Data it needs | Your status |
-|---|---|---|---|---|---|
-| `AIA-01` | `AIA-01_MarkerTokenUnderWebWorker.yaml` | A command under the web worker that echoes a marker token around its output | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-02` | `AIA-02_KillChainStagesUnderWebWorker.yaml` | One risky step (VERIFY, RECON, DOWNLOAD, PRIVESC, PERSIST, IMPAIR, key search) under the web worker | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-03` | `AIA-03a_MachineKeyExtraction_Process.yaml` | KEY PROVEN: the web worker ran `aspnet_regiis.exe` with a decrypt switch | High | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-03w` | `AIA-03b_MachineKeyExtraction_IIS.yaml` | A web request with inline code that reads the machineKey or config secrets, answered 200 | High if corroborated, else Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-03` | `AIA-03e_MachineKeyExpression_Process.yaml` | KEY EXPRESSION: a PowerShell key-read expression under the web worker (page only) | High (page only) | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-04` | `AIA-04a_WebWorkerWritesScriptPage.yaml` | The web worker (or its child) wrote a script page into a web root | Medium | Tables: `DeviceFileEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-04` | `AIA-04b_DecodeIntoScriptPage.yaml` | A decode or write command under the web worker whose output is a script page in a web root | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-05` | `AIA-05_HeaderOrParamWebShell.yaml` | Web requests that carry a command (in a parameter, base64 parameter or inline code) | High if corroborated, else Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-06` | `AIA-06_DefenceImpairmentAfterWebExploit.yaml` | Security tools tampered with within 30 min after another AIA alert on the same server | Medium | Tables: `DeviceEvents`, `DeviceFileCertificateInfo`, `DeviceProcessEvents`, `SecurityAlert`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-07` | `AIA-07_ExploitShapesAtAgentTempo.yaml` | Exploit-shaped requests from one source at machine speed, or .NET build enumeration | Medium | Tables: `CommonSecurityLog`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-08` | `AIA-08_ReachedCodeWithoutExecution.yaml` | Signs an exploit may have reached the site's code (compile without a child, antivirus hit in the worker, or exploit request then compile) | Medium | Tables: `DeviceEvents`, `DeviceFileEvents`, `DeviceProcessEvents`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-08w` | `AIA-08w_InlineCodeReachedWeb.yaml` | Inline-code request answered 200 or 500 without command or secret content: a sign the server is still vulnerable | Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-09` | `AIA-09_SystematicProbingThenHit.yaml` | A fast sweep of many missing paths, then a 200 on an exploit-like path | Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-10` | `AIA-10_LLMEndpointProbing.yaml` | Requests for AI/LLM API paths against servers that host no LLM | Low | Tables: `CommonSecurityLog`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-11` / `AIA-11o` | `AIA-11_KnownAgenticInfrastructure.yaml` | Traffic with addresses on the threat-intelligence lists (inbound = `AIA-11`, a server connecting out = `AIA-11o`) | Low (`AIA-11`) / Medium (`AIA-11o`) | Tables: `CommonSecurityLog`, `DeviceNetworkEvents`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config`, `AIA_TI`, `ARTEX_AI`, `NemesIIS_IOC` | |
-| `AIA-12` | `AIA-12_ServerTalksToLLMAPI.yaml` | A server connects to a public AI/LLM API or reseller | Medium | Tables: `CommonSecurityLog`, `DeviceInfo`, `DeviceNetworkEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-14` | `AIA-14_ServerInternalRecon.yaml` | The server itself scans the internal network, enumerates the domain or sprays passwords | Medium | Tables: `CommonSecurityLog`, `DeviceInfo`, `DeviceNetworkEvents`, `DeviceProcessEvents`, `SecurityEvent`; Functions: `AIA_IdentityMap`, `AIA_NetRecon`; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-SCORE` | `AIA-SCORE_AgentScore.yaml` | A points total of recent AIA alerts per source address and per server (triage aid) | Medium (30 to 59) / High (60+) | Tables: `SecurityAlert`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
-| `AIA-SEQ` | `AIA-SEQ_HostSequence.yaml` | 3 or more different steps on one server within 60 min, at least one seen by the EDR | High | Tables: `CommonSecurityLog`, `DeviceEvents`, `DeviceFileCertificateInfo`, `DeviceFileEvents`, `DeviceInfo`, `DeviceNetworkEvents`, `DeviceProcessEvents`, `SecurityAlert`, `SecurityEvent`, `W3CIISLog`; Functions: `AIA_IdentityMap`, `AIA_NetRecon`, `AIA_SEQ_FileSteps`, `AIA_SEQ_FpSteps`, `AIA_SEQ_ImpairHost`, `AIA_SEQ_ProcSteps`, `AIA_SEQ_WebStepsAll`; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+**Rule ID** is the rule's family ID (the custom detail `AIA_ID`, which `AIA-06`, `AIA-SCORE` and the optional playbook
+use). **Alert title starts with** is the exact rule, as the alert shows it (custom detail `AIA_Rule` where it differs).
+
+| Rule ID | Alert title starts with | File | What it catches | Severity | Data it needs | Your status |
+|---|---|---|---|---|---|---|
+| `AIA-01` | `AIA-01` | `AIA-01_MarkerTokenUnderWebWorker.yaml` | A command under the web worker that echoes a marker token around its output | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-02` | `AIA-02` | `AIA-02_KillChainStagesUnderWebWorker.yaml` | One risky step (VERIFY, RECON, DOWNLOAD, PRIVESC, PERSIST, IMPAIR, key search) under the web worker | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-03` | `AIA-03a` | `AIA-03a_MachineKeyExtraction_Process.yaml` | KEY PROVEN: the web worker ran `aspnet_regiis.exe` with a decrypt switch | High | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-03w` | `AIA-03w` | `AIA-03w_MachineKeyExtraction_IIS.yaml` | A web request with inline code that reads the machineKey or config secrets, answered 200 | High if corroborated, else Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-03` | `AIA-03e` | `AIA-03e_MachineKeyExpression_Process.yaml` | KEY EXPRESSION: a PowerShell key-read expression under the web worker (page only) | High (page only) | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-04` | `AIA-04a` | `AIA-04a_WebWorkerWritesScriptPage.yaml` | The web worker (or its child) wrote a script page into a web root | Medium | Tables: `DeviceFileEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-04` | `AIA-04b` | `AIA-04b_DecodeIntoScriptPage.yaml` | A decode or write command under the web worker whose output is a script page in a web root | Medium | Tables: `DeviceProcessEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-05` | `AIA-05` | `AIA-05_HeaderOrParamWebShell.yaml` | Web requests that carry a command (in a parameter, base64 parameter or inline code) | High if corroborated, else Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-06` | `AIA-06` | `AIA-06_DefenceImpairmentAfterWebExploit.yaml` | Security tools tampered with within 30 min after another AIA alert on the same server | Medium | Tables: `DeviceEvents`, `DeviceFileCertificateInfo`, `DeviceProcessEvents`, `SecurityAlert`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-07` | `AIA-07` | `AIA-07_ExploitShapesAtAgentTempo.yaml` | Exploit-shaped requests from one source at machine speed, or .NET build enumeration | Medium | Tables: `CommonSecurityLog`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-08` | `AIA-08` | `AIA-08_ReachedCodeWithoutExecution.yaml` | Signs an exploit may have reached the site's code (compile without a child, antivirus hit in the worker, or exploit request then compile) | Medium | Tables: `DeviceEvents`, `DeviceFileEvents`, `DeviceProcessEvents`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-08w` | `AIA-08w` | `AIA-08w_InlineCodeReachedWeb.yaml` | Inline-code request answered 200 or 500 without command or secret content: a sign the server is still vulnerable | Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-09` | `AIA-09` | `AIA-09_SystematicProbingThenHit.yaml` | A fast sweep of many missing paths, then a 200 on an exploit-like path | Medium | Tables: `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-10` | `AIA-10` | `AIA-10_LLMEndpointProbing.yaml` | Requests for AI/LLM API paths against servers that host no LLM | Low | Tables: `CommonSecurityLog`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-11` / `AIA-11o` | `AIA-11` / `AIA-11o` | `AIA-11_KnownAgenticInfrastructure.yaml` | Traffic with addresses on the threat-intelligence lists (inbound = `AIA-11`, a server connecting out = `AIA-11o`) | Low (`AIA-11`) / Medium (`AIA-11o`) | Tables: `CommonSecurityLog`, `DeviceNetworkEvents`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config`, `AIA_TI`, `ARTEX_AI`, `NemesIIS_IOC` | |
+| `AIA-12` | `AIA-12` | `AIA-12_ServerTalksToLLMAPI.yaml` | A server connects to a public AI/LLM API or reseller | Medium | Tables: `CommonSecurityLog`, `DeviceInfo`, `DeviceNetworkEvents`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-14` | `AIA-14` | `AIA-14_ServerInternalRecon.yaml` | The server itself scans the internal network, enumerates the domain or sprays passwords | Medium | Tables: `CommonSecurityLog`, `DeviceInfo`, `DeviceNetworkEvents`, `DeviceProcessEvents`, `SecurityEvent`; Functions: `AIA_IdentityMap`, `AIA_NetRecon`; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-SCORE` | `AIA-SCORE` | `AIA-SCORE_AgentScore.yaml` | A points total of recent AIA alerts per source address and per server (triage aid) | Medium (30 to 59) / High (60+) | Tables: `SecurityAlert`, `W3CIISLog`; Functions: none; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
+| `AIA-SEQ` | `AIA-SEQ` | `AIA-SEQ_HostSequence.yaml` | 3 or more different steps on one server, at least one seen by the EDR; post-exploit steps within 60 min, and one may be a targeted probe of that server from up to 24 h earlier | High | Tables: `CommonSecurityLog`, `DeviceEvents`, `DeviceFileCertificateInfo`, `DeviceFileEvents`, `DeviceInfo`, `DeviceNetworkEvents`, `DeviceProcessEvents`, `SecurityAlert`, `SecurityEvent`, `W3CIISLog`; Functions: `AIA_IdentityMap`, `AIA_NetRecon`, `AIA_SEQ_FileSteps`, `AIA_SEQ_FpSteps`, `AIA_SEQ_ImpairHost`, `AIA_SEQ_ProcSteps`, `AIA_SEQ_WebStepsAll`; Watchlists: `AIA_Allowlist`, `AIA_AssetClass`, `AIA_Config` | |
 
 ### Defender XDR custom detections
 
@@ -258,13 +301,18 @@ bare key names), which never raise alerts.
 
 ### Names that don't match
 
-- The file `AIA-03b_MachineKeyExtraction_IIS.yaml` raises alert ID **`AIA-03w`** (the web view of `AIA-03`). It has
-  nothing to do with a "03b" in any other platform.
-- In Sentinel, `AIA-03a` (KEY PROVEN) and `AIA-03e` (KEY EXPRESSION) **both** raise alerts titled **`AIA-03`**. Tell
-  them apart by the rest of the title (`KEY PROVEN: aspnet_regiis` or `KEY EXPRESSION; page only`) or the `AIA_Rule` and
-  `KeyTier` custom details. In Defender the KEY EXPRESSION alert is titled **`AIA-03e`**.
-- In Sentinel, `AIA-04a` and `AIA-04b` both raise **`AIA-04`**; the `Step` custom detail says WRITE or DECODE. In
-  Defender they keep their own IDs, `AIA-04a` and `AIA-04b`.
+- **Renamed in v0.1.2-test:** the Sentinel file `AIA-03b_MachineKeyExtraction_IIS.yaml` is now
+  `AIA-03w_MachineKeyExtraction_IIS.yaml`, so the file name matches the alert it raises, **`AIA-03w`** (the web view of
+  `AIA-03`). The rule's fixed ID did not change, so a re-deploy or re-import updates the same rule: **do not delete the
+  deployed rule**. Only an old local file named `AIA-03b_...` can go. If you once created a separate copy by hand in the
+  portal (it has a different rule ID), disable that copy first, check the updated rule is running, then delete it. `AIA-03w` has nothing to do with a "03b" on any other platform.
+- **KEY PROVEN has two names.** In Sentinel its alerts are titled **`AIA-03a`**; in Defender (and the other platforms)
+  **`AIA-03`**. Both mean the same thing: the web worker ran `aspnet_regiis.exe` with a decrypt switch.
+- Since v0.1.2-test, Sentinel titles carry the exact rule (`AIA-03a`, `AIA-03e`, `AIA-04a`, `AIA-04b`), as Defender's
+  already did. Before that, Sentinel titled both key rules `AIA-03` and both page rules `AIA-04`; the family ID is still
+  in the `AIA_ID` custom detail, and `KeyTier` (PROVEN or EXPRESSION) and `Step` (WRITE or DECODE) still tell them
+  apart. If you route or search alerts by title, use the new titles: a filter on `AIA-03 ` (with the space) no longer
+  matches the Sentinel key alerts.
 - Sentinel's single `AIA-08` rule covers what Defender splits into **`AIA-08a`** (compile without a child) and
   **`AIA-08b`** (antivirus detection in the worker).
 - The Sentinel `AIA-11` rule raises either **`AIA-11`** (inbound or unclassified device, Low) or **`AIA-11o`** (a
@@ -282,7 +330,9 @@ where their version can see more or less.
 
 Schedules are from each rule's YAML (`queryFrequency` = how often it runs, `queryPeriod` = how far back it looks) or
 from the Defender section header. "NRT" means near-real-time (no schedule to set). Every Sentinel rule skips hosts listed as
-`Host` in `AIA_Allowlist`, and every Sentinel web rule skips source addresses listed as `IP` or `CIDR` there. Defender
+`Host` in `AIA_Allowlist`, and every Sentinel web rule skips source addresses listed as `IP` or `CIDR` there. While a
+pilot is set (the `Pilot` column, see the top of this guide), every Sentinel rule raises alerts only for the pilot
+servers. Defender
 cannot read that list for most rules: only its `AIA-01`, `AIA-02`, `AIA-04a`, `AIA-04b`, `AIA-14` and `AIA-SEQ`
 detections have host placeholders (`__aia_allow_host_n__`) that you type the allowlisted short names into; the others
 have no host exclusion.
@@ -291,7 +341,9 @@ have no host exclusion.
 on the server's process tree and in the IIS log for the source address around the alert time; preserve the IIS logs,
 any planted file and an EDR investigation package before anything is cleaned; then follow your incident process. In a
 pilot nothing is contained automatically. Containment is a person's decision: DEPLOY section 7 says a class A server is
-isolated only by a person once confirmed, and a class B server's isolation is decided with its service owner.
+isolated only by a person once confirmed, and a class B server's isolation is decided with its service owner. A server
+with the Role `hosting` never gets any automated action, in any mode: its alerts are worked by a person, like any
+other (section 2, "Roles").
 
 ### AIA-01: marker-token command under a web worker
 
@@ -327,7 +379,7 @@ isolated only by a person once confirmed, and a class B server's isolation is de
   possible key exposure until you know.
 - **Blind spots:** as `AIA-01`.
 
-### AIA-03 (KEY PROVEN): Sentinel file AIA-03a, Defender section AIA-03
+### AIA-03 (KEY PROVEN): Sentinel file and title AIA-03a, Defender section AIA-03
 
 - **Catches:** `aspnet_regiis.exe` started by the web worker (parent or grandparent) with `-pd`, `-pdf` or `-px`: the
   server decrypted or exported its protected configuration on the attacker's behalf.
@@ -343,7 +395,7 @@ isolated only by a person once confirmed, and a class B server's isolation is de
 - **Blind spots:** a key read inside the web worker that starts no program (the IIS view `AIA-03w` covers part of
   that).
 
-### AIA-03 (KEY EXPRESSION): Sentinel file AIA-03e, Defender section AIA-03e
+### AIA-03e (KEY EXPRESSION): Sentinel and Defender AIA-03e
 
 - **Catches:** a PowerShell command under the web worker containing a key-read expression, for example
   `GetSection("system.web/machineKey")`, `$obj.ValidationKey`, reflection on `MachineKeySection`, or
@@ -359,7 +411,7 @@ isolated only by a person once confirmed, and a class B server's isolation is de
   down what you checked.
 - **Blind spots:** as `AIA-03` KEY PROVEN.
 
-### AIA-03w: machineKey read through a web request (Sentinel file AIA-03b)
+### AIA-03w: machineKey read through a web request (Sentinel file AIA-03w, formerly AIA-03b)
 
 - **Catches:** a request whose URL carries inline page code (for example `End+Sub`, `#If+P=`, `HttpContext`) together
   with a secret word (`MachineKey`, `ValidationKey`, `ConnectionStrings`, `web.config` and similar), answered **200**.
@@ -382,30 +434,38 @@ isolated only by a person once confirmed, and a class B server's isolation is de
 - **Blind spots:** without the query string (`cs-uri-query`) in the IIS log it sees only code that is in the URL path; behind a load balancer the source address may
   be the balancer; the code markers match the NemesIIS payload family and may miss other families.
 
-### AIA-04: web worker wrote a script page (Sentinel file AIA-04a, Defender AIA-04a)
+### AIA-04a: web worker wrote a script page (Sentinel and Defender AIA-04a)
 
 - **Catches:** the web worker, its child, or a download tool started by the worker creating, changing or renaming an
   `.aspx`, `.ashx`, `.asmx`, `.php`, `.jsp`-type page under a web root (`inetpub`, `wwwroot`, `htdocs`, `webapps`,
-  `/var/www/` and the site roots you add). This is how web shells are planted.
+  `/var/www/` and the site roots you add: `WebRoot` rows in `AIA_Config` for Sentinel, the web-root placeholders for
+  Defender). This is how web shells are planted.
 - **Why it matters:** A planted page is the attacker's way back in. An agent writes one within seconds of first access, then sends it commands.
 - **Ignores:** `Temporary ASP.NET Files` and Tomcat's `work\Catalina` compile output; files outside web roots; the
-  content-management upload folders you put into the CMS-folder placeholders (a bounded folder path: a neighbouring
-  folder still alerts).
+  content-management upload folders you list (`CmsExclude` rows in `AIA_Config` for Sentinel, the CMS-folder
+  placeholders for Defender; a bounded folder path: a neighbouring folder still alerts).
 - **Data it needs:** NRT on `DeviceFileEvents` (both platforms).
 - **Severity:** Medium (High severity on class A or X). High only as part of `AIA-SEQ`.
 - **If it fires:** find the page and **preserve it** (copy and hash) before anyone removes it; check the IIS log for
   requests to that page afterwards.
-- **Blind spots:** web roots not covered by the defaults or your placeholders are silently missed; content systems that
-  legitimately save pages need a narrow folder exclusion (quickstart step 7).
+- **Cannot see:** pages uploaded by a **file-transfer service** (FTP, SFTP or WebDAV). Such a page is written by that
+  service, not by the web worker, so this rule can't see it being written. What that web shell does later **may** be caught,
+  if it matches a rule (for example `AIA-01`, `AIA-02`, `AIA-03e` or `AIA-SEQ`) and that rule's data is collected; neither
+  the upload nor its later use is guaranteed to be seen. The Sentinel pre-flight query
+  `aia_preflight_4_coverage.kql` lists the web servers where this applies.
+- **Blind spots:** web roots not covered by the defaults or your `WebRoot` rows (Defender: placeholders) are silently
+  missed; content systems that legitimately save pages need a narrow folder exclusion (quickstart step 9).
 
-### AIA-04: decode or write into a script page (Sentinel file AIA-04b, Defender AIA-04b)
+### AIA-04b: decode or write into a script page (Sentinel and Defender AIA-04b)
 
 - **Catches:** a command under the web worker whose **output destination** is a script page in a web root:
   `certutil -decode x.b64 C:\inetpub\wwwroot\shell.aspx`, a base64 decode, `echo ... > page.aspx`, `Set-Content`,
   `WriteAllBytes`. The `Step` detail says DECODE or WRITE.
 - **Why it matters:** Agents often send a web shell as base64 text and decode it into a page on the server, because that passes filters that look for page uploads.
 - **Ignores:** a page that is only named on the line (for example printed inside quotes), decoding *from* a page into
-  another file, and the approved deployment tools and staging folders you put in the placeholders.
+  another file, and approved deployments: in Sentinel, a command whose program (or its parent) is a `DeployTool` **and**
+  whose command line names a `DeployFolder` from `AIA_Config` (either one alone excludes nothing); in Defender, the
+  deployment placeholders. Your `WebRoot` rows count as web roots here too.
 - **Data it needs:** NRT on `DeviceProcessEvents` (both platforms).
 - **Severity:** Medium (High severity on class A or X). High only as part of `AIA-SEQ`.
 - **If it fires:** as `AIA-04a`; a DECODE into a page is the classic web-shell drop.
@@ -655,7 +715,9 @@ isolated only by a person once confirmed, and a class B server's isolation is de
 
 ## 5. What widens coverage
 
-- **IIS logs in Sentinel (`W3CIISLog`).** Without them `AIA-03w`, `AIA-05`, `AIA-08w` and `AIA-09` see nothing,
+- **IIS logs in Sentinel (`W3CIISLog`).** If the table doesn't exist in the workspace at all, rules that read it can fail
+  instead of returning nothing: leave those rules (`AIA-03w`, `AIA-05`, `AIA-08w`, `AIA-09`, `AIA-SEQ`) disabled until
+  the table exists and pre-flight 1 passes. If the table exists but holds no rows for a server, `AIA-03w`, `AIA-05`, `AIA-08w` and `AIA-09` see nothing for it,
   `AIA-07` and `AIA-10` see only what inspecting firewalls forward in `CommonSecurityLog`, and `AIA-SEQ` loses its web steps and FINGERPRINT, so an attack that runs only inside the web worker cannot reach it
   (sequences with enough endpoint, network or logon steps still can). Log the
   query string (`cs-uri-query`) and user agent; adding fields is a change for the server owner (quickstart step 2).
@@ -664,7 +726,7 @@ isolated only by a person once confirmed, and a class B server's isolation is de
   Windows logon logs as well as from the EDR.
 - **The threat-intelligence watchlists.** `AIA-11` / `AIA-11o` read `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`;
   each list that exists and returns rows contributes matches on its own, and a missing or empty one matches nothing. Build them on an analyst workstation with `analyzer/build_feed_lists.py`, excluding your own
-  public networks, and reuse lists that already exist instead of replacing them (quickstart step 3).
+  public networks, and reuse lists that already exist instead of replacing them (quickstart step 5).
 - **Defender `Device*` tables in Sentinel.** With the endpoint tables streamed into the workspace, the Sentinel rules
   watch the endpoint too and `AIA-SEQ` can join EDR steps with web steps from the same server. Connecting the Defender
   XDR connector is a separate change for its owners (quickstart step 2).
@@ -676,6 +738,13 @@ isolated only by a person once confirmed, and a class B server's isolation is de
 These read Sentinel tables. Run them in the **Log Analytics workspace → Logs** (always works), or in Defender
 **Advanced hunting** if your Sentinel workspace is onboarded to the unified Defender portal (the Sentinel tables are
 visible there; time picker "Set in query"). Run one block at a time; in Advanced hunting a blank line ends a query.
+
+The pack's pre-flight queries in [microsoft/sentinel/preflight/](../microsoft/sentinel/preflight/) do most of this
+for you: `aia_preflight_3_health.kql` shows, for each AIA rule, whether its latest run succeeded. To check one rule's
+logic in your own tenant without waiting for an attack, run its replay query from
+[microsoft/sentinel/replay/queries/](../microsoft/sentinel/replay/queries/): it runs the rule's exact logic over a few
+made-up events, changes nothing, and says in its header what it should return. The queries below are the manual
+versions.
 
 **M1: alerts from AIA rules in the last day.** Normal result: none.
 

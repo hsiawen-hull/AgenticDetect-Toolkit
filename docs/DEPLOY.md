@@ -172,6 +172,77 @@ taking one node of a load-balanced pool offline is routine.
      FortiEDR Device Name to the CMDB device for the sequence.
    - **Analyzer:** `assets.csv`.
 4. Re-check the classes every quarter, and whenever a server changes role.
+5. **Fill the `Role` column** (2026-12-13). A role is an overlay, not a class: the server keeps its one class and the
+   role changes what the pack does with it.
+
+   | Role | Put it on | What changes |
+   |---|---|---|
+   | `dc` | domain controllers | never counted as a network-recon source (DC replication) |
+   | `scanner` | your vulnerability scanners | never counted as a network-recon source |
+   | `management` | backup / monitoring / management servers (SCCM, Intune connectors) | never counted as a network-recon source |
+   | **`hosting`** (design decision 2026-12-13) | **student / shared web hosting servers**: any server where users upload and run their own code (student web space, course PHP sites, FTP-upload sites) | **alerts and paging only - no automated action of any kind**, in every mode and whatever the class: no IP block, no kill, no quarantine, no isolation. Detection and severity are unchanged |
+
+   **Student / shared hosting servers: Role `hosting`.** On these servers coursework that calls `shell_exec` looks exactly
+   like a web shell, and a compromised student account *is* a ready-made web shell, so an automatic block or isolation
+   would break teaching and cannot tell the attacker from the class. Give them their normal class (usually B) **and**
+   Role `hosting`. You still get every alert at its usual severity (a High still pages); a person decides what to do.
+   Role `hosting` stops only the pack's own automated actions; your EDR's own automation (for example Defender's automated
+   investigation and remediation, which can still quarantine files if the device group allows it) stays exactly as you set
+   it - change that in your own EDR settings if you want it off on student / shared servers.
+   Several roles on one row: separate them with `;` (`dc;hosting`); each role is compared whole, in any case (`non-hosting` is not hosting).
+   **Role vocabulary (fixed, design decision 2026-12-13):** `Role` is a `;`-separated list of values from a fixed list - `dc`, `scanner`, `management`, `hosting` - each compared whole, in any case. Role values must come from this list. Any other value is ignored and flagged by the pre-flight (e.g. `student hosting` is NOT hosting; write `hosting`). Where your
+   platform reads it:
+   - **Sentinel:** `AIA_AssetClass` column `Role` (the optional playbook reads it when it runs).
+   - **Defender:** device tag `AIA-Hosting-<class>` **plus** the device groups `AIA-Hosting-B` / `-C` / `-D` / `-E` (`microsoft/defender/README.md` §2).
+   - **CrowdStrike:** host group `AIA-Hosting` with its Detect-only prevention policy; Fusion excludes it
+     (`crowdstrike/falcon_custom_ioa.md`, `crowdstrike/fusion_workflows.md`); LogScale: `aia_asset_class.csv` column `role`.
+   - **FortiSIEM / FortiGate:** CMDB group `AIA-Hosting`, excluded from every block policy; never in `AIA-QZ-Dest`.
+   - **SentinelOne:** tag `AIA-Hosting-<class>` and the dynamic groups `AIA-Class-Hosting-B` … `-E` (`sentinelone/README.md` §2).
+   - **FortiEDR:** nothing to tag - hosting devices stay in their own Collector Group. While any hosting device exists, keep
+     the AIA actions off district-wide (`AIA-03` saved as Suspicious, Terminate unticked: `fortinet/fortiedr/README.md` §4).
+   - **Analyzer:** `assets.csv` column `Role`.
+
+### 3.1 Microsoft Sentinel: configure through watchlists, never edit a query (v0.1.2-test)
+
+Import the shipped Sentinel files **unedited** (`microsoft/sentinel/import/`, fixed rule IDs): a later re-import of a newer version
+updates the same rules and would overwrite any edit made inside a query. Everything a district sets lives in two
+watchlists instead, read every time a rule runs:
+
+| Watchlist | Key / column | Value (plain text: no regex, no escaping) | Read by |
+|---|---|---|---|
+| `AIA_AssetClass` | column `Pilot` | `yes` on the rows of the pilot servers (put Host **and** IP on the same row; a row with only an IP is ignored as a pilot row); blank elsewhere | every rule |
+| `AIA_Config` | `WebRoot` | a site root outside inetpub / wwwroot / htdocs / webapps / /var/www, full path (`D:\Sites`) | AIA-04a, AIA-04b, AIA-SEQ |
+| `AIA_Config` | `CmsExclude` | a CMS upload / page folder, full path (`C:\inetpub\wwwroot\portal\uploads`) | AIA-04a, AIA-SEQ |
+| `AIA_Config` | `DeployTool` | an approved deployment program (`msdeploy.exe`; a full path is reduced to its file name) | AIA-04b, AIA-SEQ |
+| `AIA_Config` | `DeployFolder` | a release staging folder named on the deployment command line (`D:\Release`) | AIA-04b, AIA-SEQ |
+| `AIA_Config` | `InternalNet` | an internal range beyond 10/8, 172.16/12, 192.168/16 (`100.64.0.0/10`) | AIA-14, AIA-SEQ |
+
+- **One row per value**; a key may repeat. An empty value means "none" - it never excludes or includes everything. A
+  folder (`WebRoot`, `CmsExclude`, `DeployFolder`) must name at least one real directory below a drive or a share
+  (`C:\Sites`, `\\server\share\web`): a drive root (`C:\`), a share root (`\\server\share`), wildcards (`*`, `?`), `..` and
+  relative names are ignored. `DeployFolder` matches the folder path followed by `\` on the command line (`/` works too). **DeployTool and DeployFolder
+  work as a pair:** a command is excluded only when the process or its parent is a configured `DeployTool` AND a configured
+  `DeployFolder` is on its command line. With no `DeployTool` configured, `DeployFolder` excludes nothing (and a tool with no
+  folder excludes nothing): a decode that merely names the release folder as a junk argument still alerts.
+- **Pilot:** while any `AIA_AssetClass` row says `Pilot = yes`, every Sentinel rule raises alerts only for those servers;
+  the rules still look at every server's data (a scan that touches three servers is still recognised as a broad scan).
+  Remove the `yes` values to go wide - no re-import. A pilot row must name a **Host**: a `Pilot = yes` row with only an
+  IP is ignored, and if every pilot row is IP-only the pilot is off and every server alerts (never none). While a pilot
+  is active, `AIA-SCORE` raises a score only when the alerts behind it target a pilot server.
+- During a pilot, AIA-06 and AIA-SCORE are built from `SecurityAlert`, which then holds only the pilot servers'
+  alerts, so scores and the multi-alert view can read lower than in a full deployment. That is expected: a pilot is
+  watch-only and nothing acts on it. Pilot rows need a Host: IP-only `Pilot = yes` rows are ignored, and if they are the
+  only pilot rows the pilot is off and everything alerts (fail-open, never silent); the pre-flight query
+  `microsoft/sentinel/preflight/aia_preflight_2_watchlists.kql` flags IP-only Pilot rows (WARN). **Defender** cannot read watchlists: its pilot stays the device
+  group / `DeviceName` scope of each rule instance and its site values stay placeholders in the query
+  (`microsoft/defender/README.md`); keep the two in step by hand.
+- **Blind spot (2026-12-13):** A page uploaded by a file-transfer service (FTP / SFTP / WebDAV) is written by that service, not the web worker, so AIA-04a cannot see a web shell dropped that way at write time; its later activity may be caught if it matches a rule (AIA-01 / 02 / 03e / SEQ) and that rule's data is collected, but nothing guarantees it - pre-flight 4 (`microsoft/sentinel/preflight/aia_preflight_4_coverage.kql`) lists the web servers where this applies.
+- After a watchlist upload, wait a few minutes before you judge a rule (a new watchlist can return no rows briefly).
+- **Check it in your own tenant:** `sentinel/replay/queries/<rule>_replay.kql` runs a rule's exact logic, read-only, over
+  synthetic events with your real watchlists and says in its header what it should return.
+- Every Sentinel alert title starts with the exact rule (`AIA-04a`, `AIA-04b`, `AIA-03a`, `AIA-03e`, `AIA-03w` ...), the
+  rule description is a short analyst text (what it catches, severity, first step), and the custom detail `AIA_Version`
+  says which pack version raised it (`v0.1.2-test`).
 
 ## 4. What happens on a detection: the response matrix
 
@@ -243,6 +314,7 @@ need endpoint evidence.
 | **C** | **isolate automatically** + block IP + collect investigation package | block IP, notify; inline prevention only | daily review |
 | **D** | **isolate automatically** + block IP | block IP, notify; inline prevention only | daily review |
 | **E** | **isolate automatically** | notify; inline prevention only | daily review |
+| **Role `hosting`** (any class, 2026-12-13) | **alert and page only**: nothing automatic | notify / page as its class; no IP block, none of the pack's inline blocking | as its class |
 
 **What triggers isolation now:** only `AIA-SEQ` (three different steps on one server: the risky steps within 60
 minutes, a *fingerprint* of that server - targeted probing only - up to 24 hours before them counting as one step; at least one risky step seen by
@@ -407,10 +479,11 @@ extra rule copies.
   - an MDR provider's scanner;
   - routine cloud scanners probing every server.
 - Add exclusions for known-good activity:
-  - CMS or deployment tools writing `.aspx`/`.php` pages. On Defender, Sentinel, SentinelOne and FortiEDR the CMS
-    placeholder (`__AIA_EXCLUDE_CMS_FOLDER_n__`) takes the **full path of the folder** (2026-12-13: only paths under that
-    folder are excluded - not a neighbouring `uploads2`, not the same folder name in another site). Test one page write
-    in the intended folder (no alert) and one in a neighbouring folder (alert) before you leave Audit;
+  - CMS or deployment tools writing `.aspx`/`.php` pages. On Defender, SentinelOne and FortiEDR the CMS placeholder
+    (`__AIA_EXCLUDE_CMS_FOLDER_n__`) takes the **full path of the folder**; on Sentinel (v0.1.2-test) the same path is an
+    `AIA_Config` row `CmsExclude` (section 3.1). Only paths under that folder are excluded - not a neighbouring `uploads2`,
+    not the same folder name in another site. Test one page write in the intended folder (no alert) and one in a
+    neighbouring folder (alert) before you leave Audit;
   - a backup agent reading `web.config`;
   - approved applications calling AI APIs.
 - **Network recon (`AIA-14`, 2026-12-13):** during Audit, list every server that `AIA-14` names. Backup, monitoring,
