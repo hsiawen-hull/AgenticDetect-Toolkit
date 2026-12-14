@@ -8,15 +8,17 @@ to what the server is.
 
 **What "AIA" means.** Every rule in this toolkit has an ID starting with **AIA**, short for **AI-agent attack**: an intrusion carried out by an AI agent (an LLM-driven attack tool) rather than a person typing commands. AIA-01, AIA-03 and so on are the individual rules; AIA-SEQ is the rule that joins their steps into one attack chain.
 
-> **Status: test release v0.1.1-test (2026-12-13).** Rules, the analyzer and the synthetic test lab are
-> published for testing. **Move into testing before going live:** run everything in a lab, a non-production
+> **Status: test release v0.1.2-test (2026-12-14).** Rules, the analyzer and the synthetic test lab are
+> published for testing. New in this release: easier, safer loading. Sentinel rules deploy **disabled** with one
+> button and are configured through watchlists (no query edits); CrowdStrike and SentinelOne get loaders that create
+> rules disabled or as drafts, dry run first ([CHANGELOG](CHANGELOG.md)). **Move into testing before going live:** run everything in a lab, a non-production
 > environment, or a **production pilot in Audit mode** (watch-only, a small pilot group, every automated action off;
 > see [docs/PRODUCTION-PILOT.md](docs/PRODUCTION-PILOT.md)). Turn on blocking, kill, quarantine or isolation only after
 > you have validated it in your own environment. Testing feedback is welcome
 > ([how to help](#testing-feedback)).
 
 
-> **Linux web servers: keep them out of automated response for now.** v0.1.0-test is built for Windows/IIS. On Linux
+> **Linux web servers: keep them out of automated response for now.** This release is built for Windows/IIS. On Linux
 > web servers (PHP-FPM, Tomcat) some rules also fire on normal activity: WordPress plugin and theme updates, template
 > caches and CI tools such as Jenkins. In Contain-light and Full mode, CrowdStrike's `AIA-04d` page-write **Block** could block a
 > WordPress update. Until the Linux rules ship, **don't enable any AIA automated action for a scope that contains
@@ -27,10 +29,10 @@ to what the server is.
 
 | Vendor | Products | Folder |
 |---|---|---|
-| Microsoft | Defender XDR, Sentinel | [microsoft/](microsoft/) · [quickstart](microsoft/QUICKSTART.md) |
-| CrowdStrike | Falcon custom IOA, Fusion, LogScale | [crowdstrike/](crowdstrike/) · [quickstart](crowdstrike/QUICKSTART.md) |
+| Microsoft | Defender XDR, Sentinel | [microsoft/](microsoft/) · [quickstart](microsoft/QUICKSTART.md) · [Sentinel deploy kit](microsoft/sentinel/deploy/README.md) · [pre-flight checks](microsoft/sentinel/preflight/) |
+| CrowdStrike | Falcon custom IOA, Fusion, LogScale | [crowdstrike/](crowdstrike/) · [quickstart](crowdstrike/QUICKSTART.md) · [import loader](crowdstrike/import/README.md) |
 | Fortinet | FortiEDR, FortiSIEM, FortiGate | [fortinet/](fortinet/) · [quickstart](fortinet/QUICKSTART.md) |
-| SentinelOne | Singularity (STAR rules) | [sentinelone/](sentinelone/) · [quickstart](sentinelone/QUICKSTART.md) |
+| SentinelOne | Singularity (STAR rules) | [sentinelone/](sentinelone/) · [quickstart](sentinelone/QUICKSTART.md) · [import loader](sentinelone/import/README.md) |
 | Any SIEM | Sigma rules | [sigma/](sigma/) |
 | No SIEM | Python analyzer for raw IIS and firewall logs | [analyzer/](analyzer/) |
 
@@ -53,13 +55,17 @@ stages of an intrusion:
 
 **Response is tiered** by asset class and confidence (thresholds to validate in your own environment):
 
-- **One or two steps:** page an analyst and block the single validated attacker address; hosts are never isolated at
-  this level.
+- **One or two steps:** alert an analyst and, where the response matrix allows it, block the single validated attacker
+  address; hosts are never isolated at this level. Whether anything is blocked depends on mode (Audit never blocks),
+  asset class (class E never gets an automated block), the evidence and the platform: see
+  [docs/RESPONSE-MATRIX.md](docs/RESPONSE-MATRIX.md).
 - **Three distinct steps on one host (at least one seen by the EDR), or key extraction:** high priority. Lower-impact systems can be contained
   automatically; identity and critical servers are never isolated
   automatically; a person decides.
 - **Every platform starts in Audit mode.** Actions are enabled only after each site has validated detections in
-  Audit mode (the analyzer only recommends, never acts). Blocks expire, every action can be undone, and nothing
+  Audit mode (the analyzer only recommends, never acts). Blocks expire, with two exceptions: class A
+  holds stay until a person releases them, and the optional FortiSIEM address-group block (classes B-D) has no verified
+  automatic expiry, so test a manual release before enabling it. Every action can be undone, and nothing
   deletes data.
 
 **The SIEM is the focal point.** EDR and web-server logs flow into it, because the host kill chain is only fully
@@ -120,8 +126,9 @@ No rule text is copied from these projects.
 
 ## Roadmap
 
-- **v0.1.0-test and v0.1.1-test (published):** Microsoft web stack, all platforms above, the synthetic [test lab](testlab/) and
-  the [deployment guide](docs/DEPLOY.md), for testing.
+- **v0.1.0-test, v0.1.1-test and v0.1.2-test (published):** Microsoft web stack, all platforms above, the synthetic
+  [test lab](testlab/) and the [deployment guide](docs/DEPLOY.md), for testing. v0.1.2-test adds the Sentinel deploy
+  kit and pre-flight checks, and the CrowdStrike and SentinelOne import loaders.
 - **Next:** fixes from testing feedback.
 - **In progress:** Linux, Apache and Nginx, PHP and WordPress, and Tomcat. These need their own key-theft steps (such
   as `wp-config.php`, `.env` and SSH keys), log parsers and Linux EDR rules.
