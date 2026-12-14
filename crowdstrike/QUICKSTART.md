@@ -158,7 +158,7 @@ and management servers, and how to tie a server's IIS logs to its Falcon events.
 | `aia_netrecon_exclusions.csv` | `host,reason` | Delete the example rows. Add scanners, monitoring, backup and management servers (name or address) | `AIA-14`, and `AIA-SEQ` through it |
 | `aia_block_exclusions.csv` | `cidr,reason` | Delete the example rows. Your proxies, load balancers, own public ranges, scanners, partners | Only the blocking logic (`ATTACKERIP`), which the pilot doesn't use. Fill it before anything can block |
 | `aia_released.csv` | `ip,watermark_ms,released_by,why` | Upload **as shipped**: keep the `0.0.0.0` marker row (without it every block check fails closed) | Only the blocking logic |
-| `aia_agentic_infra.csv` | `ip,source,added` | Header only. Fill it from published feeds only, citing the source | `AIA-11`, outside this quickstart |
+| `aia_agentic_infra.csv` | `ip,source,added` | Header only. Build it from the published ARTEX and NemesIIS feeds with [analyzer/build_feed_lists.py](../analyzer/build_feed_lists.py), passing `--exclude` with a file of your own public networks | `AIA-11`, outside this quickstart |
 
 Falcon's own `aid_master_main.csv` (used for the full host name) is not one of yours: don't upload or edit it.
 
