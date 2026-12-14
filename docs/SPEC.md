@@ -647,6 +647,23 @@ asset class (e.g. tag `AIA-High`, `AIA-ClassB`).
 | SentinelOne | the agent's own policy (not changed by the pack) | STAR rules: Network Quarantine on the C/D/E copies of `AIA-03` (single event) and `AIA-SEQ-c1/c2/c3` (correlation, storyline, 60 min), Full; scheduled `AIA-SEQ-ep/sl` (any 3 of 9) alert only; never Treat as Threat | Settings → Notifications (site / account) | Event Search / PowerQuery | ranked dynamic groups (tags `AIA-Class-*`) |
 | Open source | — | analyzer emits a block list (plain IPs, EDL-compatible) | report + block-list file (no SIEM to notify from) | Sigma + `analyzer/aia_analyze.py` on raw IIS/firewall exports | CSV |
 
+**Platform authoring limits (2026-12-13), part of each platform's implementation:**
+- **Microsoft Sentinel:** an analytics-rule query is at most **10,000 characters** (portal and ARM / API alike). Every
+  shipped rule query fits as shipped (comments live in the YAML header, never in `query:`); `AIA-SEQ` and `AIA-14`
+  call **saved workspace functions** (`microsoft/sentinel/functions/`, deployed before the rules; bodies also held to
+  10,000 characters [ASSUMPTION: no documented limit of their own]). A scheduled rule sees only data inside its
+  `queryPeriod`, functions included: every look-back of the rule and its functions stays inside it, and the
+  host-identity map reads DeviceInfo over exactly that period (`AIA_IdentityMap(idwindow)`: AIA-SEQ 26 h, AIA-14 2 h).
+  The split does not change the semantics (per-host sliding 60 min, FINGERPRINT targeted and <= 24 h before the first
+  post-exploit step, NETRECON, KEY tiers, rolling de-dup, the `WindowIngested` slice, 26-h query period). Test lab S15
+  enforces all of it.
+- **AIA-04a CMS-folder exclusion (`__AIA_EXCLUDE_CMS_FOLDER_n__`, Defender / Sentinel / SentinelOne / FortiEDR):** a
+  **bounded folder prefix** - the full folder path plus a separator; only paths under that folder are excluded (never
+  a neighbouring `uploads2`, never the folder name elsewhere). KQL normalises `/` to `\` and trims trailing
+  separators; SentinelOne (`starts_with`) and FortiEDR (prefix wildcard) take the Windows path as written. Lab:
+  `atk82`, `bn56`.
+- SentinelOne (regex <= 1,000 bytes, correlation sub-query <= 8,192 characters) and FortiEDR (no regex) limits: S12.
+
 **Platform notes:**
 - **Defender XDR** has no web-log table: AIA-03w, the web form of AIA-05, AIA-07, AIA-08w, AIA-09, AIA-10 and the
   tempo booster live in Sentinel, LogScale, FortiSIEM, Sigma and the analyzer.

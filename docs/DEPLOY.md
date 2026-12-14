@@ -2,7 +2,7 @@
 
 **For:** district IT, security and on-call staff.
 **From:** CCC Security Center.
-**Status:** first test release (v0.1.0-test). Every rule ships in **Audit** mode and acts on nothing until you promote it.
+**Status:** test release (v0.1.1-test). Every rule ships in **Audit** mode and acts on nothing until you promote it.
 
 > **Production safety: new controls only.** Every rollout step in this guide adds **new** AIA rules and controls. Where a
 > step says to put a control in Audit, Detect, Monitor, Pass or Simulation, it means the new AIA control, never your
@@ -48,13 +48,24 @@ An **agent score** per source and per host adds them up for triage. The full cat
 | You have | Deploy | Folder |
 |---|---|---|
 | Microsoft Defender for Endpoint / Defender XDR | custom detections + device groups | `microsoft/defender/` |
-| Microsoft Sentinel | analytics rules + watchlists + automation rules | `microsoft/sentinel/` |
+| Microsoft Sentinel | saved workspace functions (deploy **first**, 2026-12-13) + analytics rules + watchlists + automation rules | `microsoft/sentinel/` |
 | CrowdStrike Falcon (Insight, Fusion; LogScale / NG-SIEM optional) | custom IOA rule groups + Fusion workflows + LogScale queries | `crowdstrike/` |
 | FortiSIEM (+ FortiGate) | rules + CMDB groups + notification policies + FortiGate remediation | `fortinet/fortisiem/` |
 | SentinelOne Singularity (Complete; Scheduled Detections on) | STAR single-event, correlation and scheduled PowerQuery rules + ranked dynamic groups (2026-12-13) | `sentinelone/` |
 | FortiEDR (Threat Hunting add-on) | scheduled Threat Hunting queries + one Collector Group / playbook per class; the sequence runs in FortiSIEM (2026-12-13) | `fortinet/fortiedr/` (+ `fortinet/fortisiem/`) |
 | Another SIEM | Sigma rules, converted with sigma-cli for your backend | `sigma/` |
 | No SIEM / no EDR (IIS + firewall logs only) | the raw-log analyzer, run on exported logs | `analyzer/` |
+
+> **Microsoft Sentinel: functions first, then rules (2026-12-13).** Sentinel accepts at most **10,000 characters** of
+> analytics-rule query (the portal and the ARM / API route alike). Every shipped rule query now fits as it is (comments
+> moved to the YAML header; nothing to strip by hand). `AIA-SEQ` and `AIA-14` were far longer, so they call **seven saved
+> workspace functions** (`microsoft/sentinel/functions/`): save each in **Logs > Save as function** (or deploy them as
+> `savedSearches` with a `functionAlias`) **before** you create the two rules, in the order `microsoft/sentinel/README.md` §4 gives;
+> a rule that names a missing function fails validation. A scheduled rule only sees data inside its query period, so the
+> host-identity map reads DeviceInfo over that period (AIA-SEQ 26 hours, AIA-14 2 hours): **put every web server's full
+> name in the `AIA_AssetClass` watchlist** so its web steps never depend on that window. Details: `microsoft/sentinel/README.md` §4b.
+> A watchlist you just created or re-uploaded can return no rows for a few minutes: the rules read its columns through
+> `column_ifexists()` and fall back (unlisted = class B, nothing allowlisted, Mode = Audit) instead of failing.
 
 **Log sources.** The more of these you have, the more of the pack works:
 - **Endpoint telemetry from web servers** (process, file, network). This matters most: it's the only data fast enough
@@ -387,7 +398,7 @@ extra rule copies.
   - **Falcon:** the AIA IOA rule groups in their `-Detect` copy.
   - **FortiGate:** the AIA signatures only in a **new** test sensor on a lab or isolated test policy, action **Monitor**
     with logging, no quarantine. Applying a sensor to a policy replaces the one already there, so never apply the AIA
-    sensor to a production policy during Audit (see [PRODUCTION-PILOT.md](PRODUCTION-PILOT.md)).
+    sensor to a production policy during Audit (see PRODUCTION-PILOT.md).
 
   Switch the new AIA controls to block only when you promote, after DEPLOY's action and rollback tests.
 - Each week, count alerts per rule and per asset class, and look at every High.
@@ -396,7 +407,10 @@ extra rule copies.
   - an MDR provider's scanner;
   - routine cloud scanners probing every server.
 - Add exclusions for known-good activity:
-  - CMS or deployment tools writing `.aspx`/`.php` pages;
+  - CMS or deployment tools writing `.aspx`/`.php` pages. On Defender, Sentinel, SentinelOne and FortiEDR the CMS
+    placeholder (`__AIA_EXCLUDE_CMS_FOLDER_n__`) takes the **full path of the folder** (2026-12-13: only paths under that
+    folder are excluded - not a neighbouring `uploads2`, not the same folder name in another site). Test one page write
+    in the intended folder (no alert) and one in a neighbouring folder (alert) before you leave Audit;
   - a backup agent reading `web.config`;
   - approved applications calling AI APIs.
 - **Network recon (`AIA-14`, 2026-12-13):** during Audit, list every server that `AIA-14` names. Backup, monitoring,
