@@ -3,6 +3,88 @@
 ## Unreleased
 - Non-Microsoft web stacks (Linux, Apache and Nginx, PHP and WordPress, Tomcat): in progress.
 
+## 0.1.2-test - 2026-12-14
+
+"Easy import" release. Still a **test release**: the same "move into testing before going live" rules apply, and
+everything still ships in **Audit** mode with every automated action off.
+
+**Microsoft Sentinel: import first, configure through watchlists.**
+- **No more query edits.** The Sentinel rules and saved functions now read your site's values from the `AIA_Config`
+  watchlist: `WebRoot` (extra site roots), `CmsExclude` (content-system folders), `DeployTool` + `DeployFolder`
+  (approved deployments, only as a pair) and `InternalNet` (extra internal ranges). Write them as plain full paths or
+  ranges: no regular expressions, no escaping. A value that names no real folder (a drive root, a share root, a
+  wildcard, `..`) is ignored, never read as "everything". The `__AIA_..._n__` placeholders are gone from every
+  Sentinel rule and function.
+- **Pilot column.** `AIA_AssetClass` has a new `Pilot` column. While at least one `Pilot = yes` row has a `Host`, every
+  Sentinel rule raises alerts only for those servers, while still reading every server's data. IP-only pilot rows are
+  ignored: **if no `yes` row has a Host, there is no filter and every rule alerts for every server.** Pre-flight 2 lists
+  the active pilot servers. No pilot filter line to add by hand any more, and no re-import to widen the pilot.
+- **Exact rule IDs in alert titles.** Sentinel titles now start with the exact rule: `AIA-03a`, `AIA-03e`, `AIA-04a`,
+  `AIA-04b` (they used to say `AIA-03` or `AIA-04`). The family ID stays in the `AIA_ID` custom detail. Update any
+  alert filter or route that matched the old titles.
+- **Analyst descriptions.** Every rule's description is now a few plain sentences: what it catches, how severe it is,
+  and the first step. Every alert carries the custom detail `AIA_Version`.
+- **Replay queries** (`microsoft/sentinel/replay/queries/`): one per rule. Each runs the rule's exact logic over a few
+  made-up events with your real watchlists, read-only, and its header says what it should return. An optional
+  in-tenant check of each rule.
+- **Deploy kit** (`microsoft/sentinel/deploy/`): **Deploy to Azure** buttons and matching `az` CLI commands, pinned
+  to this release's tag. Stage 1 creates the seven saved functions and the five starter rules; stage 2 adds the other
+  14 rules later. Every rule arrives **disabled**. Options that overwrite are named for it. Placeholder watchlists and the stage-2 rules
+  are **off** by default. Stage 1's `deployRules` and `deployFunctions_ReplacesExisting` are **on** by default, because
+  a first deployment needs them: **re-deploying stage 1 with the defaults writes the five starter rules back disabled
+  (replacing local edits) and replaces the saved functions, which changes every enabled rule that calls them at once.**
+  To re-deploy safely, set both to false.
+- **Pre-flight queries** (`microsoft/sentinel/preflight/`): four read-only checks that answer OK / WARN / FAIL with a
+  plain fix: data sources per rule, watchlists and their values, rule health, and coverage gaps.
+- **Web-root finder** (`aia_find_webroots.kql`, and `aia_find_webroots_defender.kql` for Defender without Sentinel):
+  suggests `WebRoot` rows per server from evidence, and says "NO EVIDENCE FOUND" for a server it can't judge.
+- **Re-deploying or re-importing disables rules.** Rule IDs are fixed, so a re-deploy or re-import updates the same
+  rule and writes it back as **disabled**, replacing local edits. Rules you left out of a re-deploy (their option set to false) are
+  untouched. Your pilot scope and site values live in the watchlists and survive as long as
+  `createPlaceholderWatchlists_OverwritesExisting` stays false. After a re-deploy that did write rules, check the
+  watchlist rows, the pilot scope (pre-flight 2), each rule's settings and any automation, then enable again what was
+  enabled.
+- **Renamed:** the Sentinel file `AIA-03b_MachineKeyExtraction_IIS.yaml` is now `AIA-03w_MachineKeyExtraction_IIS.yaml`
+  (it always raised `AIA-03w`). Same fixed rule ID, so a re-import updates the same rule (don't delete the deployed rule). Only an old local
+  `AIA-03b_...` file can go; a separate hand-made portal copy (different rule ID) is disabled first, then deleted.
+- **Defender XDR is unchanged:** its custom detections can't be imported or read watchlists, so they keep their
+  placeholders and their device-group or `DeviceName` pilot scope. `microsoft/defender/README.md` describes creating
+  them by hand.
+
+**CrowdStrike and SentinelOne: import loaders.**
+- **CrowdStrike** (`crowdstrike/import/`): the custom IOA rules as one rule group (Terraform or the
+  `falcon_loader.py` loader), and the LogScale starter alerts and saved searches as a package. **SentinelOne**
+  (`sentinelone/import/`): the STAR rules as API bodies and the `s1_loader.py` loader.
+- **Safety model:** a dry run is the default (nothing is sent until you add `--apply`). Everything is created
+  **disabled** (Falcon) or as **Draft** (SentinelOne), detect or alert only: Falcon rules use the Detect action only,
+  and SentinelOne rules have Treat as Threat and Network Quarantine off. The loaders **never** attach a rule group to a
+  prevention policy and **never** enable a rule; you do that by hand, one rule at a time.
+- **Creation record:** each loader keeps a local, owner-only record of exactly what it created, and only ever lists,
+  disables or deletes objects in that record that still read back unchanged. Keep the record. Each loader's README
+  lists the field shapes still to be confirmed on a first run, and the accepted residual risks (for example, run the
+  loader from one place at a time).
+
+**All platforms.**
+- **Role `hosting`.** New Role value for shared or student web servers where users upload and run their own code:
+  **alert only, never any automated action** on any platform, in any mode, whatever the class. Alerts and severity
+  are unchanged. The Role vocabulary is now fixed: `dc`, `scanner`, `management`, `hosting` (several separated by `;`,
+  any letter case); any other value is ignored and flagged by the Sentinel pre-flight. The role stops this pack's own
+  automated actions only: each platform's own protection (Defender automated investigation, FortiEDR prevention,
+  Falcon prevention policies, SentinelOne policy) stays exactly as you set it. **Known limits in this test release:**
+  - LogScale doesn't automatically block any IPv6 address, or any source whose target has an IPv6 address (alert
+    only), because LogScale can't reliably match two spellings of the same IPv6 address.
+  - FortiEDR can't limit the pack's actions per device, so while any hosting server exists the pack's FortiEDR
+    queries don't trigger playbooks; their alerts reach you through FortiSIEM (test that path first).
+  - A hosting server is recognised by its inventory names and addresses; a name the inventory doesn't know is
+    matched through the server's address. Keep every name and address of a hosting server in `AIA_AssetClass`.
+  - The hosting rules have been tested in the lab only, not yet in a live tenant.
+- **File-transfer coverage check.** A page uploaded by FTP, SFTP or WebDAV is written by that service, not the web
+  worker, so `AIA-04a` can't see it being written (its later activity may be caught if it matches a rule and that rule's data is collected; not guaranteed). Sentinel
+  pre-flight 4 lists the web servers where this applies, and the rules guide names the blind spot.
+- **Guides:** the Microsoft quickstart now follows the import-first path; the rules guide covers the exact titles, the
+  Pilot column, the `hosting` role and the file-transfer blind spot; the CrowdStrike and SentinelOne quickstarts point
+  at the loaders.
+
 ## 0.1.1-test - 2026-12-13
 
 Fix release for the Microsoft Sentinel content, plus guides. Still a **test release**: the same "move into testing
