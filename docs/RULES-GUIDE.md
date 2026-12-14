@@ -1,4 +1,4 @@
-# Rules guide: what each Microsoft rule means
+# Catching AI-Agent Intrusions: The AgenticDetect Detection Rules Explained
 
 **Project:** [AgenticDetect-Toolkit on GitHub](https://github.com/hsiawen-hull/AgenticDetect-Toolkit)
 (https://github.com/hsiawen-hull/AgenticDetect-Toolkit), test release v0.1.1-test.

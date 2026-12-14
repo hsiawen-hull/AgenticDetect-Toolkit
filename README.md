@@ -68,7 +68,7 @@ effective workflow: what to onboard, where it flows, where alerts land and who a
 [Fortinet](fortinet/README.md#the-effective-workflow) · [SentinelOne](sentinelone/README.md#the-effective-workflow)).
 
 Details: [specification](docs/SPEC.md) · [kill chain](docs/KILL-CHAIN.md) ·
-[response matrix](docs/RESPONSE-MATRIX.md) · [what each rule means](docs/RULES-GUIDE.md) · [deployment guide](docs/DEPLOY.md) ·
+[response matrix](docs/RESPONSE-MATRIX.md) · [Catching AI-Agent Intrusions: the rules explained](docs/RULES-GUIDE.md) ([PDF](docs/RULES-GUIDE.pdf)) · [deployment guide](docs/DEPLOY.md) ·
 [tuning with an AI agent](docs/TUNING-WITH-AN-AGENT.md) ·
 [testing without a test environment](docs/PRODUCTION-PILOT.md)
 
