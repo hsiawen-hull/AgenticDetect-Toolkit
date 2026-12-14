@@ -3,7 +3,7 @@
 A plain, step-by-step start for defenders running SentinelOne Singularity (STAR rules, Deep Visibility / Event Search,
 PowerQuery). It assumes no test environment: it is written to be safe in production because **nothing is allowed to
 act** and every step only adds. For the full detail, see [README.md](README.md), [aia_star_rules.md](aia_star_rules.md),
-[docs/DEPLOY.md](../docs/DEPLOY.md) and [docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md).
+[docs/DEPLOY.md](../docs/DEPLOY.md) and [docs/PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md). Rule IDs start with **AIA**, short for **AI-agent attack** (an intrusion run by an AI agent rather than a person).
 
 > **The one rule: don't break anything.** You only **add** a few STAR rules that raise alerts. Never change an existing
 > agent policy, group, tag, exclusion, notification setting, syslog integration or automation, never move an endpoint
