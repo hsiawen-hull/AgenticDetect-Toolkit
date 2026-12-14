@@ -57,3 +57,9 @@ def detect(tables, ctx):
             conf, src, stem[:60], len(g["t"]), g["cmd"], g["b64"], g["inline"], tempo, n), src_ip=src,
             target_ip=sorted(g["sip"]), first_ts=S.iso(min(g["t"])), confidence=conf, attacker_ip=src, via="web"))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

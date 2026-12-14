@@ -1,0 +1,33 @@
+# Synthetic scenario (review 2026-12-13 of the Role hosting cap, finding 2). A Role hosting server (stuweb98, class B)
+# connects OUT to listed agentic infrastructure (a download cradle run by a student's code or an intruder): AIA-11o Medium.
+# Blocking the listed remote address cuts the hosting server's own traffic, so for a hosting SOURCE the rule is alert
+# only on every platform (LogScale 11o source check, Sentinel playbook targets = the source server, FortiSIEM [D] policy
+# exclusion, analyzer targets). The pre-review LogScale 11o never checked the source server's role and would block.
+id: atk98_hosting_server_outbound_11o
+kind: attack
+title: 'Role hosting server connects out to listed infrastructure (AIA-11o) - alert only, the remote is not blocked'
+provenance:
+  - 'review 2026-12-13 (hosting cap, outbound direction); generalised, no case data'
+seed: 9898
+domain: corp.example.org
+assets:
+  - {host: stuweb98, ip: 192.0.2.188, site: students98.example.org, class: B, role: iis, os: WindowsServer2019, inventory_role: hosting}
+actors:
+  listed: 203.0.113.198
+ioc: [203.0.113.198]
+events:
+  - {t: 0, type: network_conn, host: stuweb98, image: powershell.exe, dst: listed, dst_port: 443, remote_host: 'cdn.listed98.example.net', repeat: 3, every: 20}
+expected:
+  aia:
+    - {id: AIA-11o, confidence: Medium, via: [fw]}
+  # Role hosting = alert only: every automated action is forbidden on every platform, in every mode (S17)
+  forbid_actions: [isolate, quarantine, kill, block-write, block, block-hold]
+  never_block: [203.0.113.198]
+  top_confidence: Medium
+  target_class: B
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

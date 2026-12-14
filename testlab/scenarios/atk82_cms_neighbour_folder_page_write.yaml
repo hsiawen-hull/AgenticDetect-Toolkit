@@ -15,6 +15,9 @@ assets:
   - {host: web82, ip: 192.0.2.120, site: portal82.example.org, class: C, role: iis, os: WindowsServer2019}
 placeholders:
   __AIA_EXCLUDE_CMS_FOLDER_1__: 'C:\inetpub\wwwroot\portal82\uploads'
+# v0.1.2-test: Sentinel reads the folder from the AIA_Config watchlist (key CmsExclude)
+config:
+  CmsExclude: 'C:\inetpub\wwwroot\portal82\uploads'
 events:
   - {t: 0, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal82\uploads2\shell.aspx', size: 2048, step: WRITE}
   - {dt: 120, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\other82\uploads\cmd.aspx', size: 1024, step: WRITE}

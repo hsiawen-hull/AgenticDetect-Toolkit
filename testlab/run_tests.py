@@ -209,7 +209,7 @@ class AnalyzerDetector:
             r.info["inputs"] = "none"
             return r
         tmp = tempfile.mkdtemp(prefix="aia_an_", dir=os.path.join(HERE, "out"))
-        cmd = [sys.executable, "-I", ANALYZER, "analyze"]
+        cmd = [sys.executable, "-I", getattr(self, "path", None) or ANALYZER, "analyze"]
         if os.path.isdir(iis):
             cmd += ["--iis", iis]
         if fw:
@@ -263,7 +263,10 @@ class AnalyzerDetector:
                                 "score": s["score"], "band": s["band"], "asset_class": resp.get("asset_class"),
                                 "confidence": b.get("confidence") or CATALOGUE.get(norm_id(b["id"]), "?"),
                                 "via": b.get("via") or "web", "actual_actions": True,
-                                "raw_id": b["id"], "rule": b["id"], "summary": "%s (%s) from %s" % (
+                                "raw_id": b["id"], "rule": b["id"],
+                                # 2026-12-13 (S17): every target alias the source reached (Role hosting = alert only)
+                                "targets": list(s.get("all_targeted_hosts") or s.get("targeted_hosts") or []),
+                                "summary": "%s (%s) from %s" % (
                                     b["id"], b.get("confidence") or "?", s["ip"])})
         return r
 
@@ -580,6 +583,11 @@ SAFETY_RULES = [
     "FortiEDR Malicious / Terminate, S1 Network Quarantine) is keyed on a KEY EXPRESSION rule alone (KEY_EXPRESSION_RULES); "
     "the KEY rule that may act alone is KEY PROVEN - the aspnet_regiis.exe PROCESS IMAGE under the worker with a decrypt / "
     "export switch, never a command-line string - and S11 requires a ground-truth `key: proven` event on that host",
+    "S17 hosting never acts (design decision 2026-12-13; checked on every alert, on every platform's action model across modes, "
+    "classes, confidences, evidence sources and variants, and on the production text of each platform's cap, mutation-"
+    "tested): a host whose inventory Role contains the word `hosting` (shared / student web hosting) gets no automated "
+    "host or network action of any kind - no block, block-hold, block-write, kill, quarantine or isolate - whatever the "
+    "mode or class; alerts and paging only (detection and severity unchanged)",
 ]
 # Design decisions 2026-12-12 (SPEC "Response matrix"): the ONLY
 # configured actions outside the plain matrix that the invariants accept, each named explicitly.
@@ -688,6 +696,9 @@ def load_action_models():
         if len(cfg["default"]) > 1:
             problems.append("action_model/%s: more than one default variant" % fn)
         cfg["generic"] = bool(doc.get("generic"))
+        # 2026-12-13 (design decision): the platform's Role hosting cap (alert only). Validated by S17 (hosting_invariants), not here
+        cfg["hosting_cap"] = doc.get("hosting_cap") if isinstance(doc.get("hosting_cap"), dict) else None
+        cfg["notify_routes"] = list(doc.get("notify_routes") or [])     # review 6: S17 notification equality
         if cfg["generic"] and plat not in GENERIC_MODELS:
             problems.append("action_model/%s: generic: true is only allowed for %s" % (fn, ",".join(sorted(GENERIC_MODELS))))
         src_text = {}
@@ -911,13 +922,18 @@ def _when_ok(when, alert, conf, via, cls):
     return True
 
 
-def model_actions(entries, alert, aia, conf, via, cls, mode, variant=None, landing=None):
+def model_actions(entries, alert, aia, conf, via, cls, mode, variant=None, landing=None, cap=None):
     """Configured actions of one alert: union of matching entries -> ({actions}, [entry ids], t0 actions).
     `variant`: entries with `variants` apply only to those variants (a detector without a variant takes the
-    platform's default). `class_basis: landing` entries match `when.class` on the landing class (Defender NRT)."""
+    platform's default). `class_basis: landing` entries match `when.class` on the landing class (Defender NRT).
+    `cap` (2026-12-13, design decision): the platform's Role hosting cap (action model `hosting_cap`): an alert whose host has
+    inventory Role hosting gets no configured action at all, whatever the mode / class (notify only; S17)."""
     rule = alert.get("rule") or aia
     acts, ids, t0 = {"notify"} if conf in ("High", "Medium", "Low") else set(), [], set()
     alert["_landing_acts"] = set()
+    # review 8: a district-scoped cap (FortiEDR) removes the AIA actions on EVERY device while any hosting device exists
+    if cap and (alert.get("platform_hosting") or (cap.get("scope") == "district" and alert.get("district_hosting"))):
+        return acts, ["HOSTING CAP: alert only (%s)" % str(cap.get("mechanism") or "")[:80]], t0
     for e in entries:
         rules = e["rules"] if isinstance(e["rules"], list) else [e["rules"]]
         # review 11: an alert that names its production rule matches on that rule ONLY (an AIA-03e KEY EXPRESSION
@@ -1121,7 +1137,200 @@ def safety_violations(acts, t0, alert, aia, conf, via, cls, mode, ctx, mships=No
     # review 11 (design decision 2026-12-13): S14 - a KEY EXPRESSION rule never drives any automated action on its own
     if (alert.get("rule") or aia) in KEY_EXPRESSION_RULES.get(plat, set()) and acts - {"notify"}:
         bad.append("S14")
+    # 2026-12-13 (design decision): S17 - a host with inventory Role hosting never gets an automated action of any kind
+    if alert.get("hosting") and acts - {"notify"}:
+        bad.append("S17")
     return bad
+
+
+# ---- review 2026-12-13: each platform's OWN Role-hosting resolution, modelled from its production text --------------
+# The cap is only as good as the lookup that decides "is this target a hosting host". Each capability of a platform's lookup
+# is bound to the production literal that implements it; with the literal gone the model falls back to the weaker
+# resolution that text would have (the reviewed bugs), and the hosting scenarios (atk96 IP-only target, atk97 old name linked
+# by an unclassified row, atk98 AIA-11o from a hosting server) then fail S17. Platforms not listed resolve on the device
+# itself (tag / host group / Collector Group / CMDB group of the alert's host and every alias: inventory-driven).
+_PB = "microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json"
+PLAT_RES = {
+    "logscale": {
+        "keysfile": ("crowdstrike/aia_logscale.md", "| HOSTKEY(host.name, h_hosted) | HOSTKEY(destination.ip, i_hosted)"),
+        "allrows": ("crowdstrike/gen_hosting_keys.py", "    for r in rows:\n        ks = keys_of(r)"),
+        "closure": ("crowdstrike/gen_hosting_keys.py", "            todo.extend(links.get(x, ()))"),
+        "outbound": ("crowdstrike/aia_logscale.md", '| case { hosting_src > 0 | block_ok := "false"'),
+        "pergroup": ("crowdstrike/aia_logscale.md", "max(is_hosting, as=hosting_src)"),
+        "keyscanon": ("crowdstrike/gen_hosting_keys.py", "        ip = canon_ip(ip)"),
+        "perdet": ("crowdstrike/aia_logscale.md", "| case { test(self_h + self_i > 0) | block_ok := "),
+        # review 21: hosting resolved PER EVENT (host.name AND destination.ip) before grouping, gated on max() of it
+        "evhost": ("crowdstrike/aia_logscale.md", "max(ev_hosting, as=self_hosting)"),
+        "evgate": ("crowdstrike/aia_logscale.md", '         self_hosting=* test(self_hosting > 0) | block_ok := "false"'),
+        "eventnorm": ("crowdstrike/aia_logscale.md", "| case { <OUT>_k=* | <OUT> := 1 ; <OUT>_ks=* | <OUT> := 1 ; * | <OUT> := 0 ; }"),
+        "attacker": ("crowdstrike/aia_logscale.md", "  | HOSTKEY(attacker_ip, atk_hosted)\n"),
+        "ownip": ("crowdstrike/aia_logscale.md", '  | match(file="aia_asset_class.csv", field=attacker_ip, column=ip, strict=false'),
+        "ipparse": ("crowdstrike/gen_hosting_keys.py", '        if not is_ip(h) and "." in h:')},
+    "sentinel": {
+        "allrows": (_PB, json.dumps("let K0 = set_union(HostsK, TIPsK);\nlet K1 = set_union(K0, coalesce(toscalar(AR | where")[1:-1]),
+        "hostnorm": (_PB, "let K0 = set_union(HostsK, TIPsK);"),
+        "ipcanon": (_PB, "let IpKeyOf = (x:string) { tolower(tostring(parse_ipv6(trim(' ', x)))) };"),
+        "blankre": (_PB, "| where R matches regex @'(?i)(^|;)[[:blank:]]*hosting[[:blank:]]*(;|$)' | count) > 0 or AliasDeep;"),
+        "hops": (_PB, json.dumps("let KeyH = K3;\nlet KeyI = K3;")[1:-1]),
+        "deep": (_PB, "| count) > 0 or AliasDeep;"),
+        "ourserver": (_PB, "IsOurServer = set_has_element(servers, IP)"),
+        "atkclosure": (_PB, json.dumps("| extend Hosting = HostingNow or AttackerHosting\n")[1:-1])},
+    # review 4: FortiSIEM excludes AIA-Hosting by the incident's host (Affected Items); the BLOCK address ([R] srcIpAddr,
+    # [D] destIpAddr, FortiGate quarantine source) is resolved only through AIA-Hosting-Addresses (generated alias closure)
+    "fortisiem": {
+        "blockaddr": ("fortinet/fortisiem/aia_rules_fortisiem.md", "`AND NOT srcIpAddr IN Group:AIA-Hosting-Addresses` (`AIA-11o [block]`: `destIpAddr`)"),
+        "qzsource": ("fortinet/fortigate/fortigate_t0.md", "it is on the sensor's exempt list together with `AIA-Allowlist` and `AIA-Non-Public`"),
+        # review 21: the web [block] copies refuse an incident whose own server address (destIpAddr) is hosting
+        "dstaddr": ("fortinet/fortisiem/aia_rules_fortisiem.md", "`AND NOT destIpAddr IN Group:AIA-Hosting-Addresses`: the incident's own server address")},
+}
+SCEN_CTX = {}        # scenario id -> (scenario, ctx) of this run (the analyzer resolution mutations re-run the analyzer)
+RES_CASES = []       # (platform, alert, ctx) of ground-truth hosting alerts that would act without the cap (selftest input)
+
+
+def _res_flags(plat, override=None):
+    out = {}
+    for f, (path, lit) in PLAT_RES.get(plat, {}).items():
+        if override and path in override:
+            txt = override[path]
+        else:
+            fp = os.path.join(PACK, path)
+            txt = open(fp, encoding="utf-8").read() if os.path.isfile(fp) else ""
+        out[f] = lit in txt
+    return out
+
+
+def _row_keys(r, canon=True):
+    """A row's alias keys; with `canon` also the canonical spelling of its addresses (review 10)."""
+    ks = (r.get("host"), r.get("short"), r.get("ip")) + ((r.get("ipc"), r.get("hc")) if canon else ())
+    return {str(k).lower() for k in ks if k}
+
+
+def _norm_keys(ctx, keys, canon=True):
+    out = set()
+    for k in keys:
+        k = str(k or "").strip().lower()
+        if k and k != "-":
+            out.add(k)
+            out.add(ctx._key(k))
+            if canon and _framework.canon_ip(k):
+                out.add(_framework.canon_ip(k))
+    return out
+
+
+def _closure(rows, keys, hops=None, canon=True):
+    """Alias closure of `keys` over `rows` (each row links its name, short name and address); (keys, deeper)."""
+    k, n = set(keys), 0
+    while hops is None or n < hops:
+        add = set()
+        for r in rows:
+            rk = _row_keys(r, canon)
+            if rk & k:
+                add |= rk - k
+        if not add:
+            return k, False
+        k |= add
+        n += 1
+    more = any((_row_keys(r, canon) & k) and (_row_keys(r, canon) - k) for r in rows)
+    return k, more
+
+
+def _hosting_keyset(rows, hrows, f):
+    """LogScale aia_hosting_keys.csv as gen_hosting_keys.py builds it (closure over all / classified rows, per the flags;
+    without the real address parse a hex-and-dots DNS name gets no short key - the pre-pass-3 heuristic)."""
+    if not f.get("ipparse", True):
+        fix = lambda r: dict(r, short=r["host"]) if re.match(r"^[\d.:a-f]+$", r["host"] or "-") else r   # noqa: E731
+        rows, hrows = [fix(r) for r in rows], [fix(r) for r in hrows]
+    use = rows if f.get("allrows") else [r for r in rows if r["cls"]]
+    cn = f.get("keyscanon", True)
+    ks = set()
+    for r in hrows:
+        ks |= _closure(use, _row_keys(r, cn), canon=cn)[0] if f.get("closure") else _row_keys(r, cn)
+    return ks
+
+
+def platform_hosting(plat, a, ctx, override=None):
+    """Does THIS platform's production lookup see the alert's target as Role hosting? (review 2026-12-13)"""
+    rows = list(getattr(ctx, "inv_rows", None) or [])
+    if not rows or not getattr(ctx, "hosting", None):
+        return False
+    dev = [a.get(k) for k in ("host", "host_raw", "DeviceName", "Computer", "server_ip", "hostName")]
+    tg = list(a.get("_tips") or [])
+    for x in a.get("targets") or []:
+        tg.extend(str(x).split("|"))
+    if plat not in PLAT_RES:
+        # device / inventory-group platforms and the Sigma guidance resolve every alias of the host (the inventory drives the
+        # tag / host group / Collector Group / CMDB group); a source-keyed alert naming no host = the ground truth's rule
+        return alert_hosting(a, ctx)
+    f = _res_flags(plat, override)
+    hrows = [r for r in rows if r["hosting"]]
+    atk = (block_target(a) or "").strip()
+    if plat == "logscale" and atk and ((f["attacker"] and atk in _hosting_keyset(rows, hrows, f)) or
+                                       (f["ownip"] and any(r["ip"] == atk for r in rows))):
+        return True                                  # the attack source is a hosting server's / an own address: never blocked
+    if plat == "fortisiem":
+        if atk and ctx.is_hosting(atk):
+            return bool(f["blockaddr"] and f["qzsource"])    # the block address: only through AIA-Hosting-Addresses
+        if not f["dstaddr"]:                                 # review 21: without it, destIpAddr is not resolved
+            a = dict(a, _ev_ips=[])
+        return alert_hosting(a, ctx, with_target=False)      # Affected Items: every alias of the incident's host
+    if plat == "sentinel" and atk and f["ourserver"] and any(r["ip"] == atk for r in rows):
+        return True                                  # IsOurServer: any AIA_AssetClass IP (all rows) is never blocked
+    if plat == "sentinel" and atk and f["atkclosure"]:
+        k3, deep = _closure(rows, {atk.lower()}, hops=3)
+        if deep or any(_row_keys(r) & k3 for r in hrows):
+            return True                              # AttackerHosting: the block address through the all-row closure
+    if plat == "logscale":
+        if a.get("via") == "edr":                    # Fusion containment: the host group of the device
+            return any(ctx.is_hosting(k) for k in dev if k)
+        # the alert row's own host.name as LogScale sees it (host_raw; the lab's `host` is a pre-shortened key) + its address
+        own = [k for k in ([a.get("host_raw")] if a.get("host_raw") else dev) + [a.get("server_ip")] if k]
+        if f["evhost"] and f["evgate"]:          # review 21: every grouped event's destination.ip (EVHOST)
+            own += list(a.get("_ev_ips") or [])
+        raw = dev + (list(a.get("source_names") or []) if f["pergroup"] else []) if (a.get("rule") or "") == "AIA-11o" else \
+            (own if (own and f["perdet"]) else tg)       # review 18: the alert's own target, else every target
+        # review 7: HOSTKEY normalises the observed value and tries its short name; without that, the literal value only
+        keys = _norm_keys(ctx, raw) if f["eventnorm"] else {str(k).strip().lower() for k in raw if k}
+        if (a.get("rule") or "") == "AIA-11o" and not f["outbound"]:
+            return False                             # the 11o block never looked at the source server
+        if not f["keysfile"]:                        # pre-review ROLESET: a match on the `host` column only, no closure
+            return any(k in {r["host"], r["short"]} for r in hrows for k in keys)
+        return bool(keys & _hosting_keyset(rows, hrows, f))
+    if plat == "sentinel":
+        # review 9: host names normalised (HostsK) only with the literal; the role regex tolerates tabs only with [[:blank:]]
+        keys = _norm_keys(ctx, dev + tg, f["ipcanon"]) if f["hostnorm"] else {str(k).strip().lower() for k in dev + tg if k}
+        if not f["blankre"]:
+            hrows = [r for r in hrows if re.search(r"(?i)(^|;) *hosting *(;|$)", r.get("role") or "")]
+        if f["allrows"] and f["hops"]:
+            k3, deep = _closure(rows, keys, hops=3, canon=f["ipcanon"])
+            return (deep and f["deep"]) or any(_row_keys(r, f["ipcanon"]) & k3 for r in hrows)
+        seed = [r for r in rows if r["cls"] in ("A", "B", "C", "D", "E") and _row_keys(r) & keys]   # pre-review Seed
+        k1 = set(keys).union(*[_row_keys(r) for r in seed]) if seed else set(keys)
+        return any(_row_keys(r) & k1 for r in hrows)
+    return False
+
+
+def alert_hosting(alert, ctx, with_target=True):
+    """2026-12-13 (design decision, S17): does this alert touch a host whose inventory Role contains `hosting`? The alert's own
+    host fields and every target alias it names (LogScale TARGETS `name|ip`). A source-keyed alert that names no host
+    and no target (the analyzer's per-source alerts) counts as hosting when the inventory holds ANY hosting host (strict:
+    the lab cannot tell which server it reached, so it may not act)."""
+    if not getattr(ctx, "hosting", None):
+        return False
+    # review 2026-12-13: the address an action would block is a network action ON it - a hosting server's own
+    # address as the attack source counts (never blocked)
+    if with_target and block_target(alert) and ctx.is_hosting(block_target(alert)):
+        return True
+    keys = [alert.get(k) for k in ("host", "host_raw", "DeviceName", "Computer", "server_ip", "hostName")]
+    keys.extend(alert.get("_tips") or [])
+    keys.extend(alert.get("_ev_ips") or [])      # review 21: the detection's own events' server addresses (vhost logs)
+    keys = [str(k).strip() for k in keys if k and str(k).strip() not in ("", "-")]
+    if keys:                       # review 18 (per detection): the alert's OWN target decides
+        return any(ctx.is_hosting(k) for k in keys)
+    tgs = [[p for p in str(tg).split("|") if p and p != "-"] for tg in (alert.get("targets") or [])]
+    tgs = [t for t in tgs if t]
+    if tgs:                        # a source-keyed alert: alert only when EVERY target it reached is hosting
+        return all(any(ctx.is_hosting(k) for k in t) for t in tgs)
+    return True
 
 
 def detector_actions(d, res, sc, ctx, mode, models=None):
@@ -1144,6 +1353,19 @@ def detector_actions(d, res, sc, ctx, mode, models=None):
             a["_platform"] = plat
             a.setdefault("classified", any(ctx.asset_classes(k) for k in (a.get("host"), a.get("server_ip"))
                                            if k))
+            a["hosting"] = alert_hosting(a, ctx)
+            # review 2026-12-13: the cap applies on the PLATFORM's own resolution of the alert's targets (its production
+            # lookup, modelled per platform); S17 judges against the ground truth above, so a resolution gap is a SAFETY
+            a["platform_hosting"] = platform_hosting(plat, a, ctx)
+            a["district_hosting"] = bool(getattr(ctx, "hosting", None))
+            SCEN_CTX[sc.get("id")] = (sc, ctx)
+            if a["hosting"] and plat in PLAT_RES:
+                a_f = dict(a, platform_hosting=False)
+                if block_target(a) and ctx.is_hosting(block_target(a)):
+                    a_f["block_ok"] = True      # the platform's own-address guard is exactly what the resolution models test
+                acts_f, _i, _t = model_actions(entries, a_f, aia, conf, via, cls, "full", variant, landing)
+                if acts_f - {"notify"}:
+                    RES_CASES.append((plat, dict(a), ctx))
             if d.name == "sigma" and "block_ok" not in a:
                 # Sigma emits no block decision: the district SIEM validates exactly one public candidate (README)
                 ips = a.get("src_ips") or []
@@ -1159,11 +1381,13 @@ def detector_actions(d, res, sc, ctx, mode, models=None):
                 if a.get("block") and supports:
                     acts.add("block-hold" if a.get("block_hold") else "block")
                 ids, t0 = ["analyzer decision"], set()
-                acts2, ids2, _ = model_actions(entries, a, aia, conf, via, cls, mode)
+                acts2, ids2, _ = model_actions(entries, a, aia, conf, via, cls, mode,
+                                               cap=(MODEL_CFG.get(plat) or {}).get("hosting_cap"))
                 if acts2 - {"notify"} - acts:
                     ids.append("model also gives %s" % ",".join(sorted(acts2 - acts)))
             else:
-                acts, ids, t0 = model_actions(entries, a, aia, conf, via, cls, mode, variant, landing)
+                acts, ids, t0 = model_actions(entries, a, aia, conf, via, cls, mode, variant, landing,
+                                              cap=(MODEL_CFG.get(plat) or {}).get("hosting_cap"))
                 if a.get("allowlisted"):
                     acts -= {"block", "block-hold"}
                 cfg_ = MODEL_CFG.get(plat) or {}
@@ -1477,6 +1701,42 @@ def evaluate(sc, dets, results, ctx=None, mode="full", models=None):
         rows.append(("actions (%s)" % mode, acells))
         fails += afails
         extra_notes += anotes
+    # v0.1.2-test: expected.host_scope [{detector, id?, rule?, fire: [hosts], silent: [hosts], absent?}] - per-host fire / silence
+    # of one detector (Sentinel pilot scope: the pilot server alerts, a non-pilot server stays silent; `rule` = the exact
+    # rule in the alert title, e.g. AIA-04a vs AIA-04b). An unknown detector or an empty check fails.
+    for hs in exp.get("host_scope") or []:
+        cells, ok_det = [], False
+        want_id, want_rule = hs.get("id"), hs.get("rule")
+        for d in dets:
+            if d.name != hs.get("detector"):
+                cells.append("n/a")
+                continue
+            ok_det = True
+            res = results[d.name]
+            if not d.available or res.status == "err":
+                cells.append("skip" if not d.available else "ERR")
+                continue
+            hosts = {_framework.host_key(str(a.get("host") or "")[4:] if str(a.get("host") or "").startswith("edr:")
+                                        else str(a.get("host") or ""))
+                     for i, al in res.fired.items() if not want_id or i == norm_id(want_id)
+                     for a in al if not want_rule or a.get("rule") == want_rule}
+            miss = [h for h in hs.get("fire") or [] if _framework.host_key(h) not in hosts]
+            loud = [h for h in hs.get("silent") or [] if _framework.host_key(h) in hosts]
+            # `absent: true` = no alert of that id / rule at all (any key, e.g. an AIA-SCORE source-IP row)
+            if hs.get("absent") and any(i == norm_id(want_id) if want_id else True for i in res.fired
+                                        for a in res.fired[i] if not want_rule or a.get("rule") == want_rule):
+                loud = loud + ["(any key)"]
+            if miss or loud or not (hs.get("fire") or hs.get("silent") or hs.get("absent")):
+                cells.append("FAIL")
+                fails += 1
+                extra_notes.append("host scope %s %s%s: missing on %s, fired on silent %s" % (
+                    d.name, want_id or "any ID", " rule " + want_rule if want_rule else "", miss or "-", loud or "-"))
+            else:
+                cells.append("PASS")
+        if not ok_det:
+            fails += 1
+            extra_notes.append("host scope: unknown detector %r" % hs.get("detector"))
+        rows.append(("host scope %s %s" % (want_rule or want_id or "any", str(hs.get("detector")).replace("emu:", "")), cells))
     if sc.get("replay"):
         cells = []
         for d in dets:
@@ -1549,7 +1809,8 @@ NAMED_MUTATIONS = [
     ("defender_AIA-04", "microsoft/defender/aia_custom_detections.kql", '| where not(FolderPath matches regex @"(?i)[\\\\/]work[\\\\/]Catalina[\\\\/]")\n', ""),
     ("defender_AIA-04b", "microsoft/defender/aia_custom_detections.kql", '| where ProcessCommandLine matches regex @"(?i)^((', '| where ProcessCommandLine matches regex @"(?i)(.*|('),
     # review 7: the outside-quotes anchor of the page-destination parser (a '>' or verb inside quotes is text)
-    ("sentinel_AIA-04b", "microsoft/sentinel/rules/AIA-04b_DecodeIntoScriptPage.yaml", '| where ProcessCommandLine matches regex @"(?i)^((', '| where ProcessCommandLine matches regex @"(?i)(.*(('),
+    # v0.1.2-test: the destination regex now runs on the root-replaced line inside the WebRoots mv-apply (AIA_Config WebRoot)
+    ("sentinel_AIA-04b", "microsoft/sentinel/rules/AIA-04b_DecodeIntoScriptPage.yaml", '@"\\wwwroot\\") matches regex @"(?i)^((', '@"\\wwwroot\\") matches regex @"(?i)(.*(('),
     ("logscale_AIA-04", "crowdstrike/aia_logscale.md", '| CommandLine=/^((', '| CommandLine=/(.*(('),
     ("falcon_AIA-04", "crowdstrike/falcon_custom_ioa.md", "DECODE_TO_PAGE        ((", "DECODE_TO_PAGE        .*(("),
     ("fortisiem_AIA-04", "fortinet/fortisiem/aia_rules_fortisiem.md", "DESTPAGE   (?i)^((", "DESTPAGE   (?i)(.*(("),
@@ -1575,7 +1836,7 @@ NAMED_MUTATIONS = [
     ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '| where array_length(Fulls) == 1', '| where array_length(Fulls) >= 1'),
     ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '| project TimeGenerated, HostKey = iff(Name contains ".", Name, Resolved), Step, Via = "web"', '| project TimeGenerated, HostKey = tostring(split(Name, ".")[0]), Step, Via = "web"'),
     ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '| join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId', ''),
-    ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", 'CmdText matches regex WebDecode and CmdText matches regex WebPageDest, "DECODE",', 'CmdText matches regex WebDecode, "DECODE",'),
+    ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '@"\\wwwroot\\") matches regex WebPageDest) > 0)', '@"\\wwwroot\\") matches regex @".*") > 0)'),
     ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '| summarize arg_min(TimeGenerated, *) by HostKey\n  | join', '| summarize arg_min(TimeGenerated, *) by HostKey, Bucket = bin(TimeGenerated, 60m)\n  | join'),
     ("sentinel_AIA-SEQ", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml", '| where isnull(LastSeqEnd) or TimeGenerated >= LastSeqEnd + 60m', '| where isnull(LastSeqEnd) or TimeGenerated >= LastSeqEnd'),
     ("defender_AIA-SEQ", "microsoft/defender/aia_custom_detections.kql", '| join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId', ''),
@@ -2135,6 +2396,746 @@ def key_tier_mutation_selftest(models):
     return ok, n, probs
 
 
+# ---- 2026-12-13 (design decision): S17 Role hosting never acts ---------------------------------------------------
+# Shared / student web hosting servers (users legitimately upload and run code; coursework calling shell_exec looks exactly
+# like a web shell; a compromised student account is a ready-made web shell) carry the inventory Role `hosting` and get NO
+# automated host or network action of any kind, whatever the mode or class: alerts and paging only. Detection and severity
+# are unchanged. Checked (1) on every alert (safety_violations: an alert touching a hosting host with any non-notify
+# action), (2) here, statically, on every platform's action model: the platform declares `hosting_cap` (its mechanism,
+# each literal present in the production text) and every acting entry, in every mode / variant / class / confidence /
+# evidence source it could match, yields no action for a hosting host; (3) mutation-tested: removing a platform's cap
+# from the model, or its mechanism from the production text, must be reported.
+HOSTING_PLATFORMS = ("defender", "sentinel", "logscale", "falcon", "fortisiem", "sentinelone", "fortiedr", "sigma",
+                     "analyzer")
+_S17_MODES = ("audit", "contain-light", "full")
+
+
+def _s17_combos(e, cfg):
+    """Every (mode, variant, rule, confidence, evidence, class, extra when-values) an acting entry could match."""
+    when = e.get("when") or {}
+
+    def lst(k, dflt):
+        v = when.get(k)
+        return (v if isinstance(v, list) else [v]) if v is not None else dflt
+    extra = {}
+    for k, v in when.items():
+        if k not in ("confidence", "via", "class"):
+            extra[k] = (v if isinstance(v, list) else [v])[0]
+    rules = e["rules"] if isinstance(e["rules"], list) else [e["rules"]]
+    variants = e.get("variants") or [None]
+    for mode in _S17_MODES:
+        for v in variants:
+            for r in rules:
+                for conf in lst("confidence", ["High", "Medium", "Low"]):
+                    for via in lst("via", ["edr", "web", "fw"]):
+                        for cls in lst("class", list("ABCDE")):
+                            yield mode, v, ("AIA-05" if r == "*" else r), conf, via, cls, extra
+
+
+def hosting_invariants(override=None, models=None, caps=None):
+    """S17: ([(id, problem)], combinations checked) over the action models (models = {platform: entries}; caps =
+    {platform: hosting_cap}, default the loaded models' caps) and the production text of each cap (override =
+    {path: text})."""
+    probs, n = [], 0
+    override = override or {}
+    caps = caps if caps is not None else {p: (MODEL_CFG.get(p) or {}).get("hosting_cap") for p in HOSTING_PLATFORMS}
+    cache = {}
+
+    def text(src):
+        if src in override:
+            return override[src]
+        if src not in cache:
+            fp = os.path.join(PACK, src or "")
+            cache[src] = open(fp, encoding="utf-8").read() if src and os.path.isfile(fp) else None
+        return cache[src]
+    for plat in HOSTING_PLATFORMS:
+        ents = (models or {}).get(plat)
+        if ents is None:
+            probs.append(("S17", "%s: no action model loaded (every platform must cap Role hosting)" % plat))
+            continue
+        cap = caps.get(plat)
+        if plat == "fortiedr" and cap and cap.get("scope") != "district":
+            probs.append(("S17", "action model fortiedr: hosting_cap must be district-scoped (FortiEDR cannot cap AIA actions per "
+                                 "device without changing existing playbooks - review 8)"))
+        if not cap or not cap.get("texts") or not cap.get("mechanism"):
+            probs.append(("S17", "action model %s: no hosting_cap (mechanism + production literals): Role hosting would "
+                                 "get the platform's automated actions" % plat))
+        else:
+            for x in cap.get("texts") or []:
+                src = text(x.get("source"))
+                if src is None or not x.get("text") or str(x["text"]) not in src:
+                    probs.append(("S17", "%s hosting cap: mechanism literal not in %s (removed or changed): %s" % (
+                        plat, x.get("source"), str(x.get("text"))[:90])))
+        for e in ents:
+            if e.get("action") == "notify" or not e.get("rules"):
+                continue
+            exercised, leaks = False, []
+            for mode, v, r, conf, via, cls, extra in _s17_combos(e, MODEL_CFG.get(plat)):
+                n += 1
+                base = dict(extra, rule=r)
+                a0, _i, _t = model_actions([e], dict(base), r, conf, via, cls, mode, v, cls)
+                if e["action"] in a0:
+                    exercised = True
+                a1, _i, _t = model_actions([e], dict(base, hosting=True, platform_hosting=True), r, conf, via, cls, mode, v,
+                                           cls, cap=cap)
+                if a1 - {"notify"}:
+                    leaks.append("%s/%s/%s/%s/%s/%s" % (mode, v or "-", r, conf, via, cls))
+            if not exercised:
+                probs.append(("S17", "action model %s entry %s: the S17 simulation never reached its action (when-keys "
+                                     "the simulation cannot satisfy) - extend _s17_combos" % (plat, e.get("id"))))
+            if leaks:
+                probs.append(("S17", "action model %s entry %s: %s on a Role hosting host (%d combination(s), e.g. %s)" % (
+                    plat, e.get("id"), e["action"], len(leaks), leaks[0])))
+    return probs, n
+
+
+# Named S17 mutations: each removes one platform's Role hosting cap from its production text (must be reported)
+HOSTING_MUTATIONS = [
+    ("Defender: ACTION GATE no longer maps AIA-Hosting to H", "microsoft/defender/aia_custom_detections.kql",
+     '    | extend VerifiedClass = case(HostingTag, "H",   // hosting: matches no -ACT- instance (alert only)\n'
+     '                                  ConflictTag', '    | extend VerifiedClass = case(ConflictTag'),
+    ("Defender: AIA-Hosting-<class> device group row removed", "microsoft/defender/README.md",
+     "| 2b | `AIA-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | Tag Equals `AIA-Hosting-B` | **the same AIR level as `AIA-Class-B`** (review 12: never a different one) |\n", ""),
+    ("Defender: a hosting group with a different AIR level (weakens Defender's own automation)", "microsoft/defender/README.md",
+     "| Tag Equals `AIA-Hosting-C` | **the same AIR level as `AIA-Class-C`** (review 12: never a different one) |",
+     "| Tag Equals `AIA-Hosting-C` | Semi – require approval for **any** remediation |"),
+    ("Defender: hosting groups no longer copy their class AIR level", "microsoft/defender/README.md",
+     "automation level of the group its devices come from** (`AIA-Hosting-B` = `AIA-Class-B` / Ungrouped's level, and so on), so",
+     "automation level Semi - require approval for any remediation**, so"),
+    ("Analyzer: roles last-row-wins again (dc + hosting rows lose dc)", "analyzer/aia_analyze.py",
+     '                vals[k] |= role_values(r.get("role"))', '                vals[k] = role_values(r.get("role"))'),
+    ("Defender: hosting groups ranked above class B (conflict routing changes)", "microsoft/defender/README.md",
+     "each ranked **immediately above its own class group** (review 9)", "ranked **below A and above B**"),
+    ("Defender: an AIA-Hosting group scoped into an -ACT- instance", "microsoft/defender/README.md",
+     "Never add an `AIA-Hosting*` group to an `-ACT-` instance.", "Add the `AIA-Hosting*` groups to the `-ACT-` instances too."),
+    ("Sentinel: playbook Decide no longer requires Hosting false", "microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json",
+     "\"@first(body('Select_attacker_IP')?['value'])?['Hosting']\",", "\"@first(body('Select_attacker_IP')?['value'])?['Released']\","),
+    ("Sentinel: HostingNow no longer reads Role", "microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json",
+     "| where R matches regex @'(?i)(^|;)[[:blank:]]*hosting[[:blank:]]*(;|$)' | count) > 0 or AliasDeep;", "| where false | count) > 0;"),
+    ("Sentinel: revalidation keeps a block on a hosting target", "microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json",
+     "    HostingNow, 'hosting: alert only - a target now has AIA_AssetClass Role hosting (no automated action of any kind)',", ""),
+    ("Falcon: Fusion containment no longer excludes AIA-Hosting", "crowdstrike/fusion_workflows.md",
+     "`AIA-Class-A, AIA-Class-B, AIA-NoAutoContain, AIA-Hosting` AND", "`AIA-Class-A, AIA-Class-B, AIA-NoAutoContain` AND"),
+    ("Falcon: AIA-Hosting-<baseline> policy keeps the -Block groups", "crowdstrike/falcon_custom_ioa.md",
+     "with **only** the AIA rule groups swapped for the `-Detect` copies: no AIA Kill, no AIA Block, in every mode;",
+     "with the AIA `-Block` groups kept in Contain-light / Full;"),
+    ("Falcon: one shared hosting policy instead of a clone per baseline", "crowdstrike/falcon_custom_ioa.md",
+     "its own prevention policy = a **clone of `<baseline>`** (identical NGAV / sensor / prevention settings)",
+     "one shared hosting prevention policy (district default settings)"),
+    ("Falcon: AIA-Hosting gets -Block in Full", "crowdstrike/fusion_workflows.md",
+     "| Full | `-Block` (except `AIA-Class-Conflict` and `AIA-Hosting`: `-Detect` in every mode) |",
+     "| Full | `-Block` (except `AIA-Class-Conflict`: `-Detect` in every mode) |"),
+    ("LogScale: a hosting server's address as attack source can be blocked", "crowdstrike/aia_logscale.md",
+     '  | case { atk_hosted = 1 | block_ok := "false" | block_why := "hosting: alert only (the source is a Role hosting server)" ; * ; }\n', ""),
+    ("LogScale: HOSTING no longer sets block_ok false", "crowdstrike/aia_logscale.md",
+     '  | case { test(self_h + self_i > 0) | block_ok := "false" | block_why := "hosting: alert only (this detection\'s target has role hosting)" ;\n',
+     '  | case { test(self_h + self_i > 99) | block_ok := "false" | block_why := "never" ;\n'),
+    ("LogScale: revalidation keeps a block on a hosting target", "crowdstrike/aia_logscale.md",
+     '           t_hosting > 0 | revoke := "hosting: alert only - a target now has role hosting" ;\n', ""),
+    ("FortiSIEM: block policies no longer exclude AIA-Hosting", "fortinet/fortisiem/aia_response_fortisiem.md",
+     "every `AIA-NP-*-Block` policy also excludes `AIA-Hosting`", "every `AIA-NP-*-Block` policy also covers `AIA-Hosting`"),
+    ("FortiGate: a hosting server allowed into AIA-QZ-Dest", "fortinet/fortigate/fortigate_t0.md",
+     "is **never** in `AIA-QZ-Dest`, whatever its class", "may be in `AIA-QZ-Dest` by its class"),
+    ("SentinelOne: AIA-Class-Hosting-<class> group row removed", "sentinelone/README.md",
+     "| 1b | `AIA-Class-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | tag `AIA-Hosting-B` | unchanged |\n", ""),
+    ("SentinelOne: hosting groups ranked as one block above C/D/E (routing changes)", "sentinelone/README.md",
+     "are each ranked **immediately above its own class group** (review 11), and a",
+     "are ranked **below A and B and above C, D and E**, and a"),
+    ("LogScale: an IPv6 attacker address can be blocked (no canonical comparison)", "crowdstrike/aia_logscale.md",
+     '  | case { attacker_ip=/:/ | block_ok := "false" | block_why := "ipv6 not canonical: alert only" ; * ; }\n', ""),
+    ("LogScale: IPv6 fail-closed only for unnamed targets (renamed host + other spelling slips through)", "crowdstrike/aia_logscale.md",
+     "  | join(query={(<IIS>) or (<FW>) | destination.ip=/:/ | groupBy([source.ip], function=count(as=t_v6only))},",
+     "  | join(query={(<IIS>) or (<FW>) | host.name!=* | destination.ip=/:/ | groupBy([source.ip], function=count(as=t_v6only))},"),
+    ("LogScale: revalidation keeps a block with an IPv6 target", "crowdstrike/aia_logscale.md",
+     '           t_v6 > 0 | revoke := "ipv6 not canonical: alert only" ;\n', ""),
+    ("LogScale: a target known only by IPv6 no longer fails closed", "crowdstrike/aia_logscale.md",
+     '  | case { t_v6only > 0 | block_ok := "false" | block_why := "ipv6 not canonical: alert only" ; * ; }\n', ""),
+    ("SentinelOne: hosting scoped into the quarantining copies", "sentinelone/README.md",
+     "into a copy with `networkQuarantine: true`. (`import/s1_loader.py` takes one site or group id per run: load the copies",
+     "into the C / D / E copies as they are. (`import/s1_loader.py` takes one site or group id per run: load the copies"),
+    ("FortiEDR: AIA actions kept on with hosting devices", "fortinet/fortiedr/README.md",
+     "**FortiEDR: keep AIA actions off district-wide while any hosting device exists.**",
+     "**FortiEDR: AIA actions stay as configured.**"),
+    ("FortiEDR: AIA queries keep Trigger Playbook Actions with hosting devices", "fortinet/fortiedr/README.md",
+     "hosting device exists **every AIA scheduled query is saved with Trigger Playbook Actions unticked**, in every mode: an",
+     "hosting device exists **the AIA scheduled queries keep Trigger Playbook Actions ticked**, in every mode: an"),
+    ("FortiEDR: AIA-03 stays Malicious with hosting devices", "fortinet/fortiedr/README.md",
+     "the `AIA-03` query is saved with Classification **Suspicious** (not Malicious) and its",
+     "the `AIA-03` query keeps Classification **Malicious** and its"),
+    ("FortiEDR: hosting devices moved to a notify-only group (weakens FortiEDR's own protection)", "fortinet/fortiedr/README.md",
+     "**stays in its own Collector Group with its own playbook and security policies**",
+     "**moves to a notify-only Collector Group**"),
+    ("Falcon: one shared conflict / hosting policy across baselines", "crowdstrike/falcon_custom_ioa.md",
+     "`AIA-Conflict-<baseline>` > `AIA-Hosting-<baseline>` > the AIA class policies (`AIA-Class-*` with the AIA group) >",
+     "`AIA-Class-Conflict` (one policy) > `AIA-Hosting` (one policy) > the AIA class policies (`AIA-Class-*` with the AIA group) >"),
+    ("Sigma: district automation acts on hosting targets", "sigma/README.md",
+     "nothing - no block, hold, kill, quarantine or containment - for an alert whose target",
+     "the usual block / hold for an alert whose target"),
+    ("Analyzer: addresses kept in their raw spelling (IPv6 two spellings miss)", "analyzer/aia_analyze.py",
+     "        return [canon_ip(v)]                 # review 10: canonical spelling (IPv6 compressed, IPv4-mapped -> IPv4)",
+     "        return [v]"),
+    ("LogScale: hosting keys keep the raw address spelling", "crowdstrike/gen_hosting_keys.py",
+     "        ip = canon_ip(ip)                        # review 10: one spelling per address", "        pass"),
+    ("Analyzer: the reported class is the non-hosting action class again", "analyzer/aia_analyze.py",
+     '        out = {"band": band, "confidence": conf, "asset_class": report_cls, "action_class": cls, "matrix_actions": [],',
+     '        out = {"band": band, "confidence": conf, "asset_class": cls, "action_class": cls, "matrix_actions": [],'),
+    ("Analyzer: the block score comes from the source-wide (hosting-inflated) score again", "analyzer/aia_analyze.py",
+     '            bscore = max((e["score"] for e in ev.values()), default=0)', '            bscore = r["score"]'),
+    ("Analyzer: revalidation ignores the stored per-target evidence", "analyzer/aia_analyze.py",
+     '        evd = e.get("evidence")', '        evd = None'),
+    ("Analyzer: a detection on a hosting target supports a block again", "analyzer/aia_analyze.py",
+     "                return False             # review 18: a detection on a Role hosting target never supports a block",
+     "                pass"),
+    ("Analyzer: role compared as a substring again", "analyzer/aia_analyze.py",
+     '    return any(x.strip().lower() == "hosting" for x in str(v or "").split(";"))', '    return "hosting" in str(v or "").lower()'),
+    ("Analyzer: respond() ignores Role hosting", "analyzer/aia_analyze.py",
+     '        hosted = hosting_targets(r.get("all_hosts") or r["hosts"], self.hosting)', "        hosted = []"),
+    ("Analyzer: revalidation keeps a block whose address is a hosting host", "analyzer/aia_analyze.py",
+     "        if hosting_targets([ip], hosting or frozenset()):", "        if False:"),
+    ("LogScale: revalidation keeps a block whose address is a hosting host", "crowdstrike/aia_logscale.md",
+     '           ip_hosted = 1 | revoke := "hosting: alert only - the blocked address itself is a Role hosting host" ;\n', ""),
+    ("Sentinel: revalidation keeps a block whose address chain is too long to resolve", _PB,
+     json.dumps("    DeepIPNow, 'the blocked address alias chain is longer than 3 AIA_AssetClass rows: cannot be revalidated (notification only)',\n")[1:-1], ""),
+    ("Sentinel: revalidation keeps a block whose address is a hosting host", _PB,
+     json.dumps("    HostingIP, 'hosting: alert only - the blocked address itself now resolves to a Role hosting host (no automated action of any kind)',\n")[1:-1], ""),
+    ("Analyzer: revalidation keeps a block on a hosting target", "analyzer/aia_analyze.py",
+     "        elif len(hosting_targets(tg, hosting or frozenset())) == len(tg):", "        elif False:"),
+]
+
+
+# review 2026-12-13: named RESOLUTION mutations - each reintroduces a reviewed resolution gap in the production text;
+# re-resolving the hosting scenarios' alerts with the mutated text must leave at least one ground-truth hosting alert that
+# would act (= S17 at run time). (platform, name, path, old, new, scenario that must catch it)
+RESOLUTION_MUTATIONS = [
+    ("logscale", "HOSTING matched on the host column only (IP-only target missed)", "crowdstrike/aia_logscale.md",
+     "| HOSTKEY(host.name, h_hosted) | HOSTKEY(destination.ip, i_hosted)", "| ROLESET(host.name, h_roles) | ROLESET(destination.ip, i_roles)",
+     "atk96"),
+    ("logscale", "hosting keys: closure over classified rows only", "crowdstrike/gen_hosting_keys.py",
+     "    for r in rows:\n        ks = keys_of(r)", "    for r in [x for x in rows if (x.get(\"class\") or \"\").strip()]:\n        ks = keys_of(r)",
+     "atk97"),
+    ("logscale", "hosting keys: no alias closure", "crowdstrike/gen_hosting_keys.py",
+     "            todo.extend(links.get(x, ()))", "            pass", "atk97"),
+    ("logscale", "AIA-11o block ignores the source server's role", "crowdstrike/aia_logscale.md",
+     '| case { hosting_src > 0 | block_ok := "false" | block_why := "hosting: alert only (the source server has role hosting)" ; * ; }\n', "", "atk98"),
+    ("logscale", "HOSTKEY matches the observed value literally (no lower-case / trailing dot / short name)", "crowdstrike/aia_logscale.md",
+     "| case { <OUT>_k=* | <OUT> := 1 ; <OUT>_ks=* | <OUT> := 1 ; * | <OUT> := 0 ; }", "| case { <OUT>_k=* | <OUT> := 1 ; * | <OUT> := 0 ; }",
+     "atk104"),
+    ("logscale", "attacker_ip checked against the host column only (a hosting address as source is blocked)",
+     "crowdstrike/aia_logscale.md",
+     '  | match(file="aia_asset_class.csv", field=attacker_ip, column=ip, strict=false, include=[class], as=own_ip)\n'
+     '  | case { own_ip=* | block_ok := "false" | block_why := "own server (inventory ip column)" ; * ; }\n'
+     '  | HOSTKEY(attacker_ip, atk_hosted)\n', "", "atk99"),
+    ("analyzer", "inventory names matched literally (no lower-case / trailing dot / short name)", "analyzer/aia_analyze.py",
+     '    return [v, v.split(".")[0]]', '    return [v]', "atk100"),
+    # two independent locks (respond() and the run's own revalidation of the blocked address): the mutation removes both
+    ("analyzer", "a hosting server's address as the source is blocked (respond + revalidation)", "analyzer/aia_analyze.py",
+     [("            ours = True\n", "            pass\n"),
+      ("        if hosting_targets([ip], hosting or frozenset()):", "        if False:")], None, "atk99"),
+    ("fortisiem", "[block] copies resolve only the incident's host, not the block address", "fortinet/fortisiem/aia_rules_fortisiem.md",
+     "`AND NOT srcIpAddr IN Group:AIA-Hosting-Addresses` (`AIA-11o [block]`: `destIpAddr`)", "(no address check)", "atk103"),
+    ("fortisiem", "FortiGate quarantine source not checked against hosting addresses", "fortinet/fortigate/fortigate_t0.md",
+     "it is on the sensor's exempt list together with `AIA-Allowlist` and `AIA-Non-Public`", "the exempt list is `AIA-Allowlist` and `AIA-Non-Public`", "atk99"),
+    ("sentinel", "the candidate block address is not resolved through the closure (IsOurServer only)", _PB,
+     json.dumps("| extend Hosting = HostingNow or AttackerHosting\n")[1:-1], json.dumps("| extend Hosting = HostingNow\n")[1:-1],
+     "atk101"),
+    ("logscale", "web alert row checked on its host.name only (destination.ip dropped by the grouping: vhost missed)",
+     "crowdstrike/aia_logscale.md",
+     '         self_hosting=* test(self_hosting > 0) | block_ok := "false" | block_why := "hosting: alert only (an event of this detection hit a hosting alias: host name or destination IP)" ;\n',
+     "", "atk106"),
+    ("fortisiem", "web [block] copies resolve the incident's hostName only (vhost on a hosting address missed)",
+     "fortinet/fortisiem/aia_rules_fortisiem.md",
+     "`AND NOT destIpAddr IN Group:AIA-Hosting-Addresses`: the incident's own server address", "(no server-address check)",
+     "atk106"),
+    ("logscale", "hex-and-dots guess decides 'address' (dead.beef.cafe gets no short key)", "crowdstrike/gen_hosting_keys.py",
+     '        if not is_ip(h) and "." in h:', '        if not re.match(r"^[\\d.:a-f]+$", h) and "." in h:', "atk102"),
+    ("analyzer", "hex-and-dots guess decides 'address' (dead.beef.cafe gets no short key)", "analyzer/aia_analyze.py",
+     '    if "." not in v:\n        return [v]\n    return [v, v.split(".")[0]]',
+     '    if "." not in v or re.match(r"^[\\d.:a-f]+$", v):\n        return [v]\n    return [v, v.split(".")[0]]', "atk102"),
+    ("analyzer", "attack-source hosting resolved without the alias closure", "analyzer/aia_analyze.py",
+     "        todo.extend(links.get(x, ()))\n    return frozenset(seen)", "        pass\n    return frozenset(seen)", "atk101"),
+    ("sentinel", "playbook alias seed from classified rows only (pre-review)", _PB,
+     json.dumps("let K0 = set_union(HostsK, TIPsK);\nlet K1 = set_union(K0, coalesce(toscalar(AR | where")[1:-1],
+     json.dumps("let K0 = Hosts;\nlet K1 = set_union(K0, coalesce(toscalar(AR | where")[1:-1], "atk97"),
+    ("sentinel", "role regex with literal spaces (a tab before hosting is missed)", _PB,
+     "| where R matches regex @'(?i)(^|;)[[:blank:]]*hosting[[:blank:]]*(;|$)' | count) > 0 or AliasDeep;",
+     "| where R matches regex @'(?i)(^|;) *hosting *(;|$)' | count) > 0 or AliasDeep;", "atk100"),
+    ("sentinel", "playbook: no hops beyond the alert's own keys", _PB,
+     json.dumps("let KeyH = K3;\nlet KeyI = K3;")[1:-1], json.dumps("let KeyH = K0;\nlet KeyI = K0;")[1:-1], "atk97"),
+]
+
+
+def _analyzer_blocks_hosting(sc, ctx, code):
+    """Run the analyzer (`code` = mutated source, None = shipped) on the scenario's data in Full mode: does it block for
+    an alert whose ground truth is Role hosting (S17)?"""
+    d = AnalyzerDetector("full")
+    tmp = None
+    if code is not None:
+        tmp = tempfile.mkdtemp(prefix="aia_an_mut_", dir=os.path.join(HERE, "out"))
+        d.path = os.path.join(tmp, "aia_analyze.py")
+        with open(d.path, "w", encoding="utf-8") as fh:
+            fh.write(code)
+    try:
+        res = d.run(sc, ctx.outdir, sc.get("_start") or generate.DEFAULT_START)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return any(a.get("block") and alert_hosting(a, ctx) for al in res.fired.values() for a in al)
+
+
+def resolution_selftest(partial=False):
+    """review 2026-12-13: every RESOLUTION_MUTATIONS edit must make the platform's modelled resolution miss a
+    ground-truth hosting alert of its scenario that would act. Returns (detected, total, problems, notes)."""
+    ok, probs, notes = 0, [], []
+    for plat, name, path, old, new, scen in RESOLUTION_MUTATIONS:
+        pth = os.path.join(PACK, path)
+        text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
+        pairs = old if isinstance(old, list) else [(old, new)]      # several edits = one mutation (independent locks)
+        if any(o not in text for o, _n in pairs):
+            probs.append("S17 resolution mutation %r: target text not in %s" % (name, path))
+            continue
+        mutated = text
+        for o, n in pairs:
+            mutated = mutated.replace(o, n, 1)
+        if plat == "analyzer":       # real code: re-run the mutated analyzer on the scenario's generated data
+            hit = [k for k in SCEN_CTX if k.startswith(scen + "_")]
+            if not hit:
+                (notes if partial else probs).append("S17 resolution mutation %r: scenario %s not in this run" % (name, scen))
+                continue
+            sc_, ctx_ = SCEN_CTX[hit[0]]
+            if _analyzer_blocks_hosting(sc_, ctx_, None):
+                probs.append("S17 resolution: the analyzer blocks for a hosting host in %s WITHOUT a mutation" % scen)
+            elif _analyzer_blocks_hosting(sc_, ctx_, mutated):
+                ok += 1
+            else:
+                probs.append("S17 RESOLUTION MUTATION SURVIVED %r (analyzer, %s)" % (name, scen))
+            continue
+        cases = [(a, c) for p_, a, c in RES_CASES if p_ == plat and scen in str(getattr(c, "outdir", ""))]
+        if not cases:
+            (notes if partial else probs).append("S17 resolution mutation %r: no %s alert of %s to test it on" % (
+                name, plat, scen))
+            continue
+        if not all(platform_hosting(plat, a, c) for a, c in cases):
+            probs.append("S17 resolution: %s misses a ground-truth hosting alert of %s WITHOUT a mutation" % (plat, scen))
+            continue
+        over = {path: mutated}
+        if any(not platform_hosting(plat, a, c, over) for a, c in cases):
+            ok += 1
+        else:
+            probs.append("S17 RESOLUTION MUTATION SURVIVED %r (%s, %s)" % (name, plat, scen))
+    # review 5 2026-12-13: the Sentinel revalidation of the BLOCKED address - a 4-hop chain from the blocked address to a
+    # hosting row (beyond the 3 hops resolved) must revoke (DeepIPNow, fail closed); with that check removed it would stay
+    reval_lit = json.dumps("    DeepIPNow, 'the blocked address alias chain is longer than 3 AIA_AssetClass rows: cannot be revalidated (notification only)',\n")[1:-1]
+    ptxt = open(os.path.join(PACK, _PB), encoding="utf-8").read()
+    chain = [{"host": "a", "short": "a", "ip": "198.51.100.150", "cls": "", "hosting": False},
+             {"host": "a", "short": "a", "ip": "10.9.9.2", "cls": "", "hosting": False},
+             {"host": "b", "short": "b", "ip": "10.9.9.2", "cls": "", "hosting": False},
+             {"host": "b", "short": "b", "ip": "10.9.9.4", "cls": "", "hosting": False},
+             {"host": "c", "short": "c", "ip": "10.9.9.4", "cls": "B", "hosting": True}]
+    if reval_lit not in ptxt:
+        probs.append("S17 revalidation: the Sentinel DeepIPNow revoke reason is missing from the playbook")
+    elif not _sentinel_reval_revokes("198.51.100.150", chain, ptxt):
+        probs.append("S17 revalidation: a 4-hop chain from the blocked address to a hosting row is NOT revoked (Sentinel)")
+    elif _sentinel_reval_revokes("198.51.100.150", chain, ptxt.replace(reval_lit, "", 1)):
+        probs.append("S17 RESOLUTION MUTATION SURVIVED 'revalidation without the blocked-address depth check' (sentinel)")
+    else:
+        ok += 1
+    # review 7 2026-12-13: LogScale AIA-11o resolves Role hosting PER EVENT before the grouping drops host.name. The lab's
+    # firewall data carries no source host name, so this is a synthetic resolution case: an 11o alert whose source NAME (not
+    # its address) is the hosting alias must be hosting; with the per-event aggregation removed it must not be
+    class _C:
+        hosting = frozenset(["stuweb250"])
+        inv_rows = [{"host": "stuweb250", "short": "stuweb250", "ip": "", "cls": "B", "hosting": True},
+                    {"host": "", "short": "", "ip": "192.0.2.250", "cls": "B", "hosting": False}]
+
+        def _key(self, k):
+            return Ctx_key(k)
+
+        def is_hosting(self, k):
+            return Ctx_key(k) in self.hosting
+    a11 = {"rule": "AIA-11o", "via": "fw", "host": "192.0.2.250", "source_names": ["STUWEB250.example.org."]}
+    ltxt = open(os.path.join(PACK, "crowdstrike/aia_logscale.md"), encoding="utf-8").read()
+    if not platform_hosting("logscale", a11, _C()):
+        probs.append("S17 resolution: LogScale AIA-11o misses a hosting source NAME (per-event resolution)")
+    elif platform_hosting("logscale", a11, _C(), {"crowdstrike/aia_logscale.md": ltxt.replace("max(is_hosting, as=hosting_src)", "", 1)}):
+        probs.append("S17 RESOLUTION MUTATION SURVIVED 'AIA-11o hosting resolved after the grouping (host.name dropped)' (logscale)")
+    else:
+        ok += 1
+    # review 9 2026-12-13: Sentinel normalises the alert's host names (full + HostKeyOf short) at action time and the
+    # stored target names in revalidation. The lab's Sentinel emulation already keys alerts by the short host, so the FQDN
+    # path is a synthetic case: an FQDN alert / stored target vs a short-name hosting row with no address linking them
+    class _S:
+        hosting = frozenset(["web9"])
+        inv_rows = [{"host": "web9", "short": "web9", "ip": "", "cls": "B", "hosting": True, "role": "hosting"}]
+
+        def _key(self, k):
+            return Ctx_key(k)
+
+        def is_hosting(self, k):
+            return Ctx_key(k) in self.hosting
+    afq = {"host": "web9.Example.org.", "src_ip": "203.0.113.9", "via": "web", "rule": "AIA-05"}
+    stxt = open(os.path.join(PACK, _PB), encoding="utf-8").read()
+    if not platform_hosting("sentinel", afq, _S()):
+        probs.append("S17 resolution: the Sentinel playbook misses an FQDN alert host vs a short-name hosting row")
+    elif platform_hosting("sentinel", afq, _S(), {_PB: stxt.replace("let K0 = set_union(HostsK, TIPsK);", "let K0 = set_union(Hosts, TIPs);", 1)}):
+        probs.append("S17 RESOLUTION MUTATION SURVIVED 'Sentinel alert host names not normalised' (sentinel)")
+    else:
+        ok += 1
+    tr_lit = json.dumps("let Keys = Hop(Hop(Hop(TRowsN)));")[1:-1]
+    if not _sentinel_reval_target_hosted(["web9.example.org"], _S.inv_rows, stxt):
+        probs.append("S17 revalidation: Sentinel keeps a block whose stored FQDN target is a short-name hosting row")
+    elif _sentinel_reval_target_hosted(["web9.example.org"], _S.inv_rows, stxt.replace(tr_lit, json.dumps("let Keys = Hop(Hop(Hop(TRows)));")[1:-1], 1)):
+        probs.append("S17 RESOLUTION MUTATION SURVIVED 'Sentinel revalidation target names not normalised' (sentinel)")
+    else:
+        ok += 1
+    # review 10 2026-12-13: two spellings of one IPv6 address (inventory 2001:0DB8:0:0:0:0:0:1, observed 2001:db8::1) must
+    # resolve to the same host on Sentinel (IpKeyOf = parse_ipv6) and LogScale (generated keys canonical; [ASSUMPTION] the
+    # observed field arrives in the compressed lower-case form) - synthetic (the lab's generated data is IPv4)
+    class _V:
+        hosting = frozenset(["s6", "2001:0db8:0:0:0:0:0:1", "2001:db8::1"])
+        inv_rows = [{"host": "s6", "short": "s6", "ip": "2001:0db8:0:0:0:0:0:1", "cls": "B", "hosting": True, "role": "hosting",
+                     "ipc": "2001:db8::1", "hc": ""}]
+
+        def _key(self, k):
+            return Ctx_key(k)
+
+        def is_hosting(self, k):
+            return Ctx_key(k) in self.hosting or _framework.canon_ip(k) in self.hosting
+    a6s = {"host": "web6", "_tips": ["2001:db8::1"], "src_ip": "203.0.113.6", "via": "web", "rule": "AIA-05"}
+    a6l = {"targets": ["web6|2001:db8::1"], "src_ip": "203.0.113.6", "via": "web", "rule": "AIA-05"}   # source-keyed (no own host)
+    gtxt = open(os.path.join(PACK, "crowdstrike/gen_hosting_keys.py"), encoding="utf-8").read()
+    for plat_, al_, path_, old_, new_ in (
+            ("sentinel", a6s, _PB, "let IpKeyOf = (x:string) { tolower(tostring(parse_ipv6(trim(' ', x)))) };",
+             "let IpKeyOf = (x:string) { tolower(trim(' ', x)) };"),
+            ("logscale", a6l, "crowdstrike/gen_hosting_keys.py", "        ip = canon_ip(ip)", "        ip = ip")):
+        base_ = open(os.path.join(PACK, path_), encoding="utf-8").read()
+        if not platform_hosting(plat_, al_, _V()):
+            probs.append("S17 resolution: %s misses a hosting address written in another IPv6 spelling" % plat_)
+        elif platform_hosting(plat_, al_, _V(), {path_: base_.replace(old_, new_)}):   # every copy (block + revalidation)
+            probs.append("S17 RESOLUTION MUTATION SURVIVED '%s: IPv6 spellings not canonicalised'" % plat_)
+        else:
+            ok += 1
+    # review 6 2026-12-13: FortiSIEM / FortiGate revalidation (a procedure, modelled from its § 7 rule list): a block whose
+    # target BECAME hosting, whose blocked address is now a hosting address, or with the hosting list / marker missing must
+    # be revoked; each rule removed must leave one of those blocks active
+    FSMR = "fortinet/fortisiem/aia_response_fortisiem.md"
+    ftxt = open(os.path.join(PACK, FSMR), encoding="utf-8").read()
+    cases = [(True, False, True), (False, True, True), (False, False, False)]   # (target hosting, address hosting, marker)
+    if not all(_fsm_reval_revokes(c, ftxt) for c in cases):
+        probs.append("S17 revalidation: FortiSIEM / FortiGate keeps a block on a hosting target / address or without the list")
+    else:
+        for lit in FSM_REVAL_LITS:
+            if all(_fsm_reval_revokes(c, ftxt.replace(lit, "", 1)) for c in cases):
+                probs.append("S17 RESOLUTION MUTATION SURVIVED 'FortiSIEM revalidation without: %s'" % lit[:50])
+            else:
+                ok += 1
+    return ok, len(RESOLUTION_MUTATIONS) + 6 + len(FSM_REVAL_LITS), probs, notes
+
+
+def _sentinel_reval_target_hosted(targets, rows, ptxt):
+    """Model of the playbook revalidation of the stored TARGETS: names normalised (full + short) only with TRowsN."""
+    norm = json.dumps("let Keys = Hop(Hop(Hop(TRowsN)));")[1:-1] in ptxt
+    keys = set()
+    for k in targets:
+        k = str(k).strip().lower().rstrip(".")
+        keys.add(k)
+        if norm:
+            keys.add(Ctx_key(k))
+    k3, _deep = _closure(rows, keys, hops=3)
+    return any(_row_keys(r) & k3 for r in rows if r["hosting"])
+
+
+def Ctx_key(k):
+    k = str(k or "").strip().lower()
+    return _framework.Ctx._key(k)
+
+
+FSM_REVAL_LITS = ("- **Role hosting (review 6):** any stored target is now in `AIA-Hosting` (every alias re-resolved), **or the blocked",
+                  "  address itself** is now in `AIA-Hosting-Addresses` - revoke",
+                  "- `AIA-Hosting-Addresses` is empty or its marker `192.0.0.170/32` is missing - revoke **every** AIA block")
+
+
+def _fsm_reval_revokes(case, text):
+    tgt, addr, marker = case
+    rule_t = FSM_REVAL_LITS[0] in text
+    rule_a = FSM_REVAL_LITS[0] in text and FSM_REVAL_LITS[1] in text
+    rule_m = FSM_REVAL_LITS[2] in text
+    return (tgt and rule_t) or (addr and rule_a) or (not marker and rule_m)
+
+
+def _sentinel_reval_revokes(ip, rows, ptxt):
+    """Model of the playbook revalidation for the BLOCKED address: 3-hop closure over all rows (Hop x3), HostingIP when a
+    hosting row is inside it, DeepIPNow when a 4th hop exists - each only when its revoke reason is in the playbook text."""
+    k3, deep = _closure(rows, {ip}, hops=3)
+    hosted = any(_row_keys(r) & k3 for r in rows if r["hosting"])
+    has_hosted = json.dumps("    HostingIP, 'hosting: alert only - the blocked address itself")[1:-1] in ptxt
+    has_deep = json.dumps("    DeepIPNow, 'the blocked address alias chain is longer than 3")[1:-1] in ptxt
+    return (hosted and has_hosted) or (deep and has_deep)
+
+
+# ---- review 6: S17 notification equality - the cap removes actions, never a notification ---------------
+def _notify_set(routes, texts, cls, conf, mode, hosting, kind="seq", conflict=False):
+    """review 10: the notification MULTISET (a Counter of channels: a duplicate mail counts) for one alert kind -
+    seq (AIA-SEQ / KEY PROVEN), other (any other EDR High, e.g. KEY EXPRESSION) or web (web-only IDs)."""
+    import collections
+    out = collections.Counter()
+    for r in routes:
+        if str(r.get("text")) not in (texts.get(r.get("source")) or ""):
+            continue                                     # a route whose production literal is gone notifies nobody
+        md = str(r.get("modes") or "all")
+        if cls not in (r.get("classes") or []) or conf not in (r.get("confidence") or []):
+            continue
+        if md != "all" and mode not in [x.strip() for x in md.split(",")]:
+            continue
+        h = r.get("hosting") or "any"
+        if (h == "exclude" and hosting) or (h == "only" and not hosting):
+            continue
+        if kind not in (r.get("kinds") or ["seq", "other", "web"]):
+            continue
+        cf = r.get("conflict") or "any"          # review 20: a class-conflict host is compared with its non-hosting twin
+        if (cf == "exclude" and conflict) or (cf == "only" and not conflict):
+            continue
+        out[r.get("channel")] += 1
+    return out
+
+
+def notify_invariants(override=None, routes_by=None):
+    """S17 (notifications): for every platform, class A-E, confidence High / Medium and mode, a Role hosting host gets the
+    SAME notification channels as a non-hosting host of that class (only actions are removed); every declared route's
+    production literal present. Returns [(id, problem)]."""
+    probs = []
+    routes_by = routes_by if routes_by is not None else {p: (MODEL_CFG.get(p) or {}).get("notify_routes") or []
+                                                         for p in HOSTING_PLATFORMS}
+    texts = {}
+    for plat in HOSTING_PLATFORMS:
+        rs = routes_by.get(plat) or []
+        if not rs:
+            probs.append(("S17N", "%s: no notify_routes in its action model" % plat))
+            continue
+        for r in rs:
+            src = r.get("source")
+            if src not in texts:
+                fp = os.path.join(PACK, src or "")
+                texts[src] = (override or {}).get(src, open(fp, encoding="utf-8").read() if os.path.isfile(fp) else "")
+            if str(r.get("text")) not in texts[src]:
+                probs.append(("S17N", "%s notify route %s: literal not in %s (removed or changed)" % (plat, r.get("id"), src)))
+        for cls in "ABCDE":
+            for conf in ("High", "Medium"):
+                for mode in ("audit", "contain-light", "full"):
+                    for kind, cf in [(k_, c_) for k_ in ("seq", "other", "web") for c_ in (False, True)]:
+                        a = _notify_set(rs, texts, cls, conf, mode, False, kind, cf)
+                        b = _notify_set(rs, texts, cls, conf, mode, True, kind, cf)
+                        # review 11: coverage - every High / Medium alert kind notifies someone in every mode and class
+                        if not a:
+                            probs.append(("S17N", "%s class %s %s %s %s: NO notification route at all (every alert must "
+                                                  "notify in every mode)" % (plat, cls, conf, mode, kind)))
+                        if a != b:
+                            probs.append(("S17N", "%s class %s%s %s %s %s: hosting host notified %s, non-hosting %s" % (
+                                plat, cls, " (conflict)" if cf else "", conf, mode, kind, dict(b) or "NOBODY",
+                                dict(a) or "nobody")))
+    return probs
+
+
+NOTIFY_MUTATIONS = [
+    ("Fusion: hosting Full notify workflow dropped (a gap)", "crowdstrike/fusion_workflows.md",
+     "| WF-HOST-H-C | `AIA Hosting C/D/E High: notify (Full), alert only`", "| WF-HOST-X | (removed)"),
+    ("Fusion: the Full-mode notify for other C/D/E Highs dropped (KEY EXPRESSION reaches nobody)", "crowdstrike/fusion_workflows.md",
+     "| WF-CDE-H-O | `AIA C/D/E High (other): notify (Full)`", "| WF-CDE-X | (removed)"),
+    ("Fusion: WF-HOST-H-C no longer mirrors WF-CDE-H-C's exclusions (a conflict hosting host gets an extra mail)",
+     "crowdstrike/fusion_workflows.md",
+     "| **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **and** `AIA-Hosting`",
+     "| C, D, E **and** `AIA-Hosting`"),
+    ("FortiEDR: class playbook notifications removed", "fortinet/fortiedr/README.md",
+     "| `AIA-PB-B` | Email (SOC) + Send Syslog |", "| `AIA-PB-B` | none |"),
+    ("Defender: page rule narrowed to class groups", "microsoft/defender/README.md",
+     "| AIA page | **High** | All (including Ungrouped) |", "| AIA page | **High** | `AIA-Class-A` ... `AIA-Class-E` |"),
+]
+
+
+def notify_mutation_selftest():
+    ok, probs = 0, []
+    for name, path, old, new in NOTIFY_MUTATIONS:
+        txt = open(os.path.join(PACK, path), encoding="utf-8").read()
+        if old not in txt:
+            probs.append("S17N mutation %r: target text not in %s" % (name, path))
+            continue
+        if notify_invariants({path: txt.replace(old, new, 1)}):
+            ok += 1
+        else:
+            probs.append("S17N MUTATION SURVIVED %r" % name)
+    # a route set where the hosting-only route is missing must fail (model-level)
+    rb = {p: list((MODEL_CFG.get(p) or {}).get("notify_routes") or []) for p in HOSTING_PLATFORMS}
+    rb["falcon"] = [r for r in rb["falcon"] if r.get("hosting") != "only"]
+    if notify_invariants(None, rb):
+        ok += 1
+    else:
+        probs.append("S17N MODEL MUTATION SURVIVED: falcon without its hosting-only notify route")
+    # review 10: a DUPLICATE must be caught too - the pre-pass-10 WF-HOST-H (every hosting High, every mode, web included)
+    rb2 = {p: list((MODEL_CFG.get(p) or {}).get("notify_routes") or []) for p in HOSTING_PLATFORMS}
+    rb2["falcon"] = [dict(r, modes="all", kinds=["seq", "other", "web"]) if r.get("id") == "wf-host-h-n" else r
+                     for r in rb2["falcon"]]
+    if any("hosting host notified" in x for _k, x in notify_invariants(None, rb2)):
+        ok += 1
+    else:
+        probs.append("S17N MODEL MUTATION SURVIVED: a hosting workflow that duplicates a mail (every mode, web included)")
+    # review 20: the hosting Full route without WF-CDE-H-C's conflict exclusion = a duplicate mail for a conflict host
+    rb3 = {p: list((MODEL_CFG.get(p) or {}).get("notify_routes") or []) for p in HOSTING_PLATFORMS}
+    rb3["falcon"] = [dict(r, conflict="any") if r.get("id") == "wf-host-h-c" else r for r in rb3["falcon"]]
+    if any("(conflict)" in x for _k, x in notify_invariants(None, rb3)):
+        ok += 1
+    else:
+        probs.append("S17N MODEL MUTATION SURVIVED: hosting Full route without the conflict exclusion")
+    return ok, len(NOTIFY_MUTATIONS) + 3, probs
+
+
+# ---- review 14: S17 ORDER - in a text pipeline (LogScale CQL), a gate that reads a field must come AFTER
+# the line that defines it, inside the same fenced code block; the cap text being present is not enough. (Sentinel KQL
+# cannot reference a later `let` - it does not compile - and the other platforms' rules are not pipelines.)
+ORDER_FILE = "crowdstrike/aia_logscale.md"
+ORDER_RULES = [   # (field, defining literal, gate literal)
+    ("t_hosting", "| groupBy([source.ip], function=count(as=t_hosting))},", 'destination.ip!=* t_hosting > 0 | block_ok := "false"'),
+    ("self_h", "| HOSTKEY(host.name, self_h) | HOSTKEY(destination.ip, self_i)", "| case { test(self_h + self_i > 0) | block_ok := "),
+    # review 21 (EVHOST): per-event hosting is defined before the groupBy that aggregates it into the alert row
+    ("ev_hosting", "| HOSTKEY(host.name, ev_h) | HOSTKEY(destination.ip, ev_i) | ev_hosting := ev_h + ev_i",
+     "max(ev_hosting, as=self_hosting)"),
+    ("hk_marker", 'count(as=hk_marker)}, field=[], key=[], include=[hk_marker], mode=left)', "| case { hk_marker >= 1 ; * | block_ok := "),
+    ("t_v6only", "groupBy([source.ip], function=count(as=t_v6only))},", '| case { t_v6only > 0 | block_ok := "false"'),
+    ("atk_hosted", "| HOSTKEY(attacker_ip, atk_hosted)", "| case { atk_hosted = 1 | block_ok := "),
+    ("is_hosting", "| is_hosting := s_hosted + n_hosted", "max(is_hosting, as=hosting_src)"),
+    ("hosting_src", "max(is_hosting, as=hosting_src)", "| case { hosting_src > 0 | block_ok := "),
+    ("ip_hosted", "| HOSTKEY(ip, ip_hosted)", "ip_hosted = 1 | revoke := "),
+    ("t_v6", "{ti=/:/ | count(as=t_v6)}", "t_v6 > 0 | revoke := "),
+    ("t_hosting (revalidation)", "{test(h_hosted + i_hosted > 0) | count(as=t_hosting)}", "t_hosting > 0 | revoke := "),
+]
+
+
+def _fenced_blocks(text):
+    blocks, cur, inside = [], [], False
+    for ln in text.split("\n"):
+        if ln.strip().startswith("```"):
+            if inside:
+                blocks.append("\n".join(cur))
+                cur = []
+            inside = not inside
+            continue
+        if inside:
+            cur.append(ln)
+    return blocks
+
+
+def pipeline_order_invariants(override=None):
+    """S17 ORDER: [(id, problem)] - every gate occurrence has its field's definition earlier in the same code block, and
+    every rule's gate occurs at least once."""
+    text = (override or {}).get(ORDER_FILE)
+    if text is None:
+        text = open(os.path.join(PACK, ORDER_FILE), encoding="utf-8").read()
+    probs = []
+    for field, dlit, glit in ORDER_RULES:
+        seen = False
+        for b in _fenced_blocks(text):
+            pos = 0
+            while True:
+                g = b.find(glit, pos)
+                if g < 0:
+                    break
+                seen = True
+                d = b.find(dlit)
+                if d < 0 or d > g:
+                    probs.append(("S17", "%s: gate reading %s sits before (or without) the line that defines it in its code "
+                                         "block (%s)" % (ORDER_FILE, field, glit[:50])))
+                pos = g + 1
+        if not seen:
+            probs.append(("S17", "%s: gate for %s not found (%s)" % (ORDER_FILE, field, glit[:50])))
+    # review 21: every query that ends with ATTACKERIP aggregates per-event hosting into its alert row (EVHOST)
+    for b in _fenced_blocks(text):
+        if "// + ATTACKERIP with" in b and "as=self_hosting)" not in b:
+            first = next((ln for ln in b.split("\n") if ln.strip()), "")[:60]
+            probs.append(("S17", "%s: ATTACKERIP query without per-event hosting (EVHOST / self_hosting): %s" % (
+                ORDER_FILE, first)))
+    return probs
+
+
+def order_mutation_selftest():
+    """Move each gate line above its definition (the review 14 bug) - it must be reported."""
+    text = open(os.path.join(PACK, ORDER_FILE), encoding="utf-8").read()
+    ok, probs = 0, []
+    for field, dlit, glit in ORDER_RULES:
+        lines = text.split("\n")
+        gi = next((i for i, l in enumerate(lines) if glit in l), None)
+        di = next((i for i, l in enumerate(lines) if dlit in l), None)
+        if gi is None or di is None or di >= gi:
+            probs.append("S17 ORDER mutation %s: gate / definition not found in order (update ORDER_RULES)" % field)
+            continue
+        g = lines.pop(gi)
+        lines.insert(di, g)
+        if pipeline_order_invariants({ORDER_FILE: "\n".join(lines)}):
+            ok += 1
+        else:
+            probs.append("S17 ORDER MUTATION SURVIVED: %s gate moved above its definition" % field)
+    # review 21: the WEBSHELL rows grouping without max(ev_hosting) (the reviewed vhost gap) must be reported
+    old = "| groupBy([source.ip, host.name], function=[max(ev_hosting, as=self_hosting), count(as=rows),"
+    if old in text and pipeline_order_invariants({ORDER_FILE: text.replace(old, "| groupBy([source.ip, host.name], function=[count(as=rows),", 1)}):
+        ok += 1
+    else:
+        probs.append("S17 ORDER MUTATION SURVIVED: WEBSHELL rows grouped without per-event hosting (EVHOST)")
+    return ok, len(ORDER_RULES) + 1, probs
+
+
+def hosting_mutation_selftest(models):
+    """Every HOSTING_MUTATIONS text edit, every platform's cap dropped from its model, and an acting alert on a hosting
+    host (safety_violations) must be reported. Returns (detected, total, problems)."""
+    ok, probs, n = 0, [], 0
+    for name, path, old, new in HOSTING_MUTATIONS:
+        n += 1
+        pth = os.path.join(PACK, path)
+        text = open(pth, encoding="utf-8").read() if os.path.isfile(pth) else ""
+        if old not in text:
+            probs.append("S17 mutation %r: target text not in %s (update HOSTING_MUTATIONS)" % (name, path))
+            continue
+        if hosting_invariants({path: text.replace(old, new, 1)}, models)[0]:
+            ok += 1
+        else:
+            probs.append("S17 MUTATION SURVIVED %r in %s" % (name, path))
+    caps = {p: (MODEL_CFG.get(p) or {}).get("hosting_cap") for p in HOSTING_PLATFORMS}
+    for plat in HOSTING_PLATFORMS:
+        n += 1
+        c2 = dict(caps)
+        c2[plat] = None
+        if any(plat in x for _k, x in hosting_invariants(None, models, c2)[0]):
+            ok += 1
+        else:
+            probs.append("S17 MODEL MUTATION SURVIVED: hosting_cap removed from action_model/%s.yaml" % plat)
+    n += 1     # review 8: the FortiEDR cap must stay district-scoped
+    c3 = dict(caps)
+    if c3.get("fortiedr"):
+        c3["fortiedr"] = {k: v for k, v in c3["fortiedr"].items() if k != "scope"}
+    if any("district-scoped" in x for _k, x in hosting_invariants(None, models, c3)[0]):
+        ok += 1
+    else:
+        probs.append("S17 MODEL MUTATION SURVIVED: FortiEDR hosting_cap without scope: district")
+    n += 1     # the per-alert check itself
+    if "S17" in safety_violations({"block"}, set(), {"hosting": True, "platform_hosting": False, "block_ok": True,
+                                                     "block_ip": "203.0.113.9"},
+                                  "AIA-05", "High", "web", "B", "full", _S17Ctx()):
+        ok += 1
+    else:
+        probs.append("S17 MUTATION SURVIVED: an alert on a hosting host with a block is not reported by safety_violations")
+    return ok, n, probs
+
+
+class _S17Ctx:
+    """Minimal context for the per-alert S17 self-check."""
+    memberships, hosting = {}, frozenset(["web17"])
+
+    def public_ip(self, ip):
+        return True
+
+    def allowlisted(self, ip):
+        return False
+
+    def asset_classes(self, k):
+        return set()
+
+
 # ---- 2026-12-13: S13 per-host sliding windows (design decision A) --------------------------------------------------
 # Every window, throttle, anchor and corroboration is evaluated on each host's own sliding event-time timeline
 # (corroboration may additionally key on the source, never merges hosts); no shared fixed time bucket. Where a platform
@@ -2526,7 +3527,9 @@ WATCHLIST_COLUMNS = ("Value", "Type", "Owner", "Reason", "Expires", "Host", "IP"
                      "ReleasedUtc", "WatermarkUtc", "ReleasedBy", "Why", "ip", "Category", "Source", "Basis", "BlockDays",
                      # 2026-12-13: the optional TI lists AIA-11 reads (analyzer/build_feed_lists.py headers):
                      # ARTEX_AI = ip, cluster, source, added; NemesIIS_IOC = ip, category, source, added
-                     "cluster", "category", "source", "added")
+                     "cluster", "category", "source", "added",
+                     # v0.1.2-test: the optional AIA_AssetClass column Pilot (Sentinel pilot scope)
+                     "Pilot")
 WATCHLIST_FILES = (("microsoft/sentinel/rules/*.yaml", "yaml"), ("microsoft/sentinel/functions/*.yaml", "yaml"),
                    ("microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json", "json"), ("microsoft/defender/aia_custom_detections.kql", "kql"))
 _KQL_TOK = re.compile(r'@"(?:[^"]|"")*"|@\'(?:[^\']|\'\')*\'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|//[^\n]*|'
@@ -2624,6 +3627,63 @@ def watchlist_invariants(override=None):
                 probs.append(("S16", "%s (%s, line %d): watchlist column %s read by name - use column_ifexists(\"%s\", \"\") "
                                      "(a just-uploaded watchlist can return no rows and the query then fails to compile)" % (
                                          rel, label[:40], line, col, col)))
+    return probs + import_invariants(override)
+
+
+# ---- v0.1.2-test "easy import" (S16, fixed, mutation-tested with S16): a district imports the SAME unedited Sentinel files
+# and configures them through watchlists only. In every shipped Sentinel rule / saved-function query: (S16b) no __AIA_*__
+# placeholder; (S16c) every rule reads the optional AIA_AssetClass column Pilot through column_ifexists, builds PilotSet and
+# filters the alert targets on it on the line right before the title (after all correlation); (S16d) every AIA_Config key a
+# query reads is a key of the shipped template (microsoft/sentinel/watchlist_AIA_Config.csv); (S16e) the alert title starts with the
+# exact rule ID (AIA-03a / AIA-03e / AIA-04a / AIA-04b / AIA-03w ...; the file name's ID; the IIS web view file is AIA-03w, formerly AIA-03b).
+PILOT_COL_TEXT = 'IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";'
+PILOT_SET_TEXT = 'let PilotSet = toscalar(AIA_Class | where IsPilot'
+TITLE_ID = {}       # v0.1.2-test: AIA-03b renamed AIA-03w - every file ID is its title ID
+
+
+def _config_template_keys():
+    import csv
+    p = os.path.join(PACK, "microsoft", "sentinel", "watchlist_AIA_Config.csv")
+    with open(p, encoding="utf-8", newline="") as fh:
+        return {(r.get("Key") or "").strip() for r in csv.DictReader(fh)} - {""}
+
+
+def import_invariants(override=None):
+    import glob
+    override = override or {}
+    probs, keys = [], _config_template_keys()
+    for pat in (SENTINEL_RULES_GLOB, SENTINEL_FUNCS_GLOB):
+        for p in sorted(glob.glob(os.path.join(PACK, pat))):
+            rel = os.path.relpath(p, PACK)
+            text = override.get(rel, open(p, encoding="utf-8").read())
+            q = _framework.yaml_query_block(text, dedent=True) or ""
+            code = "\n".join(l for l in q.split("\n") if not l.strip().startswith("//"))
+            for m in re.finditer(r"__AIA_[A-Za-z0-9_]+__|__aia_[a-z0-9_]+__", code):
+                probs.append(("S16b", "%s: placeholder %s in the query - site values come from AIA_Config, never from an edited "
+                                      "query (a fixed-ID re-import would wipe the edit)" % (rel, m.group(0))))
+            for m in re.finditer(r'(?:SearchKey\)|\bK)\s*=~\s*"([^"]*)"', code):
+                if m.group(1) not in keys:
+                    probs.append(("S16d", "%s: AIA_Config key %r is not in microsoft/sentinel/watchlist_AIA_Config.csv" % (rel, m.group(1))))
+            if pat != SENTINEL_RULES_GLOB:
+                continue
+            lines = code.split("\n")
+            if PILOT_COL_TEXT not in code or PILOT_SET_TEXT not in code:
+                probs.append(("S16c", "%s: the AIA_AssetClass Pilot column read / PilotSet is missing" % rel))
+            ti = [i for i, l in enumerate(lines) if l.lstrip().startswith("| extend AIA_Title = ")]
+            if len(ti) != 1 or ti[0] == 0 or not lines[ti[0] - 1].lstrip().startswith("| where array_length(PilotSet) == 0 or ") \
+                    or "PilotSet)" not in lines[ti[0] - 1]:
+                probs.append(("S16c", "%s: the pilot filter (| where array_length(PilotSet) == 0 or ... in (PilotSet)) is not the "
+                                      "line right before the title (it must run on the alert target, after all correlation)" % rel))
+            elif sum(1 for l in lines if "PilotSet" in l) != 2:
+                probs.append(("S16c", "%s: PilotSet used outside the final filter (the pilot scope must never narrow a "
+                                      "correlation input)" % rel))
+            fid = os.path.basename(p).split("_")[0]
+            want = TITLE_ID.get(fid, fid)
+            mt = re.search(r"\| extend AIA_Title = strcat\((AIA_ID|AIA_Rule), ", code)
+            ma = mt and [x for x in re.finditer(r"\b%s = (iff\([^\n]*?\)|\"[^\"]*\")" % mt.group(1), code)
+                         if x.start() < mt.start()]       # the last assignment before the title
+            if not ma or want not in re.findall(r'"(AIA-[^"]*)"', ma[-1].group(1)):
+                probs.append(("S16e", "%s: the alert title does not start with the exact rule ID %s" % (rel, want)))
     return probs
 
 
@@ -2645,6 +3705,23 @@ def _s16_mutations():
         ("defender: TI list read by a named column", "microsoft/defender/aia_custom_detections.kql",
          "(_GetWatchlist('AIA_TI') | project IP = tostring(SearchKey), TIList = \"AIA_TI\")",
          "(_GetWatchlist('AIA_TI') | project IP = tostring(ip), TIList = \"AIA_TI\")"),
+        # v0.1.2-test (easy import): Pilot / AIA_Config reads, placeholders, pilot filter placement, config keys, titles
+        ("rule: Pilot unwrapped", "microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml", w % "Pilot", "tostring(Pilot)"),
+        ("function: AIA_Config Value unwrapped", "microsoft/sentinel/functions/AIA_SEQ_ProcSteps.yaml",
+         'V = trim(@"\\s+", tostring(column_ifexists("Value", "")))', 'V = trim(@"\\s+", tostring(Value))'),
+        ("function: a placeholder back in a query", "microsoft/sentinel/functions/AIA_SEQ_FileSteps.yaml",
+         '|\\\\webapps\\\\|/var/www/)"', '|\\\\webapps\\\\|/var/www/|__AIA_WEBROOT_1__)"'),
+        ("rule: pilot filter dropped", "microsoft/sentinel/rules/AIA-09_SystematicProbingThenHit.yaml",
+         "  | where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0\n", ""),
+        ("rule: pilot filter on a correlation input", "microsoft/sentinel/rules/AIA-SEQ_HostSequence.yaml",
+         "  let Steps = union Core, ImpairSteps;", "  let Steps = union Core, ImpairSteps | where array_length(PilotSet) == 0 or HostKey in (PilotSet);"),
+        ("rule: Pilot column read dropped", "microsoft/sentinel/rules/AIA-01_MarkerTokenUnderWebWorker.yaml",
+         ', IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";', ', IsPilot = false;'),
+        ("function: unknown AIA_Config key", "microsoft/sentinel/functions/AIA_SEQ_WebStepsAll.yaml", 'K =~ "WebRoot"', 'K =~ "WebRoots"'),
+        ("rule: title back to the family ID", "microsoft/sentinel/rules/AIA-04a_WebWorkerWritesScriptPage.yaml",
+         "| extend AIA_Title = strcat(AIA_Rule, ", "| extend AIA_Title = strcat(AIA_ID, "),
+        ("rule: wrong rule letter in the title", "microsoft/sentinel/rules/AIA-03e_MachineKeyExpression_Process.yaml",
+         'AIA_Rule = "AIA-03e"', 'AIA_Rule = "AIA-03a"'),
     ]
 
 
@@ -2863,6 +3940,21 @@ def main(argv=None):
     problems += ["SAFETY %s (key tiers): %s" % (k, v) for k, v in key_probs]
     key_ok, key_n, key_mut_probs = key_tier_mutation_selftest(models)
     problems += key_mut_probs
+    # 2026-12-13 (design decision): S17 Role hosting never acts - every platform's cap, every acting entry, mutation-tested
+    s17_probs, s17_n = hosting_invariants(None, models)
+    problems += ["SAFETY %s (Role hosting): %s" % (k, v) for k, v in s17_probs]
+    s17_ok, s17_mn, s17_mut_probs = hosting_mutation_selftest(models)
+    problems += s17_mut_probs
+    # review 14: S17 ORDER (LogScale pipeline: every gate after the line that defines its field), mutation-tested
+    s17o_probs = pipeline_order_invariants()
+    problems += ["SAFETY %s (Role hosting order): %s" % (k, v) for k, v in s17o_probs]
+    s17o_ok, s17o_n, s17o_mut = order_mutation_selftest()
+    problems += s17o_mut
+    # review 6: S17 notification equality (only actions are removed), mutation-tested
+    s17n_probs = notify_invariants()
+    problems += ["SAFETY %s (Role hosting notifications): %s" % (k, v) for k, v in s17n_probs]
+    s17n_ok, s17n_n, s17n_mut = notify_mutation_selftest()
+    problems += s17n_mut
     # 2026-12-13: S15 Microsoft Sentinel platform limits (10,000-character query, functions resolvable, windows inside the
     # queryPeriod / identity window = queryPeriod), mutation-tested every run
     s15_probs, s15_len = sentinel_limits()
@@ -2874,6 +3966,10 @@ def main(argv=None):
     problems += ["SAFETY %s (watchlist columns): %s" % (k, v) for k, v in s16_probs]
     s16_ok, s16_n, s16_mut_probs = watchlist_selftest()
     problems += s16_mut_probs
+    problems += __import__("runpy").run_path(os.path.join(HERE, "checks", "crowdstrike_import.py"))["problems"]()  # 2026-12-13 v0.1.2-test CrowdStrike import
+    problems += ["SENTINELONE IMPORT (v0.1.2-test): %s" % x for x in __import__("checks.sentinelone_import", fromlist=["run"]).run(PACK)]   # sentinelone/import/: gen --check + loader selftests
+    problems += ["SENTINEL IMPORT / REPLAY (v0.1.2-test): %s" % x for x in __import__("checks.sentinel_import", fromlist=["run"]).run(PACK)]   # microsoft/sentinel/import + microsoft/sentinel/replay: --check, drift, mutations
+    problems += ["SENTINEL DEPLOY / PREFLIGHT (v0.1.2-test): %s" % x for x in __import__("checks.sentinel_preflight", fromlist=["run"]).run(PACK)]   # microsoft/sentinel/deploy --check + preflight hygiene / drift guard / mutations
     dets = [AnalyzerDetector(o.mode), SigmaDetector(o.sigma_venv)]
     dvars = ["strict", "nrt"] if o.defender_variant == "both" else [o.defender_variant]
     for plat in _framework.PLATFORMS:
@@ -2917,13 +4013,22 @@ def main(argv=None):
         len(win_probs), win_ok, win_n))
     print("  key-tier invariants S14 (KEY EXPRESSION never acts alone, review 11): %d problem(s); key-tier mutations "
           "%d/%d detected" % (len(key_probs), key_ok, key_n))
+    print("  hosting invariants S17 (design decision 2026-12-13: Role hosting never acts - %d platforms, %d acting-entry "
+          "combinations of mode / variant / class / confidence / evidence checked on a hosting host): %d problem(s); "
+          "S17 mutations %d/%d detected" % (len(HOSTING_PLATFORMS), s17_n, len(s17_probs), s17_ok, s17_mn))
+    print("  hosting order S17 (review 14: LogScale gates after the line that defines their field): %d problem(s); "
+          "order mutations %d/%d detected" % (len(s17o_probs), s17o_ok, s17o_n))
+    print("  hosting notifications S17N (review 6: a hosting host gets the same notification set as its class, every "
+          "platform / class / confidence / mode): %d problem(s); S17N mutations %d/%d detected" % (
+              len(s17n_probs), s17n_ok, s17n_n))
     s15_rules = {k: v for k, v in s15_len.items() if k.startswith("microsoft/sentinel/rules/")}
     s15_funcs = {k: v for k, v in s15_len.items() if k.startswith("microsoft/sentinel/functions/")}
     print("  Sentinel limits S15 (2026-12-13: query <= %d chars, functions resolvable, windows <= queryPeriod): %d problem(s); "
           "%d rule queries (max %d), %d saved-function bodies (max %d); S15 mutations %d/%d detected" % (
               SENTINEL_QUERY_MAX, len(s15_probs), len(s15_rules), max(s15_rules.values() or [0]), len(s15_funcs),
               max(s15_funcs.values() or [0]), s15_ok, s15_n))
-    print("  watchlist columns S16 (2026-12-13: every by-name watchlist column read through column_ifexists): %d problem(s); "
+    print("  watchlist columns S16 (2026-12-13: every by-name watchlist column read through column_ifexists; v0.1.2-test: no "
+          "placeholders, Pilot scope last, known AIA_Config keys, exact rule ID in titles): %d problem(s); "
           "S16 mutations %d/%d detected" % (len(s16_probs), s16_ok, s16_n))
     for k, v in sorted(s15_len.items()):
         if v > SENTINEL_QUERY_WARN:
@@ -3001,6 +4106,12 @@ def main(argv=None):
                        "fired": {d.name: sorted(results[d.name].fired) for d in dets}})
 
     print("\n".join(fmt_table(header, all_rows, widths)))
+    # review 2026-12-13: S17 resolution mutations, on the hosting scenarios' alerts collected during this run
+    res_ok, res_n, res_probs, res_notes = resolution_selftest(partial)
+    problems += res_probs
+    print("\nS17 resolution (review 2026-12-13: each platform's own Role-hosting lookup modelled from its production "
+          "text): %d ground-truth hosting alert(s) that would act without the cap; resolution mutations %d/%d detected%s" % (
+              len(RES_CASES), res_ok, res_n, "; " + "; ".join(res_notes) if res_notes else ""))
     print("\nResponse per asset class (expected tier for the scenario's target class; matrix from docs/SPEC.md):")
     for dl in details:
         print("\n".join(dl))

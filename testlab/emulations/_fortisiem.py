@@ -290,6 +290,7 @@ def alert(rule_name, evs, ctx, summary, **kw):
             cs = set().union(*(d.get(k, set()) for k in names | dests))
             a["asset_class"] = "B" if not cs else (next(iter(cs)) if len(cs) == 1 else "X")
         a["platform_class"] = True
+        a["_ev_ips"] = sorted(dests - {""})      # review 21: the incident's own server address(es) (destIpAddr)
     a.update(kw)
     return a
 

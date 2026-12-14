@@ -109,7 +109,7 @@ RULE_TEXT = FP_TEXT + S.NET_RULE_TEXT + [
              _kql.STEP_DECODE_VERB, _kql.STEP_NETRECON_FN, _kql.STEP_NETRECON_CMD, _kql.STEP_RECON_FN, _kql.STEP_RECON_CMD, _kql.STEP_VERIFY_FN, _kql.STEP_VERIFY_CMD,
              _kql.MARKER, E04B.DEST, E04B.CERTUTIL, E04B.DECODE, E04B.WRITE, E04B.CERT_IMG, WEB_DL, WEB_WRITE, WEB_RECON,
              WEB_DECODE, S.Q_SCRIPT, S.Q_EXEC, S.Q_CODESHAPE, S.Q_DIRECTIVE, S.Q_SECRET, S.Q_CMDTOK, S.Q_B64PARAM, S.Q_DECODEDCMD] + \
-    [x for x in E04A.RULE_TEXT if not x.startswith('| extend AIA_ID')] + [
+    [x for x in E04A.RULE_TEXT if not x.startswith(('| extend AIA_ID', '| extend AIA_Title')) and x not in S.PILOT_ALL] + [
     E06.TAMPER, E06.KILLER, E06.TEMPDIR, E06.VULNDRV, E06.AVKILL,
     '| where not(tolower(InitiatingProcessCommandLine) matches regex @"' + _kql.STEP_DECODE_VERB +
     '" or tolower(InitiatingProcessCommandLine) matches regex @"' + _kql.SDL + '")',
@@ -121,7 +121,12 @@ RULE_TEXT = FP_TEXT + S.NET_RULE_TEXT + [
     '| join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId',
     _kql.WRITER_ABOVE,
     'let WebPageDest = @"' + E04B.DEST + '";',
-    'CmdText matches regex WebDecode and CmdText matches regex WebPageDest, "DECODE",',
+    # v0.1.2-test: the page destination may sit under an AIA_Config WebRoot (configured root replaced by \\wwwroot\\ in
+    # the lower-cased text, _sentinel.rooted_search); ProcSteps keeps the AIA-04b deployment exclusions (AIA_Config)
+    'PageDest, "DECODE",',
+    '| mv-apply R = WebRoots to typeof(string) on (summarize PageDest = countif((IsCmd or InCodeCmd) and CmdText matches regex WebDecode and ' + S.ROOTED_CMDTEXT + ' matches regex WebPageDest) > 0)',
+    '| mv-apply R = WebRoots to typeof(string) on (summarize IsPage = countif(PageCand and ' + S.ROOTED_CMD + ' matches regex @"' + E04B.DEST + '") > 0)',
+    S.DEPLOY_WHERE.replace("| where ", "| extend IsPage = IsPage and "), S.DEPLOY_TOOLS, S.DEPLOY_FOLDERS, S.DCMD, S.DEPLOY_APPLY, S.INTERNAL_NETS] + S.CFG_TEXT + [
     '| where WindowIngested > ago(15m)',
     '| summarize arg_min(TimeGenerated, *) by HostKey\n  | join kind=leftouter (SecurityAlert',
     '| extend Name = tolower(Computer)',
@@ -156,7 +161,7 @@ RWDL, RWWR, RWRE, RWDEC, RINCMD = (kql_regex(x) for x in (WEB_DL, WEB_WRITE, WEB
 Q = S._QR
 
 
-def proc_step(r):
+def proc_step(r, ctx=None):
     cmd, raw, fn = (r.get("ProcessCommandLine") or "").lower(), r.get("ProcessCommandLine") or "", (r.get("FileName") or "").lower()
     if X["key"].search(cmd) and not X["key_lit"].search(cmd):     # review 10: never a literal
         return "KEY"
@@ -168,7 +173,7 @@ def proc_step(r):
         return "IMPAIR"
     if X["dl"].search(cmd):
         return "DOWNLOAD"
-    page = E04B.hit(r)
+    page = E04B.hit(r, ctx)
     if page and X["decode_verb"].search(cmd):
         return "DECODE"
     if page:
@@ -182,7 +187,7 @@ def proc_step(r):
     return None
 
 
-def web_step(r):
+def web_step(r, ctx=None):
     if r["_status"] not in (200, 500):
         return None
     stem, q = r.get("csUriStem") or "", r.get("csUriQuery") or ""
@@ -204,7 +209,7 @@ def web_step(r):
             # review 10: KEY never on an output-only literal (CmdText KEY_LITERAL)
             if name == "KEY" and X["key_lit"].search(cmd_text):
                 continue
-            if rx.search(cmd_text) and (name != "DECODE" or E04B.RWR.search(cmd_text)):
+            if rx.search(cmd_text) and (name != "DECODE" or S.rooted_search(cmd_text, S.web_roots(ctx), E04B.RWR)):
                 return name
     if code and not in_code_cmd and Q["secret"].search(text):     # 200 or 500: a 500 still ran the code
         return "KEY"
@@ -237,7 +242,7 @@ def step_events(tables, ctx):
     for r in tables.get("DeviceProcessEvents", []):
         if not E02.worker_child(r):
             continue
-        st = proc_step(r)
+        st = proc_step(r, ctx)
         if st:
             rids.add((r.get("DeviceId"), r.get("ReportId")))
             t0 = ts(r.get("TimeGenerated"))
@@ -254,7 +259,7 @@ def step_events(tables, ctx):
         core.append({"host": host_key(r.get("DeviceName")), "t": t0, "step": "WRITE", "via": "edr",
                      "ident": _seq.edr_ident(lambda n, t0=t0: res(n, t0), r.get("DeviceName")), "ev": r.get("FolderPath") or ""})
     for r in S.iis(tables):
-        st = web_step(r)
+        st = web_step(r, ctx)
         if st:     # tied to the host by the LOGGING server (Computer), never csHost
             core.append({"host": host_key(r.get("Computer")), "t": r["_t"], "step": st, "via": "web",
                          "ident": res(r.get("Computer"), r["_t"]),
@@ -311,7 +316,7 @@ def fingerprint_events(tables, ctx, res):
             continue
         if Q["exec"].search(text) or Q["secret"].search(text):     # RanTok: code that ran something is never a fingerprint
             continue
-        if web_step(r):        # leftanti WebStepsAll: one activity = one step
+        if web_step(r, ctx):        # leftanti WebStepsAll: one activity = one step
             continue
         out.append({"host": host_key(r.get("Computer")), "t": r["_t"], "step": "FINGERPRINT", "via": "web", "ident": ident,
                     "ev": "%s %s" % (r.get("cIP"), row), "src_ip": r.get("cIP"),
@@ -344,3 +349,9 @@ def detect(tables, ctx):
                     rule="AIA-SEQ", steps=a["steps"], distinct=a["distinct"], first_ts=a["first_ts"], block_ok=False)
         out.append(b)
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("hostseq")
+ALERT_FILTER = S.pilot_ok

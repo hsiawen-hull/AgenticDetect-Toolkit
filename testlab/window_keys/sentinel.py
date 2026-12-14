@@ -8,7 +8,7 @@ CORR = ["| order by cIP asc, Computer asc, TimeGenerated asc",
         "NextGap = iff(cIP == next(cIP) and Computer == next(Computer), next(TimeGenerated) - TimeGenerated, 365d)",
         "let corroboration = 30m;"]
 ENTRIES = {
-    "AIA-03w": {"window": "sliding", "source": R + "AIA-03b_MachineKeyExtraction_IIS.yaml",
+    "AIA-03w": {"window": "sliding", "source": R + "AIA-03w_MachineKeyExtraction_IIS.yaml",
                 "literals": CORR + ["by SrcIP = cIP, TargetHost = Computer, Corroborated"],
                 "note": "corroboration: each request's own sliding 30 min, per (source, logging server Computer)"},
     "AIA-05": {"window": "sliding", "source": R + "AIA-05_HeaderOrParamWebShell.yaml",

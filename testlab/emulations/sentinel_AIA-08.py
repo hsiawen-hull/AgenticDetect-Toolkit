@@ -87,3 +87,9 @@ def detect(tables, ctx):
         out.append(S.alert("AIA-08", min(t for t, _, _ in items), hk, ctx, "reached the code: %s" % ", ".join(
             sorted({"%s:%s" % (b, d) for _, b, d in items}))[:160]))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("endpoint")
+ALERT_FILTER = S.pilot_ok

@@ -90,6 +90,8 @@ def klass(ctx, hk, target_ip=None):
 def alert(aia_title, t, hk, ctx, summary, src_ip=None, target_ip=None, **kw):
     a = {"Timestamp": iso(t) if isinstance(t, float) else t, "host": hk, "asset_class": klass(ctx, hk, target_ip),
          "summary": summary, "title": aia_title}
+    # v0.1.2-test: the alert's target IPs (TargetIPs of the web / edge rules), read by the pilot filter (pilot_ok)
+    a["_tips"] = [x for x in (target_ip if isinstance(target_ip, (list, tuple, set)) else [target_ip]) if x]
     if kw.get("confidence"):     # the title carries [ClassX][Confidence] as the production AIA_Title does
         a["title"] = "%s [Class%s][%s]" % (aia_title, a["asset_class"], kw["confidence"])
     if src_ip:
@@ -227,8 +229,9 @@ def corroborated(tables, window=1800):
 
 # ---- 2026-12-13 (design addition) NETRECON block, Sentinel text (AIA-14 and AIA-SEQ carry it verbatim) ---------------
 NET_RULE_TEXT = [
-    'let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);',
-    'let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);',
+    # v0.1.2-test: the extra internal ranges come from AIA_Config InternalNet (was __AIA_INTERNAL_NET_n__)
+    'let InternalNets = array_concat(dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]), toscalar(_GetWatchlist(\'AIA_Config\') | where tostring(SearchKey) =~ "InternalNet" | extend V = trim(@"\\s+", tostring(column_ifexists("Value", ""))) | where V matches regex @"^\\d{1,3}(\\.\\d{1,3}){3}(/\\d{1,2})?$" | summarize make_set(V)));',
+    'let ExclHosts = RoleRows | where Role matches regex @"(^|;)[[:blank:]]*(scanner|management|dc)[[:blank:]]*(;|$)" | project X = tostring(split(RHost, ".")[0]);',
     'let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);',
     '| where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")',
     '| where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, InternalNets)',
@@ -247,12 +250,13 @@ NET_RULE_TEXT = [
     '| join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey',
     '| where T2 between ((TimeGenerated - 10m) .. TimeGenerated)', '| where Accounts >= 10',
     'Step = "NETRECON", Via = "auth"', '| summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by HostKey, Via, TimeGenerated, Ing']
-NET_INTERNAL_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")   # + __AIA_INTERNAL_NET_n__ = the lab's 192.0.2.0/24
+NET_INTERNAL_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")   # + AIA_Config InternalNet (lab default 192.0.2.0/24)
 
 
-def _internal(ip):
-    from _framework import LAB_INTERNAL
-    return bool(ip) and ip_in(ip, list(NET_INTERNAL_NETS) + list(LAB_INTERNAL))
+def _internal(ip, ctx=None):
+    """ipv4_is_in_any_range(DestinationIP, InternalNets): the RFC 1918 ranges + the scenario's AIA_Config InternalNet rows
+    (generate.py CONFIG_DEFAULTS: 192.0.2.0/24, the lab's internal range, unless the scenario sets its own)."""
+    return bool(ip) and ip_in(ip, internal_nets(ctx))
 
 
 def fw_conns(tables, ctx, resolve):
@@ -261,7 +265,7 @@ def fw_conns(tables, ctx, resolve):
     out = []
     for r in tables.get("CommonSecurityLog", []):
         src, dst = r.get("SourceIP"), r.get("DestinationIP")
-        if not _internal(dst) or src == dst:
+        if not _internal(dst, ctx) or src == dst:
             continue
         h = ctx.host_of_ip(src)
         if not h or ctx.netrecon_excluded(h) or ctx.netrecon_excluded(src):
@@ -308,3 +312,125 @@ def net_steps(tables, ctx, resolve, edr_ident):
     return _seq.scan_bursts(edr, ldap_count="distinct") + \
         _seq.scan_bursts(fw_conns(tables, ctx, resolve), ldap_count="distinct") + \
         _seq.spray_bursts(sec_fails(tables, ctx, resolve))
+
+
+# ---- v0.1.2-test "easy import": pilot scope from AIA_AssetClass, site values from AIA_Config (verbatim production text) --
+# Every Sentinel rule reads the optional AIA_AssetClass column Pilot; when any row has Pilot = yes (a `has "yes"` term
+# match), the rule raises alerts only for those rows' HostKey / IP (no alias expansion), filtered at the very end, right
+# before the title (after all correlation: every input stays complete). No pilot row = every host alerts.
+PILOT_COL = 'IsPilot = tostring(column_ifexists("Pilot", "")) has "yes";'
+PILOT_SET = 'let PilotSet = toscalar(AIA_Class | where IsPilot and isnotempty(HostKey) | mv-expand K = pack_array(HostKey, IPKey) to typeof(string) | where isnotempty(K) | summarize make_set(K));'
+PILOT_FILTER = {
+    "endpoint": '| where array_length(PilotSet) == 0 or HostKey in (PilotSet)\n  | extend AIA_Title',
+    "web": '| where array_length(PilotSet) == 0 or HostKey in (PilotSet) or array_length(set_intersect(TargetIPs, PilotSet)) > 0\n  | extend AIA_Title',
+    "hostseq": '| where array_length(PilotSet) == 0 or ShortKey in (PilotSet)\n  | extend AIA_Title',
+    "score": '| where array_length(PilotSet) == 0 or array_length(set_intersect(coalesce(Targets, dynamic([])), PilotSet)) > 0\n  | extend AIA_Title',
+}
+PILOT_ALL = [PILOT_COL, PILOT_SET] + list(PILOT_FILTER.values())
+
+
+def pilot_text(kind):
+    """The pilot literals a Sentinel emulation binds (RULE_TEXT)."""
+    return [PILOT_COL, PILOT_SET, PILOT_FILTER[kind]]
+
+
+def pilot_ok(ctx, a):
+    """ALERT_FILTER of every Sentinel emulation: no pilot row = every alert; else the alert's host key (SEQ / AIA-14:
+    ShortKey = the short name, 'edr:' stripped) or one of its target IPs is a pilot key; AIA-SCORE source-IP rows pass
+    (their inputs are already pilot-scoped alerts)."""
+    keys = getattr(ctx, "pilot_keys", None) or set()
+    if not keys:
+        return True
+    if "_targets" in a:      # AIA-SCORE: the target hosts of the alerts behind the score (ScoreTargets), any key type
+        return bool({host_key(str(t)) for t in a["_targets"]} & keys)
+    h = str(a.get("host") or "")
+    h = h[4:] if h.startswith("edr:") else h
+    if h and host_key(h) in keys:
+        return True
+    return any(t in keys for t in a.get("_tips") or ())
+
+
+# Site values (AIA_Config; a key may repeat, values are plain folder paths / file names / CIDRs):
+CFG_VALS = 'let CfgVals = _GetWatchlist(\'AIA_Config\') | project K = tostring(SearchKey), V = trim(@"\\s+", tostring(column_ifexists("Value", ""))) | where isnotempty(V);'
+SITE_DIRS = 'let SiteDirs = CfgVals | extend N = tolower(strcat(trim_end(@"[\\\\/]+", replace_string(V, "/", @"\\")), @"\\")) | where N matches regex @"^([a-z]:|\\\\\\\\[^\\\\/:*?""<>|]+\\\\[^\\\\/:*?""<>|]+)?(\\\\[^\\\\/:*?""<>|]+)+\\\\$" and N !contains @"\\..\\" and N !contains @"\\.\\";'
+WEB_ROOTS = 'let WebRoots = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "WebRoot" | summarize make_set(N)));'
+CMS_DIRS = 'let CmsDirs = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "CmsExclude" | summarize make_set(N)));'
+DEPLOY_TOOLS = 'let DeployTools = toscalar(CfgVals | extend D = tostring(split(replace_string(V, "/", @"\\"), @"\\")[-1]) | where K =~ "DeployTool" and isnotempty(D) | summarize make_set(D));'
+DEPLOY_FOLDERS = 'let DeployFolders = array_concat(dynamic(["|NONE|"]), toscalar(SiteDirs | where K =~ "DeployFolder" | summarize make_set(N)));'
+DEPLOY_WHERE = '| where not((FileName in~ (DeployTools) or InitiatingProcessFileName in~ (DeployTools)) and InDeploy)'
+INTERNAL_NETS = 'let InternalNets = array_concat(dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]), toscalar(_GetWatchlist(\'AIA_Config\') | where tostring(SearchKey) =~ "InternalNet" | extend V = trim(@"\\s+", tostring(column_ifexists("Value", ""))) | where V matches regex @"^\\d{1,3}(\\.\\d{1,3}){3}(/\\d{1,2})?$" | summarize make_set(V)));'
+# the configured-root replacement inside a command line (AIA-04b, AIA_SEQ_ProcSteps; WebStepsAll on CmdText): each
+# configured root R (and its '/' spelling) is replaced by the built-in token \wwwroot\ in the lower-cased line, then the
+# unchanged destination regex decides; "|NONE|" (upper case, never in a lower-cased line) keeps mv-apply from dropping
+# the row when no root is configured. Literal replace_string only: no district text is ever spliced into a regex.
+ROOTED_CMD = 'replace_string(replace_string(Cmd, R, @"\\wwwroot\\"), replace_string(R, @"\\", "/"), @"\\wwwroot\\")'
+ROOTED_CMDTEXT = 'replace_string(replace_string(CmdText, R, @"\\wwwroot\\"), replace_string(R, @"\\", "/"), @"\\wwwroot\\")'
+CFG_TEXT = [CFG_VALS, SITE_DIRS, WEB_ROOTS]
+SCORE_LOOKUP = '| lookup kind=leftouter ScoreTargets on KeyType, Key'
+SCORE_TARGETS = 'let ScoreTargets = Alerts | summarize Targets = make_set_if(T, isnotempty(T)) by KeyType, Key;'
+SCORE_APPLY = '| mv-apply H = iff(array_length(todynamic(Entities)) > 0, todynamic(Entities), dynamic([{}])) on (summarize AHosts = make_set_if(tolower(coalesce(tostring(H.HostName), tostring(split(tostring(H.FQDN), ".")[0]))), tolower(tostring(H.Type)) == "host"))'
+DEPLOY_APPLY = '| mv-apply F = DeployFolders to typeof(string) on (summarize InDeploy = countif(DCmd contains_cs F) > 0)'
+DCMD = '| extend DCmd = replace_string(tolower(ProcessCommandLine), "/", @"\\")'
+CFG_ROOT = '| mv-apply R = WebRoots to typeof(string) on (summarize CfgRoot = countif(CmsKey startswith R) > 0)'
+CMS_APPLY = '| mv-apply C = CmsDirs to typeof(string) on (summarize InCms = countif(CmsKey startswith C) > 0)'
+NONE_ROOT = "|NONE|"
+_CFG_DIR_RX = _re.compile(r'^([a-z]:|\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+)?(\\[^\\/:*?"<>|]+)+\\$')   # >= 1 folder below a drive / share
+_CIDR_RX = _re.compile(r'^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$')
+
+
+def cfg_values(ctx, key):
+    """CfgVals for one key: every AIA_Config Value of that key (key case-insensitive), trimmed, non-empty."""
+    return [v.strip() for v in (getattr(ctx, "config", None) or {}).get(key.lower(), []) if v.strip()]
+
+
+def site_dirs(ctx, key):
+    """SiteDirs N for one key: '/' -> '\\', trailing separators trimmed, one '\\' appended, lower-cased; kept only when
+    it is a full folder path below a root (drive, UNC share or '/') - 'C:\\', '\\' and relative names are ignored."""
+    out = []
+    for v in cfg_values(ctx, key):
+        n = (_re.sub(r"[\\/]+$", "", v.replace("/", "\\")) + "\\").lower()
+        if _CFG_DIR_RX.search(n) and "\\..\\" not in n and "\\.\\" not in n and n not in out:
+            out.append(n)
+    return out
+
+
+def web_roots(ctx):
+    return [NONE_ROOT] + site_dirs(ctx, "WebRoot")
+
+
+def cms_dirs(ctx):
+    return [NONE_ROOT] + site_dirs(ctx, "CmsExclude")
+
+
+def under_dirs(path, dirs):
+    """countif(CmsKey startswith R) > 0: CmsKey = the path, '/' -> '\\', plus '\\'; KQL startswith is case-insensitive."""
+    key = ((path or "").replace("/", "\\") + "\\").lower()
+    return any(key.startswith(d.lower()) for d in dirs)
+
+
+def rooted_search(cmd_lower, roots, rx):
+    """countif(<rooted line> matches regex rx) > 0 over every root R of WebRoots (the NONE root = the line unchanged)."""
+    for r in roots:
+        s2 = cmd_lower.replace(r, "\\wwwroot\\").replace(r.replace("\\", "/"), "\\wwwroot\\")
+        if rx.search(s2):
+            return True
+    return False
+
+
+def deploy_excluded(ctx, image, cmd, filename=None):
+    """DEPLOY_WHERE (negated): the initiating image is an approved deployment: the process or its parent is a configured DeployTool AND
+    the command line names a configured DeployFolder (validated folder + '\\', fixed-string contains)."""
+    tools = {v.replace("/", "\\").split("\\")[-1].lower() for v in cfg_values(ctx, "DeployTool")} - {""}
+    # DeployFolder = a validated folder (site_dirs: never a drive / share root) with its trailing '\', a fixed-string
+    # contains_cs on the lower-cased command line with '/' -> '\' (DCmd); never has_any, never a regex
+    c = (cmd or "").lower().replace("/", "\\")
+    # review: an approved deployment = the process (FileName) or its parent (InitiatingProcessFileName) is a
+    # configured DeployTool AND a configured DeployFolder is on the command line; either alone excludes nothing (a junk
+    # deploy-folder argument on a cmd / powershell decode still fires)
+    tool = (image or "").lower() in tools or (filename or "").lower() in tools
+    return tool and any(f in c for f in site_dirs(ctx, "DeployFolder"))
+
+
+def internal_nets(ctx):
+    """InternalNets: the RFC 1918 ranges plus every AIA_Config InternalNet value that is an IPv4 address or CIDR."""
+    return ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] + [v for v in cfg_values(ctx, "InternalNet") if _CIDR_RX.search(v)]

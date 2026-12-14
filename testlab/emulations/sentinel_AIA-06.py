@@ -88,3 +88,9 @@ def detect(tables, ctx):
             conf, ",".join(sorted("%s:%s:%s" % (a[1], a[2], a[3]) for a in anc)), ", ".join(sorted({it[1] for it in items}))),
             confidence=conf, via="edr" if endpoint else "web", step="IMPAIR"))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("endpoint")
+ALERT_FILTER = S.pilot_ok

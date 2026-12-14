@@ -26,7 +26,7 @@ BUILD = r'(WinSxS|aspnet_webadmin).*_4\.0\.(?<build>\d{4,5}\.\d{1,4})_'
 RULE_TEXT = [PATH, QUERY, BUILD, "| requests >= 5 and fast_gaps * 2 >= gaps",
              "slidingTimeWindow([count(build, distinct=true, as=builds_5m)], span=5m)", "| builds_5m >= 3",
              # 2026-12-13 (design decision A): per source AND host, never merged across servers
-             "| test(src == prev.src and srv == prev.srv)", "| groupBy([src, srv], function=[count(as=gaps)",
+             "| test(src == prev.src and srv == prev.srv)", "| groupBy([src, srv], function=[max(ev_hosting, as=self_hosting), count(as=gaps)",
              "| groupBy([source.ip, host.name], function=slidingTimeWindow([count(build, distinct=true, as=builds_5m)], span=5m), limit=max)"]
 RP, RQ = L.ls_regex(PATH, re.I), L.ls_regex(QUERY, re.I)
 RB = L.ls_regex(BUILD.replace("(?<build>", "(?P<build>"), re.I)
@@ -49,7 +49,8 @@ def detect(tables, ctx):
                 seen.add(("07", src, srv))
                 out.append(L.alert("AIA-07", max(r["@t"] for r, _ in xs), xs[0][0]["host.name"], ctx,
                                    "07 %s %d shaped requests, %d/%d fast gaps" % (src, gaps + 1, fast, gaps), src_ip=src,
-                                   tables=tables, rule="AIA-07"))
+                                   tables=tables, rule="AIA-07",
+                                   _ev_ips=sorted({r.get("destination.ip") for r, _ in xs} - {None, ""})))
     bl = []
     for r in rows:
         m = RB.search(r["url.path"])
@@ -59,13 +60,14 @@ def detect(tables, ctx):
         per = {}
         for r, b in bl:
             if lo < r["@t"] <= hi:
-                per.setdefault(L.src_host(r), []).append((r["@t"], b, r["host.name"]))
+                per.setdefault(L.src_host(r), []).append((r["@t"], b, r["host.name"], r.get("destination.ip") or ""))
         for (src, srv), xs in per.items():
             xs.sort()
-            for t, b, host in xs:
-                builds = {b2 for t2, b2, _ in xs if t - 300 < t2 <= t}
+            for t, b, host, _d in xs:
+                builds = {b2 for t2, b2, _h, _d2 in xs if t - 300 < t2 <= t}
                 if len(builds) >= 3 and ("07b", src, srv) not in seen:
                     seen.add(("07b", src, srv))
                     out.append(L.alert("AIA-07", t, host, ctx, "07b %s %d builds in 5 min" % (src, len(builds)), src_ip=src,
-                                          tables=tables, rule="AIA-07b"))
+                                          tables=tables, rule="AIA-07b",
+                                          _ev_ips=sorted({x[3] for x in xs} - {""})))
     return out

@@ -1,0 +1,40 @@
+# Synthetic benign scenario (review 8 2026-12-13). The bn33 burst (40 internal hosts on 445 in 3 minutes, 20 ports on
+# one host) from a server whose inventory Role is `dc;hosting` and which is NOT allowlisted: the `dc` value alone must keep
+# it out of NETRECON source credit. Role values are compared whole after splitting on `;` - adding `hosting` to a row never
+# changes a detection (a whole-cell comparison made `dc;hosting` lose its dc exclusion and fire AIA-14 / AIA-SEQ).
+id: bn59_netrecon_dc_hosting_role_excluded
+kind: benign
+title: 'Server with Role dc;hosting (not allowlisted) connects to 40 hosts on 445 in 3 min - still excluded from NETRECON, nothing fires'
+provenance:
+  - 'synthetic (design addition 2026-12-13: allowlist district scanners / monitoring / backup / management servers)'
+seed: 5959
+domain: corp.example.org
+assets:
+  - {host: dc59, ip: 192.0.2.159, class: A, role: server, os: WindowsServer2022, inventory_role: "dc;\thosting"}
+events:
+  - t: 0
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: '192.0.2.1${n}'
+    dst_port: 445
+    app: ms-ds-smb
+    bytes_out: 5242880
+    bytes_in: 40960
+    repeat: 40
+    every: 4
+    jitter: 1
+  - t: 20
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: 192.0.2.60
+    dst_port: '${p}'
+    repeat: 20
+    every: 2
+    vary:
+      p: [135, 139, 445, 3389, 5985, 5986, 22, 1433, 389, 636, 88, 53, 80, 443, 8080, 9392, 9401, 10005, 10006, 6160]
+expected:
+  aia: []
+  not_expected: [AIA-14, AIA-SEQ]
+  accepted:
+    - {detector: 'emu:sentinelone', id: AIA-14, reason: 'review 8: SentinelOne cannot read the inventory Role (its AIA-14i/14p/14l scheduled rules exclude allowlisted endpoints / addresses only), so it fires for Role dc alone exactly as for dc;hosting - pre-existing, unchanged by adding hosting (alert only, Medium). Allowlist DCs / scanners on S1. The role parity under test is Sentinel / LogScale / FortiSIEM / Defender / analyzer / Sigma.'}
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]

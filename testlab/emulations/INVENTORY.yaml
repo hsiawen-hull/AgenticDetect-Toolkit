@@ -48,7 +48,7 @@ rules:
     - {rule: AIA-02, emulation: sentinel_AIA-02.py}
     - {rule: AIA-03a, emulation: sentinel_AIA-03a.py}
     - {rule: AIA-03e, emulation: sentinel_AIA-03e.py}
-    - {rule: AIA-03b, emulation: sentinel_AIA-03b.py}
+    - {rule: AIA-03w, emulation: sentinel_AIA-03w.py}
     - {rule: AIA-04a, emulation: sentinel_AIA-04a.py}
     - {rule: AIA-04b, emulation: sentinel_AIA-04b.py}
     - {rule: AIA-05, emulation: sentinel_AIA-05.py}

@@ -48,6 +48,21 @@ notify_only:
   AIA-12: '### AIA-12 Medium: internal server talks to LLM APIs / resellers'
   AIA-13: '`AIA-13 Booster: agent user agent on exploit-like path`'
   AIA-T: '`AIA-T Booster: agent tempo`'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'CMDB group AIA-Hosting excluded from every AIA-NP-*-Block policy ([R] / [D]) and from the optional FortiEDR isolate remediation; never in AIA-QZ-Dest (FortiGate IPS quarantine)'
+  texts:
+    - {source: fortinet/fortisiem/aia_rules_fortisiem.md, text: '`AND NOT srcIpAddr IN Group:AIA-Hosting-Addresses` (`AIA-11o [block]`: `destIpAddr`)'}
+    - {source: fortinet/fortigate/fortigate_t0.md, text: 'it is on the sensor''s exempt list together with `AIA-Allowlist` and `AIA-Non-Public`'}
+    - {source: fortinet/fortisiem/aia_response_fortisiem.md, text: 'alert only) every `AIA-NP-*-Block` policy also excludes `AIA-Hosting`**: an incident on a shared / student web hosting'}
+    - {source: fortinet/fortisiem/aia_rules_fortisiem.md, text: '`AND NOT destIpAddr IN Group:AIA-Hosting-Addresses`: the incident''s own server address'}
+    - {source: fortinet/fortigate/fortigate_t0.md, text: '`hosting`) is **never** in `AIA-QZ-Dest`, whatever its class: it sits behind `AIA-Inbound-Web-LogOnly` (log only, no'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: fsm-class-policies, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: fortinet/fortisiem/aia_response_fortisiem.md, text: 'Not a class: the device **also** stays in its one class group (notification routing and severity unchanged).'}
 entries:
   - id: fsm-R-classA-hold
     rules: [AIA-03c, AIA-03c1, AIA-05, AIA-05a1, AIA-05a-ips, AIA-05a-ips2, AIA-05e1, AIA-05f1, AIA-07a, AIA-07b, AIA-07c, AIA-07d, AIA-08w]

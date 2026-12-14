@@ -50,5 +50,6 @@ def detect(tables, ctx):
             seen.add((src, srv))
             out.append(L.alert("AIA-09", hi, hits[0]["host.name"], ctx, "%s sweep complete at %s, then 200 on %s" % (
                 src, L.iso(done) if hasattr(L, "iso") else done, hits[0]["url.path"]), src_ip=src, tables=tables,
-                rule="AIA-09", block_from=max(r["@t"] for r in hits)))
+                rule="AIA-09", block_from=max(r["@t"] for r in hits),
+                _ev_ips=sorted({r.get("destination.ip") for r in hits} - {None, ""})))
     return out

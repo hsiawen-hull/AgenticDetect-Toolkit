@@ -1,0 +1,39 @@
+# Synthetic scenario (v0.1.2-test easy import, review fixes 1 + 2). The district's AIA_Config holds values that are
+# NOT plain folders below a drive / share: a UNC share ROOT (\\fs89\webshare) and a wildcard (C:\inetpub\wwwroot\portal89\*)
+# as CmsExclude, and a drive root (C:\) as DeployFolder. Each must be ignored - an ignored value never widens an exclusion:
+# the share-root CMS value must not exclude every page under the share, and C:\ (formerly 'C:' in a has_any term match)
+# must not exclude every command line naming drive C. A page written under the share's wwwroot, a page in the
+# portal's uploads folder (second server: one write per server, so each value is tested alone) and a certutil decode into the web root all fire Sentinel AIA-04a / AIA-04b.
+id: atk89_sentinel_config_unsafe_values_ignored
+kind: attack
+title: 'Sentinel AIA_Config: a share-root and a wildcard CmsExclude and a C:\ DeployFolder are ignored - AIA-04a / AIA-04b still fire'
+provenance:
+  - 'synthetic: v0.1.2-test review (UNC share root accepted as a folder; DeployFolder C:\ as a term match)'
+seed: 8989
+domain: corp.example.org
+assets:
+  - {host: web89, ip: 192.0.2.194, site: portal89.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: web89b, ip: 192.0.2.198, site: b89.example.org, class: C, role: iis, os: WindowsServer2019}
+config:
+  CmsExclude: ['\\fs89\webshare', 'C:\inetpub\wwwroot\portal89\*', 'C:\inetpub\..\inetpub\wwwroot\portal89']
+  DeployFolder: ['C:\']
+events:
+  - {t: 0, host: web89, type: file_create, image: w3wp.exe, path: '\\fs89\webshare\wwwroot\portal89\s1.aspx', size: 2048, step: WRITE}
+  - {t: 60, host: web89b, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal89\uploads\s2.aspx', size: 2048, step: WRITE}
+  - {t: 120, host: web89, type: process_create, image: certutil.exe, parent_image: w3wp.exe, cmdline: 'certutil.exe -decode C:\Windows\Temp\p.b64 C:\inetpub\wwwroot\portal89\cmd.aspx', step: DECODE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  host_scope:
+    - {detector: 'emu:sentinel', rule: AIA-04a, fire: [web89, web89b]}
+    - {detector: 'emu:sentinel', rule: AIA-04b, fire: [web89]}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

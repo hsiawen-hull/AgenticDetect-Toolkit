@@ -56,3 +56,9 @@ def detect(tables, ctx):
         out.append(S.alert("AIA-12", max(x[0] for x in xs), hk, ctx, "%s -> %s (%d conns)" % (
             host or tip, ",".join(sorted({x[1] for x in xs}))[:80], len(xs)), target_ip=tip))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

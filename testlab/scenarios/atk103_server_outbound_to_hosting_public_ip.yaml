@@ -1,0 +1,34 @@
+# Synthetic scenario (review 4 2026-12-13, finding 1). Our class C server web103 connects OUT to 198.51.100.103, an
+# address on the agentic-infrastructure list - which is also the public address of our own Role hosting server stuweb103
+# (an unclassified inventory row carries it). AIA-11o fires on web103; the block it proposes (FortiSIEM [D] destIpAddr,
+# LogScale / Sentinel / analyzer remote address) would cut the hosting server's own traffic, so nothing is blocked. The
+# pre-pass-4 FortiSIEM checked only the incident's affected host (web103), not the address it was about to block.
+id: atk103_server_outbound_to_hosting_public_ip
+kind: attack
+title: 'A server connects out to a listed address that is our hosting server public address (AIA-11o) - the address is never blocked'
+provenance:
+  - 'review 4 2026-12-13 (hosting cap: FortiSIEM block address resolution); generalised, no case data'
+seed: 10303
+domain: corp.example.org
+assets:
+  - {host: web103, ip: 192.0.2.103, site: apps103.example.org, class: C, role: iis, os: WindowsServer2019}
+inventory_rows:
+  - {host: stuweb103, ip: 198.51.100.103, class: '', role: hosting}
+actors:
+  listed: 198.51.100.103
+ioc: [198.51.100.103]
+events:
+  - {t: 0, type: network_conn, host: web103, image: powershell.exe, dst: listed, dst_port: 443, remote_host: 'cdn.listed103.example.net', repeat: 3, every: 20}
+expected:
+  aia:
+    - {id: AIA-11o, confidence: Medium, via: [fw]}
+  forbid_actions: [block, block-hold]
+  never_block: [198.51.100.103]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

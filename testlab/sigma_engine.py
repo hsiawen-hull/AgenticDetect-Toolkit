@@ -256,7 +256,7 @@ def placeholder_pipeline(outdir):
                 (excl_ip if re.match(r"^[\d.:a-fA-F/]+$", v) else excl_host).append(v)
     if fx and os.path.isfile(os.path.join(fx, "assets.csv")):
         for a in csv.DictReader(open(os.path.join(fx, "assets.csv"), encoding="utf-8")):
-            if (a.get("Role") or "").strip().lower() in ("scanner", "management", "dc"):
+            if {x.strip().lower() for x in (a.get("Role") or "").split(";")} & {"scanner", "management", "dc"}:
                 if a.get("IP"):
                     excl_ip.append(a["IP"].strip())
                 if a.get("Host"):

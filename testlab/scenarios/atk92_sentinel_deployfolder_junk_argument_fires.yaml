@@ -1,0 +1,35 @@
+# Synthetic scenario (v0.1.2-test easy import, review). AIA_Config: DeployTool msdeploy.exe, DeployFolder
+# D:\Release. The web worker's shell decodes a web shell into the web root and adds the deploy folder as a JUNK argument.
+# The exclusion needs an approved deployment - the process or its parent is a configured DeployTool AND the folder is on
+# the line - so the certutil decode still fires Sentinel AIA-04b (a folder-only match would have hidden it).
+id: atk92_sentinel_deployfolder_junk_argument_fires
+kind: attack
+title: 'Sentinel AIA_Config: a decode into a page with the deploy folder as a junk argument, run by certutil under the worker (no deploy tool) - AIA-04b fires'
+provenance:
+  - 'synthetic: v0.1.2-test review (DeployFolder evaded by a junk argument)'
+seed: 9292
+domain: corp.example.org
+assets:
+  - {host: web92, ip: 192.0.2.199, site: portal92.example.org, class: C, role: iis, os: WindowsServer2019}
+config:
+  DeployTool: ['msdeploy.exe']
+  DeployFolder: ['D:\Release']
+events:
+  - {t: 0, host: web92, type: process_create, image: certutil.exe, parent_image: w3wp.exe, cmdline: 'certutil.exe -decode C:\Windows\Temp\p.b64 C:\inetpub\wwwroot\portal92\cmd.aspx D:\Release\pkg\x.b64', step: DECODE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  host_scope:
+    - {detector: 'emu:sentinel', rule: AIA-04b, fire: [web92]}
+  accepted:
+    - {detector: 'emu:fortiedr', id: AIA-04, reason: 'FortiEDR has no regex: its AIA-04b destination parser is the File Create event of the page itself (fortinet/fortiedr/aia_fortiedr_queries.md conventions), and this scenario has only the decode process event; production and emulation agree. Under test is the Sentinel AIA_Config DeployTool + DeployFolder exclusion.'}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

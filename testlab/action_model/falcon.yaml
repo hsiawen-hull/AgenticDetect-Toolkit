@@ -33,6 +33,33 @@ notify_only:
   AIA-01c: '| `AIA-01c Medium: Linux web worker shell echoes marker` | Process Creation (Linux) | — | WEBWORKER (Linux) | SHELL (Linux) | MARKER, **exclude** STEPS_ABOVE_VERIFY | Detect (step signal, no Kill since 2026-12-13) | A–D |'
   AIA-04b1: '| `AIA-04b1 Medium: web-worker child decodes into web root` | Process Creation (Win) | — | WEBWORKER (Win) | `.*\\(certutil|powershell|pwsh|cmd)\.exe` | DECODE_TO_PAGE (review 6: the page is the parsed output destination), **exclude** APP_WRITE_PATHS | — | Detect (step signal, no Kill since 2026-12-13) | A–D |'
   AIA-04b2: '| `AIA-04b2 Medium: shell under web worker decodes into web root` | Process Creation (Win) | WEBWORKER (Win) | SHELL (Win) | `.*\\(certutil|powershell|pwsh|cmd)\.exe` | same as 04b1, **exclude** APP_WRITE_PATHS | — | Detect (step signal, no Kill since 2026-12-13) | A–D |'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'host group AIA-Hosting (Fusion exclusions) + one AIA-Hosting-<baseline> group and prevention policy per existing baseline: a clone of that baseline with only the AIA rule groups swapped for -Detect, ranked just above it (no IOA Kill / Block in any mode, protection unchanged); every Fusion action workflow excludes AIA-Hosting'
+  texts:
+    - {source: crowdstrike/falcon_custom_ioa.md, text: '`AIA-Conflict-<baseline>` > `AIA-Hosting-<baseline>` > the AIA class policies (`AIA-Class-*` with the AIA group) >'}
+    - {source: crowdstrike/falcon_custom_ioa.md, text: 'its own prevention policy = a **clone of `<baseline>`** (identical NGAV / sensor / prevention settings) with **only** the AIA rule groups swapped for the `-Detect` copies: no AIA Kill, no AIA Block, in every mode;'}
+    - {source: crowdstrike/fusion_workflows.md, text: 'not include any of* `AIA-Class-A, AIA-Class-B, AIA-NoAutoContain, AIA-Hosting` AND one of three condition groups (OR):'}
+    - {source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-H-C | `AIA C/D/E High: auto-contain` | **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **not** `AIA-Hosting` |'}
+    - {source: crowdstrike/fusion_workflows.md, text: '| Full | `-Block` (except `AIA-Class-Conflict` and `AIA-Hosting`: `-Detect` in every mode) |'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: wf-a-h, channel: page, classes: [A], confidence: [High], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-A-H | `AIA A High: page` | A | ≥ High |'}
+  - {id: wf-a-m, channel: page, classes: [A], confidence: [Medium], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-A-M | `AIA A Medium: page` | A | Medium |'}
+  - {id: wf-b-h, channel: soc, classes: [B], confidence: [High], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-B-H | `AIA B High: notify, one-click isolate` | B or untagged | ≥ High |'}
+  - {id: wf-b-m, channel: soc, classes: [B], confidence: [Medium], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-B-M | `AIA B Medium: notify` | B or untagged | Medium |'}
+  - {id: wf-cde-h-n, channel: soc, classes: [C, D, E], confidence: [High], modes: 'audit,contain-light', hosting: exclude, source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-H-N | `AIA C/D/E High: notify (Audit/Light)` | C, D, E; **not** `AIA-Hosting` (WF-HOST-H-N) | ≥ High |'}
+  - {id: wf-cde-h-c, channel: soc, classes: [C, D, E], confidence: [High], kinds: [seq], modes: 'full', hosting: exclude, conflict: exclude, source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-H-C | `AIA C/D/E High: auto-contain` |'}
+  - {id: wf-host-h-n, channel: soc, classes: [C, D, E], confidence: [High], kinds: [seq, other, web], modes: 'audit,contain-light', hosting: only, source: crowdstrike/fusion_workflows.md, text: '| WF-HOST-H-N | `AIA Hosting C/D/E High: notify (Audit/Light), alert only` (review 10: the mirror of WF-CDE-H-N) |'}
+  - {id: wf-host-h-c, channel: soc, classes: [C, D, E], confidence: [High], kinds: [seq], modes: 'full', hosting: only, conflict: exclude, source: crowdstrike/fusion_workflows.md, text: '| WF-HOST-H-C | `AIA Hosting C/D/E High: notify (Full), alert only` (review 10: the mirror of WF-CDE-H-C''s email) | **exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **and** `AIA-Hosting` (review 20: WF-CDE-H-C''s class cell with only "not hosting" turned into "hosting") |'}
+  - {id: wf-cde-h-w, channel: soc, classes: [C, D, E], confidence: [High], kinds: [web], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-H-W | `AIA C/D/E High web-only: notify` |'}
+  - {id: wf-conflict, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, conflict: only, source: crowdstrike/fusion_workflows.md, text: '| WF-CONFLICT | `AIA class conflict: notify, never contain` |'}
+  - {id: wf-cde-h-o, channel: soc, classes: [C, D, E], confidence: [High], kinds: [other], modes: 'full', hosting: exclude, source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-H-O | `AIA C/D/E High (other): notify (Full)` (review 11: closes the Full-mode gap) |'}
+  - {id: wf-host-h-o, channel: soc, classes: [C, D, E], confidence: [High], kinds: [other], modes: 'full', hosting: only, source: crowdstrike/fusion_workflows.md, text: '| WF-HOST-H-O | `AIA Hosting C/D/E High (other): notify (Full), alert only` (review 11: the mirror of WF-CDE-H-O) |'}
+  - {id: wf-cde-m, channel: soc, classes: [C, D, E], confidence: [Medium], modes: 'all', hosting: any, source: crowdstrike/fusion_workflows.md, text: '| WF-CDE-M | `AIA C/D/E Medium: notify` | C, D, E | Medium |'}
 entries:
   - id: ioa-kill-high-key
     rules: [AIA-03r1, AIA-03r2]
@@ -149,7 +176,7 @@ entries:
       source: crowdstrike/fusion_workflows.md
       key: '| WF-CDE-H-C |'
       cells:
-        class: [2, '**exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`']
+        class: [2, '**exactly one** of C, D, E; **not** A or B; **not** `AIA-NoAutoContain`; **not** `AIA-Class-Conflict`; **not** `AIA-Hosting`']
         evidence: [3, '≥ High **and EDR evidence**: `AIA-SEQ High` (≥ 3 distinct steps) or `AIA-03 High` / `AIA-03r1/03r2 High` (KEY PROVEN) only; never KEY EXPRESSION (`AIA-03e`, `AIA-03a/03a2/03b/03b2`)']
         action: [4, '1. **Contain device** (network containment). 2. **Add comment**: "Auto-contained by AIA WF-CDE-H-C, rule {detection name}, class {group}, {timestamp}. Undo: Host management → Lift containment, or run on-demand workflow `AIA Release containment`." 3. Send email (subject `[AIA-High][CONTAINED] ...`). 4. Tag `AIA-Contained`']
         mode: [5, '**Full only**']

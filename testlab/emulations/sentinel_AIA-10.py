@@ -44,3 +44,9 @@ def detect(tables, ctx):
         out.append(S.alert("AIA-10", max(x[0] for x in xs), hk, ctx, "%s probed %d LLM path(s): %s" % (
             src, len(xs), xs[0][1]), src_ip=src, target_ip=sorted({x[2] for x in xs if x[2]})))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

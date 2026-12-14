@@ -69,6 +69,7 @@ IIS line) and raises InputError otherwise - a missing benign fixture can no long
   Firewall     : fw_pan, fw_fortigate (CSV rows as dicts)
 """
 import csv
+import ipaddress
 import importlib.util
 import json
 import os
@@ -164,7 +165,7 @@ ALWAYS_GENERATED = ["sysmon.jsonl", "powershell.jsonl", "windows_defender.jsonl"
                     "fw/fortigate_traffic.csv", "sentinel/W3CIISLog.jsonl", "sentinel/CommonSecurityLog.jsonl",
                     "sentinel/SecurityEvent.jsonl", "fixtures/assets.csv",
                     "fixtures/ioc.txt", "fixtures/allowlist.txt", "fixtures/java_appservers.txt",
-                    "fixtures/placeholders.txt"] + \
+                    "fixtures/placeholders.txt", "fixtures/config.csv"] + \
     ["defender/%s.jsonl" % n for n in ("DeviceProcessEvents", "DeviceFileEvents", "DeviceNetworkEvents",
                                        "DeviceEvents", "AlertEvidence", "DeviceInfo", "IdentityLogonEvents")]
 
@@ -710,6 +711,28 @@ def mutation_selftest(emus, pack_root):
     return n, probs
 
 
+def canon_ip(v):
+    """review 10: the canonical text of an address (lower case, IPv6 compressed, IPv4-mapped -> IPv4); '' if not one."""
+    try:
+        a = ipaddress.ip_address(str(v or "").strip())
+    except ValueError:
+        return ""
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return str(a)
+
+
+def role_values(v):
+    """review 8 2026-12-13: the Role cell as its set of whole values (split on ';', trimmed, lower case)."""
+    return {x.strip().lower() for x in str(v or "").split(";") if x.strip()}
+
+
+def role_is_hosting(v):
+    """review 2026-12-13: the Role cell is split on ';', each role trimmed and compared WHOLE, case-insensitive,
+    to `hosting` (` Hosting ;iis` = hosting; `non-hosting`, `webhosting` = not)."""
+    return any(x.strip().lower() == "hosting" for x in str(v or "").split(";"))
+
+
 class Ctx:
     """What a rule would get from watchlists / config: asset class (untagged = B), allowlist, rollout mode.
 
@@ -724,7 +747,11 @@ class Ctx:
     direct = {}
     inventory_names = ()  # review 9: the inventory's host names as written (full names = the identity map)
     roles = {}           # 2026-12-13: inventory roles (class default for subclasses that skip __init__)
+    inv_rows = ()        # review 2026-12-13: raw inventory rows (platform resolution models)
+    hosting = frozenset()  # 2026-12-13 (design decision): keys (host / IP, aliases resolved) whose inventory Role has the word hosting
     placeholders = {}    # 2026-12-13: district placeholder values (fixtures/placeholders.txt); unset = the placeholder text
+    config = {}          # v0.1.2-test: Sentinel AIA_Config rows (fixtures/config.csv): key (lower-case) -> [values]
+    pilot_keys = set()   # v0.1.2-test: AIA_AssetClass Pilot rows (host keys + IPs); empty = no pilot scoping
     host_ip = {}
     allow = set()
 
@@ -736,16 +763,23 @@ class Ctx:
         self.host_ip = {}
         self._alias = {}
         self.roles = {}      # 2026-12-13: inventory Role (scanner / management / dc) per host key and IP
+        # v0.1.2-test: AIA_AssetClass optional column Pilot (Sentinel only: has "yes" = a pilot row). pilot_keys = the
+        # HostKey (short, lower-case) and IPKey of every pilot row (the rules' PilotSet: no alias expansion)
+        self.pilot_keys = set()
         for row in _csv(os.path.join(outdir, "fixtures", "assets.csv")):
             cls = (row.get("Class") or "B").strip().upper()[:1]
             host = (row.get("Host") or "").strip()
             ip = (row.get("IP") or "").strip()
             hk = self._key(host) if host else ""
+            # a pilot row without a Host is invalid (host-keyed rules could never match it); an IP-only pilot set is empty
+            if host and re.search(r"(?i)(^|[^0-9a-z])yes([^0-9a-z]|$)", row.get("Pilot") or ""):
+                self.pilot_keys.update(k for k in (host_key(host), ip) if k)
             role = (row.get("Role") or "").strip().lower()
             if role:
                 for k in (hk, ip):
                     if k:
-                        self.roles[k] = role
+                        # review 12: union the whole values of every row of the key (never last-row-wins)
+                        self.roles[k] = ";".join(sorted(role_values(self.roles.get(k)) | role_values(role)))
             if host:
                 self.inventory_names.append(host)
             if hk and ip:
@@ -770,6 +804,32 @@ class Ctx:
                 todo.extend(self._alias.get(x, ()))
             resolved[k] = set().union(*(self.memberships.get(x, set()) for x in seen))
         self.memberships = resolved
+        # 2026-12-13 (design decision): inventory Role `hosting` (shared / student web hosting) = alert only on every platform.
+        # whole ;-separated role, any case ("iis; Hosting" counts, "non-hosting" / "webhosting" do not); a hosting row's Host and IP, and every alias
+        # of them, are hosting (a Role on the IP row reaches the name, and the reverse)
+        hk_ = set()
+        # review 2026-12-13: the raw inventory rows (host key, short key, IP, class, hosting) so the test lab can model
+        # each platform's OWN target resolution (run_tests.platform_hosting) against this ground truth
+        self.inv_rows = []
+        for row in _csv(os.path.join(outdir, "fixtures", "assets.csv")):
+            h_ = (row.get("Host") or "").strip()
+            self.inv_rows.append({"host": h_.lower(), "short": self._key(h_) if h_ else "", "ip": (row.get("IP") or "").strip(),
+                                  "cls": (row.get("Class") or "").strip().upper()[:1],
+                                  "hosting": role_is_hosting(row.get("Role")), "role": row.get("Role") or "",
+                                  "ipc": canon_ip((row.get("IP") or "").strip()), "hc": canon_ip(h_)})
+        for row in _csv(os.path.join(outdir, "fixtures", "assets.csv")):
+            if role_is_hosting(row.get("Role")):
+                hk_.update(k for k in (self._key((row.get("Host") or "").strip()) if (row.get("Host") or "").strip() else "",
+                                       (row.get("IP") or "").strip()) if k)
+        seen_ = set()
+        todo_ = list(hk_)
+        while todo_:
+            x = todo_.pop()
+            if x in seen_:
+                continue
+            seen_.add(x)
+            todo_.extend(self._alias.get(x, ()))
+        self.hosting = frozenset(seen_ | {canon_ip(x) for x in seen_ if canon_ip(x)})   # review 10: + canonical spellings
         self.classes = {k: (next(iter(v)) if len(v) == 1 else "X") for k, v in self.memberships.items()}
         p = os.path.join(outdir, "fixtures", "allowlist.txt")
         if os.path.isfile(p):
@@ -792,6 +852,11 @@ class Ctx:
                     if l.strip() and not l.startswith("#") and "\t" in l:
                         k, v = l.rstrip("\n").split("\t", 1)
                         self.placeholders[k.strip()] = v
+        # v0.1.2-test: the Sentinel AIA_Config watchlist rows of this scenario (fixtures/config.csv, Key,Value; a key may
+        # repeat): config[key.lower()] = [Value, ...] in file order, values as written (the rules trim / normalise them)
+        self.config = {}
+        for row in _csv(os.path.join(outdir, "fixtures", "config.csv")):
+            self.config.setdefault((row.get("Key") or "").strip().lower(), []).append(row.get("Value") or "")
         self.outdir = outdir
         self.lab_public = LAB_PUBLIC
 
@@ -802,7 +867,12 @@ class Ctx:
     @staticmethod
     def _key(k):
         k = (k or "").strip()
-        return k if re.match(r"^[\d.:a-fA-F]+$", k) else host_key(k)
+        # review 3 2026-12-13: an address only when it PARSES as one (a hex-only DNS name such as dead.beef.cafe is a name)
+        try:
+            ipaddress.ip_address(k)
+            return k
+        except ValueError:
+            return host_key(k.rstrip("."))
 
     def is_ti(self, ip):
         return bool(ip) and (ip in self.ti or ip_in(ip, [n for n in self.ti if "/" in n]))
@@ -851,7 +921,13 @@ class Ctx:
         ip = self.host_ip.get(self._key(v), "")
         if ip and self.allowlisted(ip):
             return True
-        return (self.roles.get(self._key(v)) or self.roles.get(ip) or "") in ("scanner", "management", "dc")
+        # review 8 2026-12-13: whole ;-separated role values (`dc;hosting` is still dc)
+        return bool(role_values(self.roles.get(self._key(v)) or self.roles.get(ip)) & {"scanner", "management", "dc"})
+
+    def is_hosting(self, host_or_ip):
+        """2026-12-13 (design decision): the host / IP carries inventory Role hosting (alert only: no automated action of any kind)."""
+        v = (host_or_ip or "").strip()
+        return bool(v) and (self._key(v) in self.hosting or v in self.hosting or (canon_ip(v) or "-") in self.hosting)
 
     def allowlisted(self, ip_or_host):
         v = ip_or_host or ""
@@ -887,6 +963,12 @@ class Emulation:
 
     def run(self, tables, ctx):
         alerts = self.mod.detect(tables, ctx) or []
+        # v0.1.2-test: an emulation may declare ALERT_FILTER(ctx, alert) -> bool, applied to its final alerts (Sentinel:
+        # the AIA_AssetClass Pilot scope, _sentinel.pilot_ok, after all correlation). Alerts read by other emulations
+        # (run_platform: SecurityAlert / AlertEvidence) are the filtered ones, as in production.
+        flt = getattr(self.mod, "ALERT_FILTER", None)
+        if flt is not None:
+            alerts = [a for a in alerts if flt(ctx, a)]
         for a in alerts:
             a.setdefault("AIA", self.aia)
             a.setdefault("confidence", self.confidence)

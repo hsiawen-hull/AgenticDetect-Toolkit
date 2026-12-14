@@ -29,7 +29,7 @@ RULE_REF = "crowdstrike/aia_logscale.md (AIA-14)"
 RULES = ["AIA-14"]
 RULE_TEXT = ['| cidr(nr_dst, subnet=["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "<INTERNAL_NETS>"])',
              "| nr_dst != nr_ip",
-             "| role!=/^(scanner|management|dc)$/i",
+             "| role!=/(^|;)\\s*(scanner|management|dc)\\s*(;|$)/i",
              "| match(file=\"aia_netrecon_exclusions.csv\", field=nr_host, column=host, include=[reason], strict=false) | reason!=*",
              "| match(file=\"aia_netrecon_exclusions.csv\", field=nr_ip, column=host, include=[reason_ip], strict=false) | reason_ip!=*",
              "| case { nr_port=/^(389|636|3268|3269)$/ worker_child=1 | ldap := 1 ; * | ldap := 0 ; }",

@@ -1,0 +1,35 @@
+# Synthetic scenario (v0.1.2-test easy import, review fix 3). The only Pilot = yes row in AIA_AssetClass names an IP
+# and no Host. Host-keyed rules (endpoint rules, AIA-SEQ, AIA-14) could never match it, so a pilot set built from it would
+# silence them. A Pilot row without a Host is invalid and ignored: with no valid pilot row every host alerts.
+id: atk90_sentinel_ip_only_pilot_rows_all_fire
+kind: attack
+title: 'Sentinel pilot: the only Pilot row is IP-only (invalid) - pilot scope off, the server alerts'
+provenance:
+  - 'synthetic: v0.1.2-test review (IP-only pilot rows silenced host-keyed rules)'
+seed: 9090
+domain: corp.example.org
+assets:
+  - {host: web90, ip: 192.0.2.195, site: a90.example.org, class: C, role: iis, os: WindowsServer2019}
+inventory_rows:
+  - {ip: 192.0.2.196, class: C, pilot: true}
+events:
+  - {t: 0, host: web90, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web90, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 60, host: web90, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\a90\up.aspx', size: 2048, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  host_scope:
+    - {detector: 'emu:sentinel', fire: [web90]}
+    - {detector: 'emu:sentinel', rule: AIA-04a, fire: [web90]}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

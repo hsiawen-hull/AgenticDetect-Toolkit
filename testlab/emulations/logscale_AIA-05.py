@@ -42,5 +42,6 @@ def detect(tables, ctx):
             conf = "High" if g["high_cmd"] else "Medium"
             out.append(L.alert("AIA-05 " + conf, g["first"], host, ctx, "%s %s n30=%d cmd=%d secret=%d" % (
                 conf, src, g["n_corr"], g["n_cmd"], g["n_secret"]), src_ip=src, confidence=conf, tables=tables,
-                block_from=(g["last_high_cmd"] if g["high_cmd"] else g["last_cmd"]), rule="AIA-05"))
+                block_from=(g["last_high_cmd"] if g["high_cmd"] else g["last_cmd"]), rule="AIA-05",
+                _ev_ips=sorted(x for x in g.get("_ev_ips", ()) if x)))
     return out

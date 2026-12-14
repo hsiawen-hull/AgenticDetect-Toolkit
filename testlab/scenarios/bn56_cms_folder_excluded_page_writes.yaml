@@ -13,6 +13,9 @@ assets:
 placeholders:
   __AIA_EXCLUDE_CMS_FOLDER_1__: 'C:\inetpub\wwwroot\portal56\uploads\'
   __AIA_EXCLUDE_CMS_FOLDER_2__: 'C:\InetPub\WWWRoot\portal56\Content\CMS'
+# v0.1.2-test: Sentinel reads the same two folders from the AIA_Config watchlist (key CmsExclude, one row each)
+config:
+  CmsExclude: ['C:\inetpub\wwwroot\portal56\uploads\', 'C:\InetPub\WWWRoot\portal56\Content\CMS']
 events:
   - {t: 0, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal56\uploads\page-${i}.aspx', size: 4096, repeat: 3, every: 30, vary: {}}
   - {dt: 60, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\portal56\content\cms\pages\news-2026-12.aspx', size: 5120}

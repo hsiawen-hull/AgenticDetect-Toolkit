@@ -8,6 +8,27 @@ platform: analyzer
 # review 4: generic model - one decision applied to every rule (no per-rule actions exist to bind).
 generic: true
 note: 'EDL-only actions from the analyzer''s own per-source decision; host actions are never automated'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'respond(): any targeted host with inventory Role hosting -> no block, no candidate, no_block_reason hosting: alert only; revalidate_state revokes'
+  texts:
+    - {source: analyzer/aia_analyze.py, text: '        out = {"band": band, "confidence": conf, "asset_class": report_cls, "action_class": cls, "matrix_actions": [],'}
+    - {source: analyzer/aia_analyze.py, text: '            bscore = max((e["score"] for e in ev.values()), default=0)'}
+    - {source: analyzer/aia_analyze.py, text: '        evd = e.get("evidence")'}
+    - {source: analyzer/aia_analyze.py, text: '                return False             # review 18: a detection on a Role hosting target never supports a block'}
+    - {source: analyzer/aia_analyze.py, text: '                vals[k] |= role_values(r.get("role"))'}
+    - {source: analyzer/aia_analyze.py, text: '        return [canon_ip(v)]                 # review 10: canonical spelling (IPv6 compressed, IPv4-mapped -> IPv4)'}
+    - {source: analyzer/aia_analyze.py, text: '        if hosting_targets([ip], hosting or frozenset()):'}
+    - {source: analyzer/aia_analyze.py, text: '        hosted = hosting_targets(r.get("all_hosts") or r["hosts"], self.hosting)'}
+    - {source: analyzer/aia_analyze.py, text: '            out["no_block_reason"] = HOSTING_ALERT_ONLY'}
+    - {source: analyzer/aia_analyze.py, text: '        elif len(hosting_targets(tg, hosting or frozenset())) == len(tg):'}
+    - {source: analyzer/aia_analyze.py, text: '    return any(x.strip().lower() == "hosting" for x in str(v or "").split(";"))'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: analyzer-report, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: analyzer/README.md, text: 'a labelled report of what contain-light / full'}
 entries:
   - id: analyzer-notify
     rules: ['*']

@@ -73,3 +73,9 @@ def detect(tables, ctx):
         out.append(S.alert("AIA-14", e["t"], hk, ctx, e["ev"], confidence="Medium", via=e["via"], rule="AIA-14",
                            block_ok=False))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("hostseq")
+ALERT_FILTER = S.pilot_ok

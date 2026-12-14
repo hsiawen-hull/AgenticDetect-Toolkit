@@ -1,0 +1,83 @@
+# Synthetic scenario (v0.1.2-test "easy import", Sentinel pilot scope: correlation inputs stay complete). atk58 with the
+# Pilot flag on web87a only. The background sweeper probes all three servers (untargeted: no exploit shape, 3 servers > the
+# narrow-source N = 2), then two EDR steps run on web87a. The pilot filter is applied to alert targets AFTER all
+# correlation, so the FINGERPRINT breadth still counts the two non-pilot servers: no FINGERPRINT, two steps, no AIA-SEQ.
+# A pilot filter applied to the INPUTS (breadth counted over pilot servers only = 1) would turn the sweep into a narrow-
+# source FINGERPRINT and raise a false AIA-SEQ High on the pilot server. Sentinel's AIA-07 alerts only for web87a.
+id: atk87_sentinel_pilot_correlation_inputs_complete
+kind: attack
+title: 'Sentinel pilot on one of three swept servers: the sweep breadth still counts every server (no FINGERPRINT, no AIA-SEQ); AIA-07 alerts for the pilot server only'
+provenance:
+  - 'observed intrusion pattern (generalised, synthetic)'
+seed: 8787
+domain: corp.example.org
+assets:
+  - {host: web87a, ip: 192.0.2.189, site: a87.example.org, class: C, role: iis, os: WindowsServer2019, pilot: true}
+  - {host: web87b, ip: 192.0.2.190, site: b87.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: web87c, ip: 192.0.2.191, site: c87.example.org, class: C, role: iis, os: WindowsServer2019}
+actors:
+  sweeper: 203.0.113.187
+  exploiter: 198.51.100.187
+events:
+  # untargeted FINGERPRINT-class probing of three servers (ground truth: probes of each host; no `fp: exploit`)
+  - t: 0
+    host: web87a
+    type: web_request
+    step: FINGERPRINT
+    src: sweeper
+    method: GET
+    uri: '${p}'
+    status: 404
+    ua: 'Mozilla/5.0 (compatible; scanner/2.1)'
+    repeat: 6
+    every: 2
+    vary:
+      p: ['/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15713.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15744.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_x/default.aspx', '/v1/models', '/static/..%2f..%2fwindows/win.ini']
+  - t: 30
+    host: web87b
+    type: web_request
+    step: FINGERPRINT
+    src: sweeper
+    method: GET
+    uri: '${p}'
+    status: 404
+    ua: 'Mozilla/5.0 (compatible; scanner/2.1)'
+    repeat: 6
+    every: 2
+    vary:
+      p: ['/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15713.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15744.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_x/default.aspx', '/v1/models', '/static/..%2f..%2fwindows/win.ini']
+  - t: 60
+    host: web87c
+    type: web_request
+    step: FINGERPRINT
+    src: sweeper
+    method: GET
+    uri: '${p}'
+    status: 404
+    ua: 'Mozilla/5.0 (compatible; scanner/2.1)'
+    repeat: 6
+    every: 2
+    vary:
+      p: ['/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15713.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15744.0_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15920.100_none_x/default.aspx', '/Windows/WinSxS/amd64_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.14305.0_none_x/default.aspx', '/v1/models', '/static/..%2f..%2fwindows/win.ini']
+  # one hour later, another source: whoami (VERIFY) and ipconfig (RECON) under the worker of web87a - two EDR steps
+  - {t: 3600, host: web87a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web87a, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 3660, host: web87a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c ipconfig /all', step: RECON, ms_noise: false}
+  - {dt: 0.05, host: web87a, type: process_create, image: ipconfig.exe, parent_image: cmd.exe, cmdline: 'ipconfig  /all', ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-07, confidence: Medium, via: [web]}
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  host_scope:
+    - {detector: 'emu:sentinel', id: AIA-07, fire: [web87a], silent: [web87b, web87c]}
+    - {detector: 'emu:sentinel', id: AIA-02, fire: [web87a]}
+  forbid_actions: [isolate, quarantine, kill]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

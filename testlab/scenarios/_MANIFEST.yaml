@@ -2,8 +2,8 @@
 # not match it exactly (an empty folder, a missing or an unlisted file), and when zero scenarios are evaluated.
 # Add a scenario: add its file AND its id here (and bump the count).
 counts:
-  attack: 68
-  benign: 44
+  attack: 90
+  benign: 47
 attack:
   - atk01_nemesiis_header_cmd_shell
   - atk02_talos_marker_chain
@@ -73,6 +73,28 @@ attack:
   - atk82_cms_neighbour_folder_page_write
   - atk83_two_steps_same_ts_ldap_medium
   - atk84_ldap_burst_distinct_events_same_ts
+  - atk85_sentinel_pilot_host_fires_other_silent
+  - atk86_sentinel_no_pilot_rows_all_fire
+  - atk87_sentinel_pilot_correlation_inputs_complete
+  - atk88_sentinel_config_custom_webroot
+  - atk89_sentinel_config_unsafe_values_ignored
+  - atk90_sentinel_ip_only_pilot_rows_all_fire
+  - atk91_sentinel_score_no_pilot_target_silent
+  - atk92_sentinel_deployfolder_junk_argument_fires
+  - atk93_hosting_server_chain_alert_only
+  - atk94_same_chain_non_hosting_b_acts
+  - atk95_hosting_class_c_never_isolated
+  - atk96_hosting_ip_only_target
+  - atk97_hosting_old_name_linked_row
+  - atk98_hosting_server_outbound_11o
+  - atk99_hosting_server_ip_as_attack_source
+  - atk100_hosting_fqdn_row_short_name_event
+  - atk101_hosting_public_ip_linked_by_host_row
+  - atk102_hosting_hex_only_dns_name
+  - atk103_server_outbound_to_hosting_public_ip
+  - atk104_hosting_short_row_fqdn_event
+  - atk105_mixed_source_hosting_and_b_blocked_on_b
+  - atk106_hosting_vhost_name_not_in_inventory
 benign:
   - bn01_admin_interactive_recon
   - bn02_webdeploy_publish
@@ -118,3 +140,6 @@ benign:
   - bn42_worker_herestring_comment_expression
   - bn56_cms_folder_excluded_page_writes
   - bn57_ldap_same_timestamp_worker_child
+  - bn58_sentinel_config_near_misses
+  - bn59_netrecon_dc_hosting_role_excluded
+  - bn60_netrecon_dc_row_plus_hosting_row

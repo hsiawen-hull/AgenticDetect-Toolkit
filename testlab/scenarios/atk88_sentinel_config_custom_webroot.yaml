@@ -1,0 +1,50 @@
+# Synthetic scenario (v0.1.2-test "easy import", Sentinel site values from the AIA_Config watchlist). The district's sites
+# live under D:\Sites (not a built-in web root), entered as AIA_Config WebRoot = 'D:\Sites' (plain path, no trailing
+# separator). Its CMS saves pages into D:\Sites\portal88\cms (CmsExclude). The import also carries EMPTY rows for
+# WebRoot / CmsExclude / DeployTool / DeployFolder (a district that left the template rows blank): an empty value adds no
+# root and excludes nothing. The web worker of web88 writes a shell into the custom root, writes another into the
+# NEIGHBOURING folder cms2 (not the excluded cms), and decodes a third into the custom root: Sentinel AIA-04a (twice) and
+# AIA-04b (DECODE) must fire. The other platforms keep their own web-root lists / unset placeholders (accepted).
+id: atk88_sentinel_config_custom_webroot
+kind: attack
+title: 'Sentinel AIA_Config: shell pages written / decoded under a configured web root D:\Sites and a neighbour of the CMS exclusion - AIA-04a / AIA-04b fire'
+provenance:
+  - 'synthetic: v0.1.2-test easy import (AIA_Config WebRoot / CmsExclude / DeployTool / DeployFolder); generic certutil-base64-to-page drop'
+seed: 8888
+domain: corp.example.org
+assets:
+  - {host: web88, ip: 192.0.2.192, site: portal88.example.org, class: C, role: iis, os: WindowsServer2019}
+config:
+  WebRoot: ['D:\Sites', '']
+  CmsExclude: ['D:\Sites\portal88\cms', '']
+  DeployTool: ['']
+  DeployFolder: ['']
+events:
+  - {t: 0, host: web88, type: file_create, image: w3wp.exe, path: 'D:\Sites\portal88\shell.aspx', size: 2048, step: WRITE}
+  - {t: 60, host: web88, type: file_create, image: w3wp.exe, path: 'D:\Sites\portal88\cms2\page2.aspx', size: 1024, step: WRITE}
+  - {t: 120, host: web88, type: process_create, image: certutil.exe, parent_image: w3wp.exe, cmdline: 'certutil.exe -decode C:\Windows\Temp\p.b64 D:\Sites\portal88\cmd.aspx', step: DECODE, ms_noise: false}
+expected:
+  aia:
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  host_scope:
+    - {detector: 'emu:sentinel', rule: AIA-04a, fire: [web88]}
+    - {detector: 'emu:sentinel', rule: AIA-04b, fire: [web88]}
+  accepted:
+    - {detector: 'sigma', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:defender', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:def-nrt', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:logscale', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:falcon', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:fortisiem', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:sentinelone', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+    - {detector: 'emu:fortiedr', id: AIA-04, reason: 'v0.1.2-test: only Microsoft Sentinel reads AIA_Config; this platform keeps its own web-root list (Defender: the __AIA_WEBROOT_n__ placeholders, unset in the lab; LogScale / Falcon / FortiSIEM / Sigma / SentinelOne / FortiEDR: their built-in or district path lists), and D:\\Sites is on none of them, so it does not see these writes (production and emulation agree). The AIA_Config web root under test is Sentinel AIA-04a / AIA-04b.'}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

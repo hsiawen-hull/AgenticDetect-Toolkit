@@ -31,5 +31,6 @@ def detect(tables, ctx):
             continue
         g.setdefault((r["source.ip"], r["host.name"]), []).append(r)
     return [L.alert("AIA-08w", min(x["@t"] for x in rs), h, ctx, "%d inline-code request(s) from %s" % (len(rs), s), src_ip=s, tables=tables, rule="AIA-08w",
-                    block_from=max(x["@t"] for x in rs))
+                    block_from=max(x["@t"] for x in rs),
+                    _ev_ips=sorted({x.get("destination.ip") for x in rs} - {None, ""}))
             for (s, h), rs in g.items()]

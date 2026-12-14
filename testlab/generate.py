@@ -22,6 +22,7 @@ For each scenarios/<id>.yaml it writes out/<id>/:
   fw/fortigate_traffic.csv      FortiGate / FortiAnalyzer traffic log CSV
   fixtures/assets.csv, fixtures/ioc.txt, fixtures/allowlist.txt   detector inputs from the scenario
   fixtures/placeholders.txt (2026-12-13)  the district's placeholder values (scenario key `placeholders`)
+  fixtures/config.csv (v0.1.2-test)  the Sentinel AIA_Config watchlist rows Key,Value (scenario key `config`)
   manifest.json                 seed, start time, file list with SHA-256 and record count per file
 
 Usage:
@@ -45,6 +46,14 @@ sys.path.insert(0, HERE)
 import miniyaml  # noqa: E402
 
 UTC = dt.timezone.utc
+
+
+def role_is_hosting(v):
+    """review 2026-12-13: the Role cell is split on ';', each role trimmed and compared WHOLE, case-insensitive,
+    to `hosting` (` Hosting ;iis` = hosting; `non-hosting`, `webhosting` = not)."""
+    return any(x.strip().lower() == "hosting" for x in str(v or "").split(";"))
+
+
 DEFAULT_START = "2026-03-02T17:00:00Z"   # a Monday, 09:00 PST
 EVENT_TYPES = {"process_create", "file_create", "network_conn", "web_request", "dns", "av_detection",
                "driver_load", "service_install", "script_block", "auth_failure"}
@@ -861,14 +870,23 @@ def write_fixtures(outdir, sc):
     with open(os.path.join(d, "assets.csv"), "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         # 2026-12-13: Role = the inventory's declared role (scanner / management / dc: never a NETRECON source)
-        w.writerow(["Host", "IP", "Class", "Owner", "Role"])
+        # v0.1.2-test: Pilot = the optional AIA_AssetClass column (asset key `pilot: yes`; Sentinel pilot scoping)
+        w.writerow(["Host", "IP", "Class", "Owner", "Role", "Pilot"])
         for a in sc["assets"]:
             # 'untagged' = not in the asset list at all; a list of classes = one row per membership (review 2:
             # duplicate / conflicting memberships are written as they would appear in a real inventory)
+            pilot = "yes" if str(a.get("pilot", "")).strip().lower() in ("yes", "true") else ""
             for c in asset_classes(a):
-                w.writerow([a.get("fqdn") or a["host"], a["ip"], c, "synthetic", a.get("inventory_role", "")])
+                w.writerow([a.get("fqdn") or a["host"], a["ip"], c, "synthetic", a.get("inventory_role", ""), pilot])
                 if a.get("site"):
-                    w.writerow([a["site"], "", c, "synthetic", ""])
+                    # 2026-12-13 (design decision): a Role hosting server's site row carries the role too (the site IS that server)
+                    srole = a.get("inventory_role", "") if role_is_hosting(a.get("inventory_role", "")) else ""
+                    w.writerow([a["site"], "", c, "synthetic", srole, pilot])
+        # v0.1.2-test: scenario key `inventory_rows` - extra inventory rows as written (e.g. an IP-only pilot row:
+        # {ip, class, pilot}); a row without a Host is never a pilot row for the Sentinel rules
+        for x in sc.get("inventory_rows") or []:
+            w.writerow([x.get("host", ""), x.get("ip", ""), str(x.get("class", "B")).upper(), "synthetic", x.get("role", ""),
+                        "yes" if str(x.get("pilot", "")).strip().lower() in ("yes", "true") else ""])
     with open(os.path.join(d, "ioc.txt"), "w", encoding="utf-8") as fh:
         fh.write("# synthetic TI list for this scenario (documentation ranges only)\n")
         for ip in sc.get("ioc") or []:
@@ -894,8 +912,28 @@ def write_fixtures(outdir, sc):
             if "\t" in str(v) or "\n" in str(v) or not str(v).strip():
                 raise SystemExit("%s: placeholder %s needs a one-line, non-empty value" % (sc["id"], k))
             fh.write("%s\t%s\n" % (k, v))
+    with open(os.path.join(d, "config.csv"), "w", encoding="utf-8", newline="") as fh:
+        # v0.1.2-test: the Sentinel AIA_Config watchlist rows (Key,Value; a key may repeat) from the scenario key `config`
+        # ({Key: value or [values]}; an empty string is written as an empty Value row). Defaults (CONFIG_DEFAULTS) apply
+        # to every key the scenario does not set: InternalNet = the lab's internal range 192.0.2.0/24, which the
+        # Defender / firewall emulations model as the filled __AIA_INTERNAL_NET_n__ placeholder.
+        w = csv.writer(fh)
+        w.writerow(["Key", "Value"])
+        cfg = dict(CONFIG_DEFAULTS)
+        for k, v in (sc.get("config") or {}).items():
+            if k not in CONFIG_KEYS:
+                raise SystemExit("%s: config key %s is not an AIA_Config key the lab models (allowed: %s)" % (
+                    sc["id"], k, ", ".join(CONFIG_KEYS)))
+            cfg[k] = v if isinstance(v, list) else [v]
+        for k in CONFIG_KEYS:
+            for v in cfg.get(k) or []:
+                if "\n" in str(v):
+                    raise SystemExit("%s: config %s value needs one line" % (sc["id"], k))
+                w.writerow([k, "" if v is None else str(v)])
 
 
+CONFIG_KEYS = ("WebRoot", "CmsExclude", "DeployTool", "DeployFolder", "InternalNet")
+CONFIG_DEFAULTS = {"InternalNet": ["192.0.2.0/24"]}
 PLACEHOLDERS_MODELLED = ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__")
 
 
@@ -958,7 +996,7 @@ def render(sc, outroot, start):
     write_jsonl(p, sorted(r.secevent, key=lambda x: x["TimeGenerated"]))
     files.append(p)
     write_fixtures(outdir, sc)
-    for f in ("assets.csv", "ioc.txt", "allowlist.txt", "java_appservers.txt", "placeholders.txt"):
+    for f in ("assets.csv", "ioc.txt", "allowlist.txt", "java_appservers.txt", "placeholders.txt", "config.csv"):
         files.append(os.path.join(outdir, "fixtures", f))
     man = {"id": sc["id"], "kind": sc["kind"], "seed": sc.get("seed", 0), "start_utc": iso_z(st, 3),
            "end_utc": iso_z(st + dt.timedelta(seconds=events[-1]["t"]), 3) if events else None,

@@ -750,3 +750,170 @@ Three verified findings (SPEC "Changes 2026-12-13 (NETRECON distinct event count
 - **Results (2026-12-13):** full / contain-light / audit x Defender both: RESULT PASS (0 failing checks; 112 scenarios
   evaluated); SAFETY 0; drift 1162 / 1162 / 399,
   0 survived; named 217/217; S12 18/18, S13 144/144, S14 24/24, S15 8/8 (max rule query 9,458, max function 8,554), S16 8/8.
+
+## v0.1.2-test "easy import", part A: Microsoft (2026-12-13)
+
+The Sentinel rules are imported unedited and configured through watchlists (SPEC "Changes 2026-12-13 (v0.1.2-test easy
+import, part A: Microsoft)", `../microsoft/sentinel/README.md` §11). What the lab models and checks:
+- **Fixtures.** `fixtures/assets.csv` has the optional `Pilot` column (asset key `pilot: true`; one value per inventory row,
+  site rows included); new always-generated `fixtures/config.csv` = the `AIA_Config` rows `Key,Value` from the scenario key
+  `config: {WebRoot | CmsExclude | DeployTool | DeployFolder | InternalNet: value or [values]}` (an empty string is an empty
+  row; `generate.py` refuses any other key). Default for every scenario that does not set it: `InternalNet =
+  192.0.2.0/24`, the lab's internal range (the Defender / firewall emulations model the filled `__AIA_INTERNAL_NET_n__`
+  the same way). `Ctx.config` / `Ctx.pilot_keys` carry them; Defender, SentinelOne and FortiEDR keep `placeholders`.
+- **Sentinel emulations.** `_sentinel.py` holds the verbatim production text (`PILOT_*`, `CFG_*`, `DEPLOY_*`,
+  `INTERNAL_NETS`, `ROOTED_CMD`) and its semantics: `site_dirs` (normalise, drop root-only / relative values), `under_dirs`
+  (KQL `startswith` prefix), `rooted_search` (configured root -> `\wwwroot\` in the lower-cased line, then the unchanged
+  destination regex), `deploy_excluded`, `internal_nets`, `pilot_ok`. Every Sentinel emulation binds the pilot lines and
+  declares `ALERT_FILTER = S.pilot_ok`; `_framework.Emulation.run` applies it to the final alerts (and `run_platform`,
+  i.e. the `SecurityAlert` that AIA-06 / AIA-SCORE read, sees the filtered alerts, as in production). Sentinel alert
+  titles carry the exact rule (`AIA-03a` / `AIA-03e` / `AIA-04a` / `AIA-04b`); `action_model/sentinel.yaml` lists
+  `AIA-04a` and `AIA-04b` as notify-only (was `AIA-04`).
+- **`expected.host_scope`** (new scenario key, `run_tests.evaluate`): `[{detector, id?, rule?, fire: [hosts], silent:
+  [hosts]}]` - per-host fire / silence of one detector (`rule` = the exact rule in the alert title). A row `host scope ...`
+  per entry; an unknown detector or an empty entry fails.
+- **Scenarios (+5; 146 = 88 attack, 58 benign; 117 evaluated for detection):**
+  - `atk85_sentinel_pilot_host_fires_other_silent`: the same whoami + page write on a pilot server and a non-pilot server
+    - Sentinel alerts for the pilot server only (AIA-02, AIA-04a), Defender for both.
+  - `atk86_sentinel_no_pilot_rows_all_fire`: the Pilot column with no `yes` - Sentinel alerts for both servers.
+  - `atk87_sentinel_pilot_correlation_inputs_complete`: atk58 with one pilot server of three - the untargeted sweep still
+    counts all three servers (no FINGERPRINT, no AIA-SEQ); Sentinel AIA-07 only for the pilot server.
+  - `atk88_sentinel_config_custom_webroot`: `WebRoot D:\Sites` (no trailing separator), `CmsExclude
+    D:\Sites\portal88\cms` plus EMPTY rows for every key - a page written into the configured root, one into the
+    neighbouring `cms2`, and a certutil decode into the root: Sentinel AIA-04a and AIA-04b fire (`host_scope rule`); the
+    other platforms keep their own lists (accepted misses).
+  - `bn58_sentinel_config_near_misses`: neighbour of a configured root (`D:\SitesOld`), root-only values (`C:\`, `\`) that
+    must not make `C:\Temp` a root, a CMS folder configured in another letter case with a trailing separator, a release
+    step naming the configured `DeployFolder` - nothing fires anywhere.
+  - atk82 / bn56 also set `config: CmsExclude` (Sentinel reads it there now; the placeholders stay for the others).
+  - Counterfactuals (run by hand): without the pilot filter atk85 alerts for web85b; with the configured roots ignored
+    atk88 raises nothing; with root-only values accepted bn58 raises AIA-04a on cms58.
+- **S16 extended** (`import_invariants`, reported as S16b-e and mutation-tested with S16, 8 -> 17): `Pilot` in
+  `WATCHLIST_COLUMNS`; (b) no `__AIA_*__` / `__aia_*__` placeholder in any Sentinel rule / function query; (c) every rule
+  reads `Pilot` through `column_ifexists`, builds `PilotSet`, and the pilot filter is the line right before the title and
+  the only other use of `PilotSet` (never on a correlation input); (d) every `AIA_Config` key a query reads is in
+  `microsoft/sentinel/watchlist_AIA_Config.csv`; (e) the title starts with the exact rule ID. New mutations: Pilot read unwrapped,
+  Config `Value` unwrapped in a function, a placeholder back in a function, the pilot filter dropped, the pilot filter on a
+  correlation input, the Pilot read dropped, an unknown Config key, the title back to the family ID, a wrong rule letter.
+- **Named mutations +17** (`named_mutations/sentinel_easy_import.py`): pilot filter dropped / "no pilot rows = all"
+  dropped / Pilot forced on / pilot set widened / AIA-14 on the full key; configured roots ignored / prefix turned into a
+  term / root-only values accepted; CMS prefix turned into a term; the root replacement dropped or its `/` spelling
+  dropped; the empty-DeployFolder guard and the empty-DeployTool filter dropped; any InternalNet text accepted; titles back
+  to the family ID.
+- **`checks/sentinel_import.py`** (one line in `run_tests.main`, every run): `gen_sentinel_import.py --check` (incl. the AIA definition on every description; a
+  tampered description or one without the definition must fail it), `microsoft/sentinel/replay/gen_replay.py --check` (regenerated replays byte-identical, one per
+  rule, >= 2 should-fire and >= 2 near-miss cases in each header, each logic block = the shipped import query and each
+  carried function = its shipped body after reversing the three substitutions, no blank line, no `now()` / `ago()` /
+  `ingestion_time()` left) and five replay drift mutations (logic line, function line, blank line, raw `ago()`, dropped
+  function block).
+- **Replay expectations come from the emulation**: `gen_replay.py` renders the scenarios into a temporary folder, renames
+  hosts / moves addresses per case, cuts each fire case at the rule's first alert and minimises it (fewest rows that still
+  fire), caps near-miss cases at 25 rows per table, then runs the Sentinel emulation over exactly the replay rows with empty
+  watchlists; it fails when a fire case does not fire or a near-miss case does.
+- **Results (2026-12-13):** full / contain-light / audit x Defender both: RESULT PASS (0 failing checks; 117 scenarios evaluated); SAFETY 0; drift 1249 / 1249 / 398, 0 survived; named 234/234; S12 18/18, S13 144/144, S14
+  24/24, S15 8/8 (max rule query 9,794, max function 9,111), S16 17/17; sentinel import / replay checks OK; analyzer
+  selftest OK; gen_sentinel_import --selftest / --check OK; Sigma conversion rc 0.
+- **review fixes (2026-12-13):** folder values need >= 1 real directory below a drive / share (share / drive roots,
+  wildcards, `.` / `..`, empty components ignored); DeployFolder validated the same way and matched as folder + `\`
+  (`contains_cs`, `/`-normalised); IP-only pilot rows invalid (`Ctx.pilot_keys` only from rows with a Host; generator key
+  `inventory_rows` writes such rows); AIA-SCORE keeps its target hosts (`_targets`, production `ScoreTargets`) and is
+  pilot-filtered on them; `host_scope` gains `absent: true`. The Sentinel IIS web-view rule is now `AIA-03w`
+  (`sentinel_AIA-03w.py`, INVENTORY, action model, window keys; formerly AIA-03b). New scenarios (149 = 91 attack, 58
+  benign): atk89 (share-root / wildcard / `..` CmsExclude and `C:\` DeployFolder ignored - one write per server, so the old
+  rules miss web89's AIA-04a and the AIA-04b decode), atk90 (only an IP-only pilot row - everything alerts), atk91 (a source-IP
+  score whose alerts target a non-pilot host sharing the pilot's NAT address - no AIA-SCORE). Counterfactuals checked by hand
+  (old folder regex / old DeployFolder term match / old SourceIP pass-through each fail their scenario). Named mutations
+  +6 (share-root regex, `..` guard, DeployFolder term match / unvalidated, IP-only pilot rows, SCORE source-IP pass-through,
+  SCORE targets dropped).
+- **Results after the review fixes:** full / contain-light / audit x Defender both: RESULT PASS (0 failing; 120 evaluated); SAFETY 0;
+  drift 1256 / 1256 / 398, 0 survived; named 239/239; S12 18/18, S13 144/144, S14 24/24, S15 8/8 (max rule query 9,818,
+  max function 9,183), S16 17/17; sentinel import / replay checks OK.
+- **review:** the deployment exclusion is a pair - the process or its parent is a configured
+  `DeployTool` AND a configured `DeployFolder` is on the command line (`_sentinel.deploy_excluded`); a folder alone excludes
+  nothing. New `atk92_sentinel_deployfolder_junk_argument_fires` (certutil under the worker decodes a page with `D:\Release`
+  as a junk argument: Sentinel AIA-04b fires; the folder-only form hid it - checked by hand; FortiEDR accepted: its 04b is
+  the page's File Create event); bn58's release step now runs under msdeploy (still excluded). Named mutations +2.
+- **Results after the confirming pass:** full / contain-light / audit x Defender both: RESULT PASS (0 failing; 121 evaluated); SAFETY 0; drift
+  1256 / 1256 / 398, 0 survived; named 241/241; S15 8/8 (max 9,818 / 9,183), S16 17/17; import + replay checks OK.
+
+
+## Role hosting = alert only (design decision 2026-12-13)
+
+- **S17 hosting never acts** (`run_tests.hosting_invariants()`, fixed check, every run). A host whose inventory Role
+  holds the whole role `hosting` (`;`-split, trimmed, any case; Ctx `is_hosting`: any row of the host, aliases resolved; the generator writes the role on
+  the site row too) gets **no** configured action other than notify, on any platform, in any mode / class / variant.
+  Checked (1) per alert in `safety_violations` (`alert_hosting`: the alert's host fields and every target alias; a
+  source-keyed alert naming no host counts as hosting when the inventory has any hosting host); (2) statically: every
+  action model declares `hosting_cap` (mechanism + production literals, each present in its file), and every acting
+  entry x mode x variant x confidence x evidence x class (2,091 combinations) yields notify only on a hosting host, while
+  the same combination without the role still reaches the entry's action (the simulation is exercised); (3) mutation-
+  tested every run: 19 named text mutations removing each platform's mechanism (`HOSTING_MUTATIONS`), the cap dropped
+  from each of the 9 action models, and the per-alert check (29 in all). The analyzer's cap is its own code (respond /
+  revalidation), checked at run time on its real output and by its selftest.
+- **Scenarios:** `atk93_hosting_server_chain_alert_only` (Role hosting, class B: AIA-SEQ + KEY PROVEN + corroborated
+  AIA-05 High in Full - every alert fires, no action anywhere), `atk95_hosting_class_c_never_isolated` (`iis;Hosting`,
+  class C: no isolation or any other action), `atk94_same_chain_non_hosting_b_acts` (the same chain without the role:
+  block on analyzer / Sigma / Sentinel / LogScale / FortiSIEM, Defender quarantine in both variants, Falcon kill +
+  block-write, FortiEDR kill, S1 alert only - required, so a regression fails).
+- **review (2026-12-13): resolution realism.** The cap now applies on each platform's OWN resolution of the alert's
+  targets (`platform_hosting`: LogScale = `aia_hosting_keys.csv` closure over all rows + the AIA-11o source check; Sentinel
+  = the playbook's 3-hop closure over all `AIA_AssetClass` rows; the device / inventory-group platforms = every alias of
+  the host), each capability bound to a production literal; S17 judges against the inventory ground truth (`is_hosting`,
+  full closure). `RESOLUTION_MUTATIONS` (6) re-introduce the reviewed gaps and are re-resolved on the hosting scenarios'
+  alerts collected in the run (detected = a ground-truth hosting alert that would act). New scenarios `atk96` (role on an
+  IP-only row), `atk97` (old name linked by an unclassified row), `atk98` (AIA-11o from a hosting server). The generator's
+  `inventory_rows` now take `role`. `gen_replay.py` re-run: its AIA-11 auto-selected fire case is now atk98.
+- **review.** Ground truth also counts the block target (a hosting server's address as the attack
+  source is never blocked); role matching is a whole `;`-separated role (`role_is_hosting`, also in the generator and
+  `gen_hosting_keys.py`); `RESOLUTION_MUTATIONS` 9, two of them re-run the real analyzer with mutated code on the
+  scenario's generated data (`_analyzer_blocks_hosting`). Scenarios `atk99`, `atk100`; atk94 Role `non-hosting`, atk95
+  ` Hosting ;iis`. `gen_replay.py` re-run: AIA-04a's auto-selected cases changed (atk100 / atk27).
+- **Review 3.** Sentinel candidate-address closure (`atkclosure`) and the gen-script address parse
+  (`ipparse`) modelled; the lab's own `Ctx._key` parses addresses with `ipaddress`. Scenarios `atk101`, `atk102`;
+  `RESOLUTION_MUTATIONS` 13 (a mutation may list several edits when the code has independent locks: the analyzer's hosting
+  source check is in `respond()` AND in the run's revalidation of the blocked address). Replay AIA-04a regenerated.
+- **Review 4.** FortiSIEM joins the modelled resolutions (`blockaddr`: the `[block]` copies' address check
+  against `AIA-Hosting-Addresses`; `qzsource`: the FortiGate sensor exemption); scenario `atk103`; 15 resolution mutations.
+- **Review 5.** `_sentinel_reval_revokes` models the playbook revalidation of the blocked address (3-hop
+  closure, `HostingIP`, `DeepIPNow`); a synthetic 4-hop chain to a hosting row must revoke and must survive only without
+  the `DeepIPNow` reason (resolution mutations 16).
+- **Review 6: S17N notification equality.** Action models declare `notify_routes` (channel, classes,
+  confidence, modes, hosting any / exclude / only, production literal); `notify_invariants()` requires the same
+  notification set for a hosting and a non-hosting host of every class / confidence / mode on every platform;
+  `NOTIFY_MUTATIONS` + a model mutation (4). FortiSIEM / FortiGate revalidation modelled from its § 7 rule list
+  (`_fsm_reval_revokes`: target became hosting, address now hosting, list / marker missing; 3 more resolution mutations).
+- **Review 7.** LogScale flags `eventnorm` (HOSTKEY normalisation + short name) and `pergroup` (AIA-11o
+  per-event hosting before the grouping); scenario `atk104`; a synthetic 11o case for the source-name path (the lab's
+  FortiGate rows carry no `srcname`); resolution mutations 21. Falcon cap literals follow the per-baseline hosting policies.
+- **Review 8.** `hosting_cap.scope: district` (FortiEDR: while any hosting device exists, no AIA action on
+  any device; S17 requires the scope for FortiEDR, model mutation); Falcon precedence literal + mutation; role exclusions as
+  whole `;`-separated values in the lab (`role_values`, sigma_engine); scenario `bn59` (`dc;hosting`).
+  Sentinel import and replay regenerated for the `AIA_NetRecon` change.
+- **Review 9.** Sentinel flags `hostnorm` (HostsK) and `blankre` (`[[:blank:]]` role regex); synthetic
+  FQDN cases at action time and in revalidation (`_sentinel_reval_target_hosted`); tab rows in atk100 / bn59; Defender
+  hosting groups ranked above their own class (cap literal + mutation); resolution mutations 24.
+- **Review 10.** Canonical address keys in the lab (`canon_ip`, `ipc` / `hc` row keys) and the Sentinel
+  (`ipcanon`) / LogScale (`keyscanon`) models; synthetic two-spelling IPv6 cases; S17N compares notification multisets per
+  alert kind (`kinds` on routes: seq / other / web) and a duplicate-mail model mutation; Fusion routes for WF-HOST-H-N /
+  WF-HOST-H-C / WF-CDE-H-W.
+- **Review 11.** S17N coverage: every High / Medium alert kind must have a notification route in every
+  mode for every class (mutation: drop `WF-CDE-H-O`); test hostnames use only RFC 2606 reserved names (`example.org`).
+- **Review 11 follow-up (2026-12-13).** LogScale IPv6 fail-closed and SentinelOne per-class hosting ranking: cap
+  literals in the action models + 3 named S17 mutations (`HOSTING_MUTATIONS`, data only). The lab's generated data is IPv4,
+  so the IPv6 rule is checked on the production text, not by a scenario.
+- **Review 12.** Ctx roles are the union of every row (`_framework.py`, hold-patch file, one line);
+  scenario `bn60` (dc row + separate hosting row: no NETRECON, no action); Defender AIR-level and analyzer role-union cap
+  literals with 3 mutations (`run_tests.py`, data only).
+- **Review 14: S17 order.** `pipeline_order_invariants()` (ORDER_RULES: field, defining literal, gate) -
+  inside each fenced LogScale code block every gate comes after its field's definition; `order_mutation_selftest()` moves
+  each gate above its definition (9, all caught).
+- **Review 16.** FortiEDR model: `fedr-existing-pb-suspicious` (a district playbook may act on the AIA
+  Suspicious step queries; applies only while hosting devices exist and is removed by the district-scoped cap, which now
+  requires Trigger Playbook Actions unticked); FortiSIEM notification route under the cap; S13 window entries for those
+  step queries; mutation "trigger kept ticked".
+- **Review 18.** Per-detection ground truth (`alert_hosting`: the alert's own target; a source-keyed
+  alert is hosting only when every target it reached is) and LogScale resolution flag `perdet`; scenario `atk105` (mixed
+  source blocked on the non-hosting evidence: analyzer / Sentinel / LogScale / FortiSIEM required); analyzer mutation
+  "hosting detection supports a block".
+- **Review 19.** Analyzer per-target evidence: two cap literals + mutations (block score from non-hosting
+  evidence; revalidation from stored evidence); the analyzer selftest holds the behavioural cases (a) / (b).

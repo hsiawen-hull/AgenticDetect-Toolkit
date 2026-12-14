@@ -46,3 +46,9 @@ def detect(tables, ctx):
             len(rs), src, sorted({r["_status"] for r in rs})), src_ip=src, target_ip=sorted({r.get("sIP") for r in rs if r.get("sIP")}),
             first_ts=S.iso(min(r["_t"] for r in rs))))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

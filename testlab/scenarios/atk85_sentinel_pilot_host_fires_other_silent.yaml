@@ -1,0 +1,41 @@
+# Synthetic scenario (v0.1.2-test "easy import", Sentinel pilot scope). The district pilots the Sentinel rules on ONE web
+# server by marking its AIA_AssetClass row Pilot = yes (web85a); web85b is in the inventory without the flag. Both servers
+# get the same two worker steps (whoami = VERIFY, a script page written into the web root = WRITE). Sentinel must alert
+# for web85a only and stay silent for web85b (the filter runs after all correlation, on the alert target). Every other
+# platform ignores the column (Defender scope stays its device group / DeviceName filter) and alerts for both.
+id: atk85_sentinel_pilot_host_fires_other_silent
+kind: attack
+title: 'Sentinel pilot scope: same two worker steps on the pilot server and on a non-pilot server - Sentinel alerts for the pilot server only'
+provenance:
+  - 'synthetic: v0.1.2-test easy import (AIA_AssetClass Pilot column); generic web-shell write + whoami steps'
+seed: 8585
+domain: corp.example.org
+assets:
+  - {host: web85a, ip: 192.0.2.185, site: a85.example.org, class: C, role: iis, os: WindowsServer2019, pilot: true}
+  - {host: web85b, ip: 192.0.2.186, site: b85.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, host: web85a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web85a, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 60, host: web85a, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\a85\up.aspx', size: 2048, step: WRITE}
+  - {t: 120, host: web85b, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web85b, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 180, host: web85b, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\b85\up.aspx', size: 2048, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  # v0.1.2-test: per-host fire / silence of one detector (run_tests host_scope check)
+  host_scope:
+    - {detector: 'emu:sentinel', fire: [web85a], silent: [web85b]}
+    - {detector: 'emu:sentinel', rule: AIA-04a, fire: [web85a], silent: [web85b]}
+    - {detector: 'emu:defender', fire: [web85a, web85b]}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

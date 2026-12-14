@@ -27,6 +27,6 @@ MUTATIONS = [
     ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| groupBy([nr_host, via], function=slidingTimeWindow([count(nr_dst, distinct=true, as=ips_5m)', '| groupBy([via], function=slidingTimeWindow([count(nr_dst, distinct=true, as=ips_5m)'),
     ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| ips_5m >= 20 or ports_5m >= 15 or ldap_5m >= 30', '| ips_5m >= 5 or ports_5m >= 15 or ldap_5m >= 30'),
     ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| accts_10m >= 10', '| accts_10m >= 3'),
-    ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| role!=/^(scanner|management|dc)$/i\n', '\n'),
+    ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| role!=/(^|;)\\s*(scanner|management|dc)\\s*(;|$)/i\n', '\n'),
     ('logscale_AIA-14', 'crowdstrike/aia_logscale.md', '| case { nr_port=/^(389|636|3268|3269)$/ worker_child=1 | ldap := 1', '| case { nr_port=/^(389|636|3268|3269)$/ | ldap := 1'),
 ]

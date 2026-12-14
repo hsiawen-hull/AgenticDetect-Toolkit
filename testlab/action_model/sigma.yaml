@@ -10,6 +10,17 @@ platform: sigma
 # review 4: generic model - one decision applied to every rule (no per-rule actions exist to bind).
 generic: true
 note: 'district SIEM automation per sigma/README.md; Sigma alerts never take host actions'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'district automation guidance: nothing automated for an alert whose target has an inventory Role containing hosting'
+  texts:
+    - {source: sigma/README.md, text: 'nothing - no block, hold, kill, quarantine or containment - for an alert whose target (any alias: `cs-host`, `s-ip`,'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: sigma-notify, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: sigma/README.md, text: 'Notify on every level except informational.'}
 entries:
   - id: sigma-notify
     rules: ['*']

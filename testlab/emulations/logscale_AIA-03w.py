@@ -32,5 +32,6 @@ def detect(tables, ctx):
             conf = "High" if g["high_secret"] else "Medium"
             out.append(L.alert("AIA-03w " + conf, g["first"], host, ctx, "%s %d key/config request(s) from %s (n30=%d)" % (
                 conf, g["n_secret"], src, g["n_corr"]), src_ip=src, confidence=conf, tables=tables,
-                block_from=(g["last_high_sec"] if g["high_secret"] else g["last_secret"]), rule="AIA-03w"))
+                block_from=(g["last_high_sec"] if g["high_secret"] else g["last_secret"]), rule="AIA-03w",
+                _ev_ips=sorted(x for x in g.get("_ev_ips", ()) if x)))
     return out

@@ -68,3 +68,9 @@ def detect(tables, ctx):
             # review 3: inbound AIA-11 (Low) is never blockable; AIA-11o needs the same validation as a web attacker
             block_ok=outbound and S.block_ok(ctx, ti, S.klass(ctx, hk, tip))))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

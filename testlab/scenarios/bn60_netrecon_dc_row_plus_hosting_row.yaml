@@ -1,0 +1,41 @@
+# Synthetic benign scenario (review 12 2026-12-13). The bn59 burst from dc60, whose inventory has TWO rows: `dc60,
+# 192.0.2.160, A, dc` and a later `dc60, 192.0.2.160, A, hosting`. Roles are the union of every row of the host (never the
+# last row's): it is still `dc` - no NETRECON source credit - and `hosting` - no automated action. Not allowlisted.
+id: bn60_netrecon_dc_row_plus_hosting_row
+kind: benign
+title: 'Host with a dc row and a separate hosting row (not allowlisted) bursts to 40 hosts - roles unioned: no NETRECON, no action'
+provenance:
+  - 'synthetic (design addition 2026-12-13: allowlist district scanners / monitoring / backup / management servers)'
+seed: 6060
+domain: corp.example.org
+assets:
+  - {host: dc60, ip: 192.0.2.160, class: A, role: server, os: WindowsServer2022, inventory_role: dc}
+inventory_rows:
+  - {host: dc60, ip: 192.0.2.160, class: A, role: hosting}
+events:
+  - t: 0
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: '192.0.2.1${n}'
+    dst_port: 445
+    app: ms-ds-smb
+    bytes_out: 5242880
+    bytes_in: 40960
+    repeat: 40
+    every: 4
+    jitter: 1
+  - t: 20
+    type: network_conn
+    image: 'C:\Program Files\Veeam\Backup\VeeamAgent.exe'
+    dst: 192.0.2.60
+    dst_port: '${p}'
+    repeat: 20
+    every: 2
+    vary:
+      p: [135, 139, 445, 3389, 5985, 5986, 22, 1433, 389, 636, 88, 53, 80, 443, 8080, 9392, 9401, 10005, 10006, 6160]
+expected:
+  aia: []
+  not_expected: [AIA-14, AIA-SEQ]
+  accepted:
+    - {detector: 'emu:sentinelone', id: AIA-14, reason: 'review 8: SentinelOne cannot read the inventory Role (its AIA-14i/14p/14l scheduled rules exclude allowlisted endpoints / addresses only), so it fires for Role dc alone exactly as for dc + hosting rows - pre-existing, unchanged by adding hosting (alert only, Medium). Allowlist DCs / scanners on S1. The role parity under test is Sentinel / LogScale / FortiSIEM / Defender / analyzer / Sigma.'}
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]

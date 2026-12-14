@@ -50,6 +50,26 @@ invariant_relaxations:
     source: microsoft/defender/README.md
     text: '**relaxed for conflicts made only of classes C, D and E**'
     reason: 'NRT rules cannot join DeviceInfo; a C/D/E-only conflict lands in its top-ranked class instance of AIA-03 (KEY, the only Continuous rule with a device action since 2026-12-13) and is isolated until tagged AIA-Conflict (design decision 2026-12-12). A/B-involving conflicts stay notify only; AIA-SEQ is hourly and always gated.'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'Role hosting (tag AIA-Hosting): the ACTION GATE returns VerifiedClass H (no -ACT- instance) and the AIA-Hosting device group (ranked below A, above B) sits only in alert-only scopes, so the NRT C/D/E AIA-03 instances never see it: no device action in any mode or variant'
+  texts:
+    - {source: microsoft/defender/README.md, text: '| Tag Equals `AIA-Hosting-C` | **the same AIR level as `AIA-Class-C`** (review 12: never a different one) |'}
+    - {source: microsoft/defender/README.md, text: '| Tag Equals `AIA-Hosting-D` | **the same AIR level as `AIA-Class-D`** (review 12: never a different one) |'}
+    - {source: microsoft/defender/README.md, text: '| Tag Equals `AIA-Hosting-E` | **the same AIR level as `AIA-Class-E`** (review 12: never a different one) |'}
+    - {source: microsoft/defender/README.md, text: 'automation level of the group its devices come from** (`AIA-Hosting-B` = `AIA-Class-B` / Ungrouped''s level, and so on), so'}
+    - {source: microsoft/defender/README.md, text: 'each ranked **immediately above its own class group** (review 9)'}
+    - {source: microsoft/defender/aia_custom_detections.kql, text: '    | extend VerifiedClass = case(HostingTag, "H",   // hosting: matches no -ACT- instance (alert only)'}
+    - {source: microsoft/defender/aia_custom_detections.kql, text: '    | extend HostingTag = AllTags matches regex @"(?i)(^|[^A-Za-z0-9-])AIA-Hosting(-[A-E])?([^A-Za-z0-9-]|$)" or MachineGroup matches regex @"(?i)^AIA-Hosting(-[A-E])?$"'}
+    - {source: microsoft/defender/README.md, text: '| 2b | `AIA-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | Tag Equals `AIA-Hosting-B` | **the same AIR level as `AIA-Class-B`** (review 12: never a different one) |'}
+    - {source: microsoft/defender/README.md, text: 'action) scoped to `AIA-Hosting-C` / `-D` / `-E`. Never add an `AIA-Hosting*` group to an `-ACT-` instance. A class A'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: def-page, channel: page, classes: [A, B, C, D, E], confidence: [High], modes: 'all', hosting: any, source: microsoft/defender/README.md, text: '| AIA page | **High** | All (including Ungrouped) |'}
+  - {id: def-notify, channel: soc, classes: [A, B, C, D, E], confidence: [Medium], modes: 'all', hosting: any, source: microsoft/defender/README.md, text: '| AIA notify | **Medium** | All |'}
 entries:
   # ---- strict (default): AIA-03 Continuous rule, actions on its gated -ACT- copies ---------------------------------
   - id: def-isolate-cde-03

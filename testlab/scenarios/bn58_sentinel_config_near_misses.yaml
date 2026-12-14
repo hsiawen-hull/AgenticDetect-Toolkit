@@ -1,0 +1,30 @@
+# BENIGN (v0.1.2-test "easy import", Sentinel site values from the AIA_Config watchlist). Near misses of the AIA_Config
+# reads: WebRoot = 'D:\Sites' (a write into the NEIGHBOURING folder D:\SitesOld is not under it) plus two root-only
+# values that the rules ignore ('C:\' and '\': a configured root must name a folder below a drive / share, or every path
+# of the drive would become a web root - so C:\Temp stays outside); CmsExclude = 'd:\sites\portal58\CMS\' (other letter
+# case, trailing separator: the CMS's own page saves are excluded); DeployFolder = 'D:\Release' with DeployTool msdeploy.exe (the
+# approved release step - msdeploy, the parent of the writing shell, AND the staging folder on its line - is excluded). Nothing fires anywhere.
+id: bn58_sentinel_config_near_misses
+kind: benign
+title: 'Sentinel AIA_Config near misses: neighbour of a configured root, root-only values ignored, CMS folder (other case) and deploy folder excluded - nothing fires'
+seed: 5858
+domain: corp.example.org
+assets:
+  - {host: cms58, ip: 192.0.2.193, site: portal58.example.org, class: C, role: iis, os: WindowsServer2019}
+config:
+  WebRoot: ['D:\Sites', 'C:\', '\']
+  CmsExclude: ['d:\sites\portal58\CMS\']
+  DeployTool: ['C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe']
+  DeployFolder: ['D:\Release']
+events:
+  - {t: 0, host: cms58, type: file_create, image: w3wp.exe, path: 'D:\SitesOld\portal58\old.aspx', size: 2048}
+  - {t: 30, host: cms58, type: file_create, image: w3wp.exe, path: 'C:\Temp\render-cache.aspx', size: 1024}
+  - {t: 60, host: cms58, type: file_create, image: w3wp.exe, path: 'D:\Sites\portal58\cms\pages\news-2026-12.aspx', size: 5120}
+  - {t: 85, host: cms58, type: process_create, image: msdeploy.exe, parent_image: w3wp.exe, cmdline: 'msdeploy.exe -verb:sync -source:contentPath=D:\Release\build-42', ms_noise: false}
+  - {t: 90, host: cms58, type: process_create, image: cmd.exe, parent_image: msdeploy.exe, cmdline: 'cmd.exe /c echo D:\Release\build-42 > D:\Sites\portal58\version.aspx', ms_noise: false}
+expected:
+  aia: []
+  forbid_actions: [block, block-hold, kill, quarantine, isolate]
+  top_confidence: none
+  target_class: C
+  response: {A: none, B: none, C: none, D: none, E: none}

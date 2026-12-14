@@ -75,3 +75,9 @@ def detect(tables, ctx):
         out.append(S.alert("AIA-02", ts(r.get("TimeGenerated")), hk, ctx, "risky step %s: %s" % (
             st, (r.get("ProcessCommandLine") or "")[:120]), step=st))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("endpoint")
+ALERT_FILTER = S.pilot_ok

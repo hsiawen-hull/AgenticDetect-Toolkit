@@ -1,4 +1,4 @@
-"""Sentinel scheduled rule AIA-03w (microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml, every 10 min over 40 min):
+"""Sentinel scheduled rule AIA-03w (microsoft/sentinel/rules/AIA-03w_MachineKeyExtraction_IIS.yaml, every 10 min over 40 min):
 in-process machineKey / config read via a web request.
 
 Mirrors the review 2 form: the shared qualifying-request block (_sentinel.qualifying; secret-bearing = inline code
@@ -19,8 +19,8 @@ AIA = "AIA-03w"
 CONFIDENCE = "High"
 VIA = ["web"]
 TABLES = ["W3CIISLog"]
-RULE_REF = "microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml"
-RULES = ["AIA-03b"]
+RULE_REF = "microsoft/sentinel/rules/AIA-03w_MachineKeyExtraction_IIS.yaml"
+RULES = ["AIA-03w"]   # v0.1.2-test: file renamed from AIA-03b (formerly AIA-03b)
 RULE_TEXT = S.Q_RULE_TEXT + S.BLOCK_RULE_TEXT + ["| where Secret", "by SrcIP = cIP, TargetHost = Computer, Corroborated"]
 
 
@@ -45,3 +45,9 @@ def detect(tables, ctx):
             conf, src, len(g["rows"]), n, (g["rows"][0].get("csUriStem") or "")[:80]), src_ip=src,
             target_ip=sorted(g["sip"]), confidence=conf, attacker_ip=src, via="web"))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

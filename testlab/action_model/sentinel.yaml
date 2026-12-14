@@ -21,7 +21,9 @@ notify_only:
   AIA-03a: '| AIA-03a_MachineKeyExtraction_Process | 03 | High (KEY PROVEN: the aspnet_regiis.exe image under the worker with -pd / -pdf / -px, alone; review 11) | NRT | DeviceProcessEvents |'
   # review 11: KEY EXPRESSION = High, page only, never an automated action (S14)
   AIA-03e: '| AIA-03e_MachineKeyExpression_Process (new, review 11) | 03 | High (KEY EXPRESSION: a PowerShell key expression; **page only**, never an automated action alone; a KEY step for AIA-SEQ) | NRT | DeviceProcessEvents |'
-  AIA-04: '| AIA-04a_WebWorkerWritesScriptPage | 04 | Medium (WRITE step signal, 2026-12-13) | NRT | DeviceFileEvents |'
+  # v0.1.2-test: the alert title names the exact rule (AIA-04a / AIA-04b; AIA-03a / AIA-03e above), so each is its own entry
+  AIA-04a: '| AIA-04a_WebWorkerWritesScriptPage | 04 | Medium (WRITE step signal, 2026-12-13) | NRT | DeviceFileEvents |'
+  AIA-04b: '| AIA-04b_DecodeIntoScriptPage | 04 | Medium (DECODE / WRITE step signal, 2026-12-13) | NRT | DeviceProcessEvents |'
   AIA-06: '| AIA-06_DefenceImpairmentAfterWebExploit | 06 | Medium (IMPAIR step signal after any step signal of the host, 2026-12-13; was High after a High endpoint anchor) | 10m / 2h | SecurityAlert, DeviceProcessEvents, DeviceEvents, DeviceFileCertificateInfo |'
   AIA-SEQ: '| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 26h (105-min step lookback, FINGERPRINT 24 h; calls saved functions, §4b) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, DeviceNetworkEvents, DeviceInfo, W3CIISLog, CommonSecurityLog, SecurityEvent, SecurityAlert |'
   AIA-08: '| AIA-08_ReachedCodeWithoutExecution | 08 | Medium | 30m / 2h | DeviceFileEvents, DeviceProcessEvents, DeviceEvents, W3CIISLog |'
@@ -29,6 +31,21 @@ notify_only:
   AIA-11: '| AIA-11_KnownAgenticInfrastructure | 11 inbound = Low; **AIA-11o** server outbound = Medium (High weight when paired, via the score) | 1h / 1h | CommonSecurityLog, W3CIISLog, DeviceNetworkEvents + watchlists |'
   AIA-12: '| AIA-12_ServerTalksToLLMAPI | 12 | Medium | 1h / 7d (events 1h) | DeviceNetworkEvents, DeviceInfo, CommonSecurityLog |'
   AIA-14: '| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback; calls saved functions, §4b) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'optional playbook: HostingNow (any resolved target with AIA_AssetClass Role hosting) -> Decide requires Hosting false, the incident comment says hosting: alert only; the revalidation revokes a block whose target became hosting'
+  texts:
+    - {source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json, text: "    DeepIPNow, 'the blocked address alias chain is longer than 3 AIA_AssetClass rows: cannot be revalidated (notification only)',"}
+    - {source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json, text: "    HostingIP, 'hosting: alert only - the blocked address itself now resolves to a Role hosting host (no automated action of any kind)',"}
+    - {source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json, text: "    | where (isnotempty(HK) and set_has_element(KeyH, HK)) or (isnotempty(IK) and set_has_element(KeyI, IK)) or (isnotempty(IC) and set_has_element(KeyI, IC)) or (isnotempty(HC) and set_has_element(KeyI, HC)) | where R matches regex @'(?i)(^|;)[[:blank:]]*hosting[[:blank:]]*(;|$)' | count) > 0 or AliasDeep;"}
+    - {source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json, text: '"@first(body(''Select_attacker_IP'')?[''value''])?[''Hosting'']",'}
+    - {source: microsoft/sentinel/playbook_AIA_FirewallBlock_OPTIONAL.json, text: "    HostingNow, 'hosting: alert only - a target now has AIA_AssetClass Role hosting (no automated action of any kind)',"}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: sent-portal, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: microsoft/sentinel/README.md, text: 'Sentinel incidents appear in the unified Defender portal (onboard the workspace under **Settings > Microsoft Sentinel**).'}
 entries:
   - id: sent-playbook-quarantine-bcd
     rules: [AIA-03w, AIA-05, AIA-07, AIA-08w, AIA-09, AIA-11o]
@@ -40,7 +57,7 @@ entries:
     text: "@min(first(body('Select_attacker_IP')?['value'])?['RemainingSec'], mul(first(body('Select_attacker_IP')?['value'])?['BlockDays'], 86400))"
     binds: ['AttackerIP = iff(BlockOK']
     rule_text:
-      AIA-03w: {source: microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-03w: {source: microsoft/sentinel/rules/AIA-03w_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-05: {source: microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-07: {source: microsoft/sentinel/rules/AIA-07_ExploitShapesAtAgentTempo.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-08w: {source: microsoft/sentinel/rules/AIA-08w_InlineCodeReachedWeb.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
@@ -57,7 +74,7 @@ entries:
     text: '/api/v2/cmdb/firewall/addrgrp/@{encodeURIComponent(parameters('
     binds: ['AttackerIP = iff(BlockOK']
     rule_text:
-      AIA-03w: {source: microsoft/sentinel/rules/AIA-03b_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
+      AIA-03w: {source: microsoft/sentinel/rules/AIA-03w_MachineKeyExtraction_IIS.yaml, section: 'name: AIA-03w machineKey / config read inside the web server', text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-05: {source: microsoft/sentinel/rules/AIA-05_HeaderOrParamWebShell.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-07: {source: microsoft/sentinel/rules/AIA-07_ExploitShapesAtAgentTempo.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}
       AIA-08w: {source: microsoft/sentinel/rules/AIA-08w_InlineCodeReachedWeb.yaml, text: '| extend AttackerIP = iff(BlockOK, SrcIP, "")'}

@@ -296,6 +296,8 @@ def webshell_groups(tables, span=1800):
         g["n_cmd"] += r["is_cmd"]
         g["n_secret"] += r["is_secret"]
         g["n_corr"] += corr
+        # review 21 (EVHOST): every grouped event's own destination.ip travels with the group (max(ev_hosting))
+        g.setdefault("_ev_ips", set()).add(r.get("destination.ip"))
         g["high_cmd"] = max(g["high_cmd"], hi_cmd)
         g["high_secret"] = max(g["high_secret"], hi_sec)
         if hi_cmd or hi_sec:
@@ -560,7 +562,7 @@ def web_step(r):
 NR_INTERNAL = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]     # + <INTERNAL_NETS>; the lab's internal range below
 NR_LAB_INTERNAL = ["192.0.2.0/24"]
 NR_LDAP_PORTS = r'^(389|636|3268|3269)$'
-NR_ROLES = r'^(scanner|management|dc)$'
+NR_ROLES = r'(^|;)\s*(scanner|management|dc)\s*(;|$)'
 
 
 def _edr_full(e):

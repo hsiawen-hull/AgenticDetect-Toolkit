@@ -37,6 +37,12 @@ def detect(tables, ctx):
         if S.suppressed(ctx, None, hk):
             continue
         t = ts(r.get("TimeGenerated"))
-        out.append(S.alert("AIA-03", t, hk, ctx, "KEY PROVEN aspnet_regiis: %s" % cmd[:120], rule="AIA-03a", key_tier="proven",
+        out.append(S.alert("AIA-03a", t, hk, ctx, "KEY PROVEN aspnet_regiis: %s" % cmd[:120], rule="AIA-03a", key_tier="proven",
                            steps=[{"step": "KEY", "t": iso(t), "via": "edr", "ev": cmd[:120]}]))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("endpoint") + ['| extend AIA_Title = strcat(AIA_Rule, ']
+ALERT_FILTER = S.pilot_ok

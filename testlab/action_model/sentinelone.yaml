@@ -42,6 +42,19 @@ invariant_relaxations:
     source: sentinelone/README.md
     text: '**relaxed for conflicts made only of classes C, D and E**'
     reason: 'S1 rule scopes key on groups, not tags: an agent sits in its highest-ranked matching dynamic group (A > B > C > D > E), so a C/D/E-only conflict lands in its top-ranked class and its AIA-03 / AIA-SEQ-c* C/D/E copy can network-quarantine it until a person fixes the tag; A/B-involving conflicts land in A/B (alert only). Same shape as the Defender NRT relaxation.'
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  mechanism: 'tags AIA-Hosting-<class> -> dynamic groups AIA-Class-Hosting-<class>, each ranked immediately above its own class (routing as without hosting), scoped only into alert-only B / -H copies: never a networkQuarantine copy'
+  texts:
+    - {source: sentinelone/README.md, text: 'are each ranked **immediately above its own class group** (review 11), and a'}
+    - {source: sentinelone/README.md, text: '| 1b | `AIA-Class-Hosting-B` (2026-12-13; ranked immediately above `AIA-Class-B`) | tag `AIA-Hosting-B` | unchanged |'}
+    - {source: sentinelone/README.md, text: 'into a copy with `networkQuarantine: true`. (`import/s1_loader.py` takes one site or group id per run: load the copies'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: s1-site, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: sentinelone/README.md, text: '- Turn on the STAR / custom-rule alert notification for the AIA sites (High → on-call list, Medium → SOC mailbox)'}
 entries:
   - id: s1-netq-cde
     rules: [AIA-03, AIA-SEQ-c1, AIA-SEQ-c2, AIA-SEQ-c3]

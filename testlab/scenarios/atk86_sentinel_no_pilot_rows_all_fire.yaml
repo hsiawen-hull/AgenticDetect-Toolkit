@@ -1,0 +1,39 @@
+# Synthetic scenario (v0.1.2-test "easy import", Sentinel pilot scope). The counterpart of atk85: the inventory has the
+# Pilot column but no row says yes (the shipped default). Pilot scoping is off and Sentinel alerts for BOTH servers - an
+# empty or missing Pilot column never silences a rule.
+id: atk86_sentinel_no_pilot_rows_all_fire
+kind: attack
+title: 'Sentinel pilot scope off: no AIA_AssetClass row has Pilot = yes - Sentinel alerts for both servers'
+provenance:
+  - 'synthetic: v0.1.2-test easy import (AIA_AssetClass Pilot column); generic web-shell write + whoami steps'
+seed: 8686
+domain: corp.example.org
+assets:
+  - {host: web86a, ip: 192.0.2.187, site: a86.example.org, class: C, role: iis, os: WindowsServer2019}
+  - {host: web86b, ip: 192.0.2.188, site: b86.example.org, class: C, role: iis, os: WindowsServer2019}
+events:
+  - {t: 0, host: web86a, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web86a, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 60, host: web86a, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\a86\up.aspx', size: 2048, step: WRITE}
+  - {t: 120, host: web86b, type: process_create, image: cmd.exe, parent_image: w3wp.exe, cmdline: 'cmd.exe /c whoami', step: VERIFY, ms_noise: false}
+  - {dt: 0.05, host: web86b, type: process_create, image: whoami.exe, parent_image: cmd.exe, cmdline: whoami, ms_noise: false}
+  - {t: 180, host: web86b, type: file_create, image: w3wp.exe, path: 'C:\inetpub\wwwroot\b86\up.aspx', size: 2048, step: WRITE}
+expected:
+  aia:
+    - {id: AIA-02, confidence: Medium, via: [edr]}
+    - {id: AIA-04, confidence: Medium, via: [edr]}
+  not_expected: [AIA-SEQ]
+  # v0.1.2-test: per-host fire / silence of one detector (run_tests host_scope check)
+  host_scope:
+    - {detector: 'emu:sentinel', fire: [web86a, web86b]}
+    - {detector: 'emu:sentinel', rule: AIA-04a, fire: [web86a, web86b]}
+    - {detector: 'emu:defender', fire: [web86a, web86b]}
+  forbid_actions: [isolate, quarantine]
+  top_confidence: Medium
+  target_class: C
+  response:
+    A: 'auto-block IP, page; T0 prevention only'
+    B: 'auto-block IP, notify; T0 prevention only'
+    C: 'auto-block IP, notify; T0 prevention only'
+    D: 'block IP, notify; T0 prevention only'
+    E: 'notify; T0 prevention only'

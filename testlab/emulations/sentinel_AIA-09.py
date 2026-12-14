@@ -83,3 +83,9 @@ def detect(tables, ctx):
             src, p["paths"], round(100.0 * p["n4"] / p["n"]), hits[0].get("csUriStem")), src_ip=src, target_ip=sorted(p["tips"]),
             first_ts=S.iso(p["ws"])))
     return out
+
+
+# v0.1.2-test (easy import): the AIA_AssetClass Pilot scope, applied to the final alerts (production: the PilotSet line
+# right before the title, after all correlation)
+RULE_TEXT = RULE_TEXT + S.pilot_text("web")
+ALERT_FILTER = S.pilot_ok

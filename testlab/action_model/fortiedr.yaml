@@ -21,7 +21,53 @@ notify_only:
   AIA-03s: {section: '#### KEY candidates: `AIA-03s Medium` wildcard approximation of a key / config-secret read (review 10)', text: '| Classification | **Suspicious** |'}
   AIA-04a: {section: '#### Step WRITE: `AIA-04a Medium` page created in a web root', text: '| Classification | **Suspicious** |'}
   AIA-04b: {section: '#### Step DECODE: `AIA-04b Medium` page decoded into a web root', text: '| Classification | **Suspicious** |'}
+# 2026-12-13 (design decision): Role hosting = alert only. run_tests.py S17: with this cap an alert on a host whose inventory
+# Role contains `hosting` gets NO configured action, in every mode / class / variant; every literal below must be in
+# its production file (the platform's mechanism), and removing the cap or a literal is a named S17 mutation.
+hosting_cap:
+  # review 8: hosting devices stay in their own Collector Group / playbook (existing protection unchanged); FortiEDR cannot
+  # cap AIA actions per device, so the cap is DISTRICT-WIDE: while any hosting device exists, no AIA FortiEDR action on any device
+  scope: district
+  mechanism: 'no per-device cap possible without changing playbooks: while any Role hosting device exists, AIA-03 is saved Suspicious (no playbook isolation) with Terminate unticked on every device; FortiSIEM isolate remediation excludes CMDB AIA-Hosting'
+  texts:
+    - {source: fortinet/fortiedr/README.md, text: 'hosting device exists **every AIA scheduled query is saved with Trigger Playbook Actions unticked**, in every mode: an'}
+    - {source: fortinet/fortiedr/README.md, text: '**FortiEDR: keep AIA actions off district-wide while any hosting device exists.**'}
+    - {source: fortinet/fortiedr/README.md, text: 'with any Role `hosting` device: the `AIA-03` query is saved with Classification **Suspicious** (not Malicious) and its'}
+    - {source: fortinet/fortiedr/README.md, text: '**stays in its own Collector Group with its own playbook and security policies**: the pack moves nothing, so FortiEDR''s'}
+    - {source: fortinet/fortiedr/README.md, text: 'conflicted, untagged or A/B host = notify only), **never** for a host in CMDB `AIA-Hosting` (Role hosting = alert only,'}
+# review 6: the notification routes (S17: a hosting host gets the SAME notification set as a non-hosting
+# host of its class in every mode; only actions are removed). hosting: any | exclude (non-hosting only) | only (hosting only)
+notify_routes:
+  - {id: fsm-under-cap, channel: soc, classes: [A, B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: fortinet/fortiedr/README.md, text: '- **Under the hosting cap (review 16): FortiSIEM is the notification path for every AIA FortiEDR event** - the AIA'}
+  - {id: pb-a, channel: page, classes: [A], confidence: [High, Medium], modes: 'all', hosting: any, source: fortinet/fortiedr/README.md, text: '| `AIA-PB-A` | Email (on-call) + Send Syslog |'}
+  - {id: pb-bcde, channel: soc, classes: [B, C, D, E], confidence: [High, Medium], modes: 'all', hosting: any, source: fortinet/fortiedr/README.md, text: '| `AIA-PB-B` | Email (SOC) + Send Syslog |'}
 entries:
+  # review 16: the DISTRICT's own playbook may act on Suspicious (its Suspicious column is the district's,
+  # not the pack's), so an AIA Suspicious event that reaches a playbook may trigger an existing automated action - modelled
+  # worst case (isolate) while hosting devices exist; the district-scoped hosting cap (Trigger Playbook Actions unticked on
+  # every AIA query) removes it. With no hosting device the pack's notify-only assumption for Suspicious is unchanged.
+  # AIA-03s (KEY EXPRESSION) is left out: S14 forbids modelling any action keyed on it; the same trigger-off rule covers it.
+  - id: fedr-existing-pb-suspicious
+    rules: [AIA-01, AIA-02v, AIA-02n, AIA-02r, AIA-02d, AIA-02x, AIA-02p, AIA-02i, AIA-04a, AIA-04b]
+    modes: [audit, contain-light, full]
+    action: isolate
+    mechanism: 'an existing district playbook action in the Suspicious column, reached through an AIA query whose Trigger Playbook Actions is ticked'
+    when: {confidence: [High, Medium], via: [edr], class: [A, B, C, D, E], district_hosting: [true]}
+    source: fortinet/fortiedr/README.md
+    text: 'A district''s own playbook may act on Suspicious too (its'
+    rule_source: fortinet/fortiedr/aia_fortiedr_queries.md
+    binds: ['**Suspicious**']
+    rule_text:
+      AIA-01: {section: '### AIA-01 Medium: marker-family echo under a web worker (VERIFY)', text: '| Classification | **Suspicious** |'}
+      AIA-02v: {section: '#### Step VERIFY: `AIA-02v Medium` whoami / hostname', text: '| Classification | **Suspicious** |'}
+      AIA-02n: {section: '#### Step NETRECON: `AIA-02n Medium` network / AD reconnaissance (2026-12-13)', text: '| Classification | **Suspicious** |'}
+      AIA-02r: {section: '#### Step RECON: `AIA-02r Medium` recon', text: '| Classification | **Suspicious** |'}
+      AIA-02d: {section: '#### Step DOWNLOAD: `AIA-02d Medium` download cradle', text: '| Classification | **Suspicious** |'}
+      AIA-02x: {section: '#### Step PRIVESC: `AIA-02x Medium` privilege / credential tool', text: '| Classification | **Suspicious** |'}
+      AIA-02p: {section: '#### Step PERSIST: `AIA-02p Medium` persistence', text: '| Classification | **Suspicious** |'}
+      AIA-02i: {section: '#### Step IMPAIR: `AIA-02i Medium` defence impairment (lineage form)', text: '| Classification | **Suspicious** |'}
+      AIA-04a: {section: '#### Step WRITE: `AIA-04a Medium` page created in a web root', text: '| Classification | **Suspicious** |'}
+      AIA-04b: {section: '#### Step DECODE: `AIA-04b Medium` page decoded into a web root', text: '| Classification | **Suspicious** |'}
   - id: fedr-isolate-cde-03
     rules: [AIA-03]
     modes: [full]
