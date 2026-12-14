@@ -8,6 +8,26 @@
 # ASSUMPTION / UNVERIFIED: ingestion_time() slices per run, SecurityAlert custom-details parsing, lookup on $left/$right keys.
 # ASSUMPTION / UNVERIFIED: self-join on HostKey over 105 min of step events (60-min window + 15-min schedule + 30-min IIS ingestion lag); dcount() is HLL (exact at these sizes). Not NRT (joins, unions).
 # ASSUMPTION / UNVERIFIED: W3CIISLog (AMA) has no custom-header columns, so header-command steps (X-C / X-Cmd) are not web steps here.
+# 2026-12-13: calls saved workspace functions (../functions/: AIA_IdentityMap, AIA_NetRecon, AIA_SEQ_ProcSteps, AIA_SEQ_FileSteps, AIA_SEQ_WebStepsAll, AIA_SEQ_FpSteps, AIA_SEQ_ImpairHost) - deploy them before this rule; identity
+# window (DeviceInfo) = 26h = this rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+#       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+#   [let Lookback] ---- 2026-12-13 AIA-SEQ (SPEC "High = sequence"): >= 3 DISTINCT steps on ONE host in a SLIDING 60 min (window ends at each
+#       step event), at least one with EDR evidence. One event = one step (precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD >
+#       DECODE > WRITE > RECON > VERIFY); step regexes identical to AIA-02 / AIA-03a / AIA-04 / AIA-06 (testlab/emulations/_kql.py).
+#       Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (the 26h queryPeriod covers it)
+#   [let ProcSteps] 2026-12-13 (10,000-character rule limit): the step sources are saved workspace functions (../functions/; deploy them first)
+#   [let NetRecon] NETRECON (shared with AIA-14); 26h = this rule's queryPeriod (the identity map's DeviceInfo window)
+#   [query line 35, final expression] 2026-12-13 FINGERPRINT: ONE step when any fingerprint of the host lies in [FirstStepTime - 24h, TimeGenerated] (the window
+#       ends only at post-exploit steps; EdrSteps counts post-exploit steps only, so a fingerprint never satisfies it)
+#   [query line 40, final expression] review 9 (alert de-dup, rolling): (1) each 15-min run reports only window ends that became eligible since the last run
+#       (the window's newest row was ingested in the last 15 min), so the 105-min lookback never re-reports an old window; (2) once
+#       per host per ROLLING 60 min: the first eligible end per host in this run, none until 60 min after the host's last AIA-SEQ
+#       alert (SecurityAlert EndTime = that alert's window end; HostKey from the alert's custom details [ASSUMPTION])
+#   [query line 51, final expression] host actions only (Defender isolation on analyst approval, per the matrix); no IP block from this rule: AttackerIP stays empty
 id: 6a0f3c1e-5b7d-4e2a-9c1f-3d2b8e7a1c55
 name: AIA-SEQ Three or more distinct risky steps on one host within 60 min (High = sequence)
 description: |-
@@ -15,6 +35,7 @@ description: |-
   2026-12-13 (host kill chain, design decision): FINGERPRINT (web-log probing of THIS host by any source, tied by the logging server Computer: AIA-07 shapes / build paths, AIA-08w code shape, AIA-10 paths, AIA-09 sweep 4xx; never a request that ran code or is a post-exploit web step) counts as ONE step when it lies within 24 h before the window's first post-exploit step (queryPeriod 26h) and, 2026-12-13 (design decision), only when the probing is TARGETED: exploit-shaped (NemesIIS directive, inline-code / web-shell markers, AIA-08w code shape) or from a narrow source (probed at most FpMaxServers = 2 servers of the site; 0 = exploit-shaped only); NETRECON (command form between WRITE and RECON; DeviceNetworkEvents / east-west CommonSecurityLog bursts; SecurityEvent 4625 / 4771 spray) is a post-exploit step; only EDR post-exploit steps satisfy the EDR requirement. Every window per HostKey, sliding (no bin()).
   EDR steps: Device* tables with web-worker lineage (host-scoped IMPAIR only after another step of the host in the 30 min before it: AIA-06's own anchor window). Web steps: code-ran W3CIISLog requests (200/500) with step content, tied to the host by the LOGGING server (Computer), never by the client Host header; an all-web window never fires.
   Response: High host response per the matrix (Defender isolation on analyst approval in the portal; Sentinel itself takes no host action); no IP block from this rule (AttackerIP empty, the web rules keep the validated block path). Basis: case ordering: marker -> MapPath -> WriteAllBytes -> key page; Talos marker -> recon -> download -> decode page -> key exfil.
+  2026-12-13 (10,000-character rule limit): this query calls saved workspace functions - deploy them FIRST from ../functions/ (AIA_IdentityMap, AIA_NetRecon, AIA_SEQ_ProcSteps, AIA_SEQ_FileSteps, AIA_SEQ_WebStepsAll, AIA_SEQ_FpSteps, AIA_SEQ_ImpairHost); see ../README.md "Saved functions". The identity map reads DeviceInfo over 26h = this rule's queryPeriod (a scheduled rule sees nothing older); hosts whose full name is in AIA_AssetClass always resolve.
 severity: High
 requiredDataConnectors:
 - connectorId: MicrosoftThreatProtection
@@ -45,12 +66,10 @@ relevantTechniques:
 - T1552
 - T1562
 query: |-
-  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
-  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
-  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
@@ -59,272 +78,17 @@ query: |-
   let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
-  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
-  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
-  // ---- 2026-12-13 AIA-SEQ (SPEC "High = sequence"): >= 3 DISTINCT steps on ONE host in a SLIDING 60 min (window ends at each
-  // step event), at least one with EDR evidence. One event = one step (precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD >
-  // DECODE > WRITE > RECON > VERIFY); step regexes identical to AIA-02 / AIA-03a / AIA-04 / AIA-06 (testlab/emulations/_kql.py).
-  // Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (queryPeriod 2h covers it)
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   let Lookback = 105m;
-  // 2026-12-13 (design decision B): FINGERPRINT may precede the window's FIRST post-exploit step by up to 24 h, so the
-  // fingerprint requests are read over Lookback + 24 h (queryPeriod 26h); the post-exploit steps keep the 105-min lookback
-  let FpLookback = Lookback + 24h;
-  // review 9 (host identity): steps join on the FULL host name, never a truncated short name. A dot-less name (e.g. an IIS
-  // Computer without a domain) resolves to a full name only through the identity map - the AIA_AssetClass full names plus the
-  // EDR's own DeviceInfo names - when exactly ONE full name carries that short name; an ambiguous or unknown short name stays
-  // unresolved: its web steps never count, its EDR steps count only among themselves (prefix "edr:").
-  let IdentityMap = union (_GetWatchlist('AIA_AssetClass') | project Full = tolower(tostring(Host))), (DeviceInfo | where TimeGenerated > ago(14d) | project Full = tolower(DeviceName))
-      | where Full contains "." and not(Full matches regex @"^[0-9a-f.:]+$")
-      | distinct Full
-      | summarize Fulls = make_set(Full) by Short = tostring(split(Full, ".")[0])
-      | where array_length(Fulls) == 1
-      | project Short, Resolved = tostring(Fulls[0]);
-  let ProcSteps = DeviceProcessEvents
-  | where TimeGenerated > ago(Lookback)
-  | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
-  | where FileName !in~ ("vbc.exe", "csc.exe", "conhost.exe", "cvtres.exe", "VBCSCompiler.exe", "WerFault.exe")
-  | where not(FileName =~ "where.exe" and ProcessCommandLine has "dotnet")
-  | extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
-  // AIA-04b page destination (parsed, quote-aware), deployment tools / folders excluded: DECODE with decode verbs, else WRITE
-  | extend PageCand = (FileName =~ "certutil.exe" and ProcessCommandLine matches regex @"(?i)[-/]decode(hex)?\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b") or ProcessCommandLine matches regex @"(?i)(frombase64string|base64\s+(-d|--decode)|[-/]decode).*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b" or ProcessCommandLine matches regex @"(?i)\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\b.*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\b"
-  | extend IsPage = PageCand and ProcessCommandLine matches regex @"(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)" and InitiatingProcessFileName !in~ ("__AIA_DEPLOY_TOOL_1__", "__AIA_DEPLOY_TOOL_2__") and not(ProcessCommandLine has_any ("__AIA_EXCLUDE_DEPLOY_FOLDER_1__", "__AIA_EXCLUDE_DEPLOY_FOLDER_2__"))
-  | extend Step = case(Cmd matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(Cmd matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
-                       Cmd matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or Fn matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$", "PRIVESC",
-                       Cmd matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
-                       Cmd matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
-                       Cmd matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
-                       IsPage and Cmd matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)", "DECODE",
-                       IsPage, "WRITE",
-                       Fn matches regex @"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
-                       Fn matches regex @"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\.exe)?$" or Cmd matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
-                       Fn matches regex @"^(whoami|hostname|id)(\.exe)?$" or Cmd matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)" or ProcessCommandLine matches regex @"\b([Ee][Cc][Hh][Oo]|[Ww][Rr][Ii][Tt][Ee]-([Oo][Uu][Tt][Pp][Uu][Tt]|[Hh][Oo][Ss][Tt]))\s+[""']?([A-Z0-9_][A-Z0-9_-]{3,}(-END|_END|:OK|:FAIL)|[A-Za-z0-9_-]*END-[0-9A-Fa-f]{4,}|ENDNMSS|[Nn][Ee][Mm][Ee][Ss][Ii][Ii][Ss][A-Za-z0-9_:-]*|__[A-Z0-9_]{3,}_(DONE|END|START|BEGIN)__|([0-9A-Fa-f]{2,}([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]*|[0-9A-Fa-f]([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]+|([0-9][A-Fa-f]|[A-Fa-f][0-9])[0-9A-Fa-f]{2,}))[""']?\s*([&;|""')]|$)|[Ww][Hh][Oo][Aa][Mm][Ii]\s*&\s*[Ee][Cc][Hh][Oo]\s+\S*\s*&\s*[Ss][Ee][Tt]\s+/[Aa]", "VERIFY", "")
-  | where isnotempty(Step)
-  | extend Name = tolower(DeviceName)
-  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-  | project TimeGenerated, HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, strcat("edr:", Name))), Step, Via = "edr", Evidence = ProcessCommandLine, DeviceId, ReportId, Ing = ingestion_time();
-  // WRITE from the file event: the full AIA-04a predicate; one action counted once - a page written by a process whose own
-  // command line is a DECODE / DOWNLOAD step is that step, not also a WRITE
-  let FileSteps = DeviceFileEvents
-  | where TimeGenerated > ago(Lookback)
-  | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
-  | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
-  | where not(FolderPath has @"\Temporary ASP.NET Files\")
-  // review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
-  | where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
-  | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
-      // review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
-      or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
-          and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-          and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
-  // review 1: web roots only (add your site roots to the __AIA_WEBROOT_n__ placeholders); deployment identities (WMSvc/msdeploy) are not web workers
-  | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-  | where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
-  | where not(tolower(InitiatingProcessCommandLine) matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)" or tolower(InitiatingProcessCommandLine) matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://")
-  // review 9: a file event is classified by its WRITER's command line with the full precedence (a writer that is itself a
-  // KEY / PRIVESC / PERSIST / IMPAIR step - or decodes / downloads, line above - is that action, never also WRITE)
-  | where not(tolower(InitiatingProcessCommandLine) matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" or tolower(InitiatingProcessCommandLine) matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow" or tolower(InitiatingProcessCommandLine) matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b" or tolower(InitiatingProcessCommandLine) matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete" or tolower(InitiatingProcessFileName) matches regex @"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\.exe$")
-  | extend Name = tolower(DeviceName)
-  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-  | project TimeGenerated, HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, strcat("edr:", Name))), Step = "WRITE", Via = "edr", Evidence = FolderPath, Ing = ingestion_time();
-  // WEB steps: code-ran requests (200 / 500) with step content, tied to the host by the LOGGING server (W3CIISLog.Computer),
-  // never by the client-chosen Host header (csHost). Same parsed / URL-decoded fields and whole-command-token rules as the
-  // shared AIA-03w / AIA-05 block. One request = one step: KEY > DOWNLOAD > DECODE > WRITE > RECON > VERIFY. In-code file
-  // writes (incl. FromBase64String into a file, DownloadFile) are WRITE: the EDR sees the same action as the worker's page write.
-  // VERIFY on the web = the AIA-08w shape (inline code, 200, no exec and no secret token): an exec-bearing request whose
-  // command ran in a child process is that EDR step's action, never an extra web step.
-  let Script = @"(?i)\.(aspx|ashx|asmx|asp|cer|asa|php[0-9]?|phtml|jsp|jspx)$";
-  let CodeShape = @"(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\s+]|%3C%25[@=#$:+]|runat=|Response\.Write|System\.(IO|Diagnostics|Net|Web|Reflection)\.";
-  let Directive = @'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)';
-  let SecretTok = @"(?i)MachineKey|ValidationKey|DecryptionKey|s_autogenKeys|AutoGenKeys|ConnectionStrings|AppSettings|OpenWebConfiguration|web\.config";
-  let ExecTok = @"(?i)WScript\.Shell|Process\.Start|ProcessStartInfo|\.Exec\(|File\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\.Headers\(|Server\.MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories|Enumerate)|cmd(\.exe)?(\s|\+)*/c|powershell";
-  let CmdTok = @"(?i)(^|&)(cmd|command|c|exec|execute|run|x|arg|code)=([^&]*[\s&|;""'`(\\])?((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|type\s+\S|dir\s+\S|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)";
-  let B64Param = @"(?i)(?:^|&)(?:p|cmd|c|x|exec|command|code)=([A-Za-z0-9+/%]{16,}(?:%3D|=){0,2})(?:&|$)";
-  let DecodedCmd = @"(?i)(^|[\s&|;""'`(\\])((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)";
-  let WebDl = @"(?i)DownloadString|DownloadData|HttpWebRequest|WebRequest\.Create";
-  let WebWrite = @"(?i)File\.(WriteAllBytes|WriteAllText|AppendAllText)|StreamWriter|\.SaveAs\(|DownloadFile\(";
-  let WebRecon = @"(?i)MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories)";
-  let WebDecode = @"certutil(\.exe)?\b.*[-/]decode(hex)?\b|base64\s+(-d|--decode)";
-  // review 9: a shell-command DECODE is a step only INTO A PAGE - the same parsed page destination as the host predicate
-  // (AIA-04b DEST, quote-aware); certutil -decode into a .txt is not a step (SPEC "Not a step")
-  let WebPageDest = @"(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)";
-  // 2026-12-13: classified over the FINGERPRINT lookback too, so a request that is a web post-exploit step is never ALSO a
-  // FINGERPRINT (one activity = one step); WebSteps keeps the 105-min lookback
-  let WebStepsAll = W3CIISLog
-  | where TimeGenerated > ago(FpLookback) and scStatus in (200, 500)
-  | extend Req = strcat(csUriStem, "?", csUriQuery)
-  | extend ReqText = strcat(Req, " ", url_decode(replace_string(Req, "+", " ")))
-  | extend Code = ReqText matches regex CodeShape or csUriStem matches regex Directive
-  | extend B64Val = url_decode(extract(B64Param, 1, csUriQuery))
-  | extend B64Decoded = iff(isnotempty(B64Val), base64_decode_tostring(B64Val), "")
-  | extend IsCmd = (csUriStem matches regex Script and url_decode(replace_string(csUriQuery, "+", " ")) matches regex CmdTok) or (csUriStem matches regex Script and isnotempty(B64Decoded) and B64Decoded matches regex DecodedCmd)
-  // a command handed to a shell (command parameter / decoded base64 on a script page, or the command string inside in-code
-  // Process.Start / ProcessStartInfo / Exec) is classified with the HOST step predicates, so the web row and the EDR process
-  // event of the same action land on the same step; in-code tokens apply only to code running inside the worker
-  | extend InCodeCmd = Code and ReqText matches regex @"(?i)Process\.Start|ProcessStartInfo|\.Exec\("
-  | extend CmdText = tolower(strcat(" ", replace_string(url_decode(replace_string(csUriQuery, "+", " ")), "=", " "), " ", B64Decoded, iff(InCodeCmd, strcat(" ", url_decode(replace_string(Req, "+", " "))), "")))
-  | extend HostStep = iff(IsCmd or InCodeCmd, case(CmdText matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(CmdText matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
-                       CmdText matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow", "PRIVESC",
-                       CmdText matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
-                       CmdText matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
-                       CmdText matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
-                       CmdText matches regex WebDecode and CmdText matches regex WebPageDest, "DECODE",
-                       CmdText matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
-                       CmdText matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
-                       CmdText matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY", ""), "")
-  | extend Step = case(isnotempty(HostStep), HostStep,
-                       Code and not(InCodeCmd) and ReqText matches regex SecretTok, "KEY",
-                       Code and not(InCodeCmd) and ReqText matches regex WebDl and not(ReqText matches regex WebWrite), "DOWNLOAD",
-                       Code and not(InCodeCmd) and ReqText matches regex WebWrite, "WRITE",
-                       Code and not(InCodeCmd) and ReqText matches regex WebRecon, "RECON",
-                       Code and scStatus == 200 and not(ReqText matches regex ExecTok), "VERIFY", "")
-  | where isnotempty(Step)
-  // review 9: the LOGGING server's full name (Computer); a short name only through a unique identity-map entry, else dropped
-  | extend Name = tolower(Computer)
-  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-  | project TimeGenerated, HostKey = iff(Name contains ".", Name, Resolved), Step, Via = "web", Evidence = strcat(cIP, " ", Req), Ing = ingestion_time()
-  | where isnotempty(HostKey);
+  let ProcSteps = AIA_SEQ_ProcSteps;
+  let FileSteps = AIA_SEQ_FileSteps;
+  let WebStepsAll = AIA_SEQ_WebStepsAll;
   let WebSteps = WebStepsAll | where TimeGenerated > ago(Lookback);
-  // ---- 2026-12-13 FINGERPRINT (design decision B, SPEC "Host kill chain + per-host windows"): web-log activity against THIS
-  // host that fingerprints / probes it, from ANY source, attributed by the LOGGING server (W3CIISLog.Computer through the
-  // identity map; never csHost): exploit-shaped requests and .NET build paths (the AIA-07 shapes), inline-code-shaped requests
-  // that are not a post-exploit web step (the AIA-08w shape incl. its 500s and 404s), LLM / agent-endpoint probes (the AIA-10
-  // paths, LLMHost allowlist excluded), and the 4xx requests of a sweep (>= 50 distinct 4xx paths from one source to that
-  // server in a SLIDING 5 min, AIA-09's sweep). ONE step however many; never the EDR step; never ends a window.
-  // 2026-12-13 (design decision: FINGERPRINT counts only for TARGETED probing; SPEC "FINGERPRINT = targeted probing"): such a request counts only when it is (a) EXPLOIT-SHAPED - the payload-free shapes of the exploited flaw:
-  // the NemesIIS directive (Directive07), the inline-code / web-shell markers (CodeMark07) or the AIA-08w inline-code shape
-  // (Code08) - never on its own .NET build enumeration, traversal, a sweep or an LLM-endpoint probe (Enum07, Llm10,
-  // Sweep), or (b) from a NARROW SOURCE: the source probed at most FpMaxServers distinct servers of the site.
-  let FpMaxServers = 2;   // tunable N (SPEC): narrow source = probed <= N servers; 0 = exploit-shaped only
-  let LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "LLMHost" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
-  let FpAll = W3CIISLog
-  | where TimeGenerated > ago(FpLookback)
-  | extend Ing = ingestion_time(), Row = strcat(csUriStem, "?", csUriQuery)
-  | extend Directive07 = csUriStem matches regex @'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)' or Row matches regex @'(%E2%80%9[CDcd]|%EF%BC%82)[^ ]*,\s*\d+\s*\)',
-           CodeMark07 = Row has_any ("Shared+Sub", "Shared Sub", "#If+P", "#Const+P", "End+Sub", "HttpContext.Current", "X-Marker", "WScript.Shell"),
-           Enum07 = Row has_any ("WinSxS", "aspnet_webadmin")
-               or Row matches regex @"(?i)(\.\.(/|\\|%2f|%5c)|%2e%2e|%252e|%c0%ae|\.\.;/|/\.\.\./|/\.\.\+/|/\.\. /)"
-               or csUriStem matches regex @"(?i)/aspnet_client/system_web/\d+_\d+_\d+" or isnotempty(extract(@"_4\.0\.(\d{4,5}\.\d{1,4})_", 1, Row)),
-           Code08 = strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex CodeShape or csUriStem matches regex Directive,
-           // code that RAN something (exec / file / secret tokens, e.g. a Response.WriteFile read-back of staged output) is
-           // post-exploit activity, never a fingerprint: the AIA-08w shape has no exec or secret token
-           RanTok = strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex ExecTok or strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex SecretTok,
-           Llm10 = csUriStem matches regex @"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\.well-known/ai-plugin\.json|openai/deployments/)"
-  | extend Shape07 = Directive07 or CodeMark07 or Enum07, Exploit = Directive07 or CodeMark07 or Code08
-  | extend Name = tolower(Computer)
-  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-  | extend HostKey = iff(Name contains ".", Name, Resolved), Evidence = strcat(cIP, " ", Row);
-  let FpBase = FpAll | where isnotempty(HostKey);
-  // (b) breadth: per SOURCE, the distinct servers of the site it probed (a probe-shaped request or any 4xx), keyed by the
-  // logging server (resolved full name, else the logged name: an unresolved server still counts toward the breadth), over
-  // the whole fingerprint read - a superset of [FirstStepTime - 24h, TimeGenerated]: it can only miss, never promote
-  let FpBreadth = FpAll
-  | where Shape07 or Code08 or Llm10 or scStatus between (400 .. 499)
-  | summarize FpServers = array_length(make_set(iff(isnotempty(HostKey), HostKey, Name), 1000)) by cIP;
-  let Fx = FpBase | where scStatus between (400 .. 499) | project HostKey, cIP, TimeGenerated, csUriStem;
-  let Sweep09 = Fx
-  | join kind=inner (Fx | project HostKey, cIP, T2 = TimeGenerated, Stem2 = csUriStem) on HostKey, cIP
-  | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
-  | summarize SweepPaths = dcount(Stem2) by HostKey, cIP, TimeGenerated
-  | where SweepPaths >= 50
-  | project HostKey, cIP, TimeGenerated, Sweep = true;
-  let FpSteps = FpBase
-  | join kind=leftouter Sweep09 on HostKey, cIP, TimeGenerated
-  | where Shape07 or Code08 or (Llm10 and tostring(split(HostKey, ".")[0]) !in (LLMHosts)) or coalesce(Sweep, false)
-  | where not(RanTok)
-  | join kind=leftanti (WebStepsAll | project HostKey, TimeGenerated, Evidence) on HostKey, TimeGenerated, Evidence
-  | join kind=leftouter FpBreadth on cIP
-  | where Exploit or coalesce(FpServers, 0) between (1 .. FpMaxServers)
-  | project TimeGenerated, HostKey, Step = "FINGERPRINT", Via = "web", Evidence, Ing;
-  // IMPAIR, host-scoped form: the AIA-06 impairment predicate (no lineage), counted only when another step of the same host
-  // lies in the 30 min before it (AIA-06's own anchor window; deliberately NOT the 60-min sequence window)
-  let Unsigned = DeviceFileCertificateInfo
-      | where TimeGenerated > ago(7d)
-      | summarize Signed = max(toint(IsSigned)) by SHA1
-      | where Signed == 0;
-  let ImpairHost = union isfuzzy=true
-      (DeviceProcessEvents
-          | where TimeGenerated > ago(Lookback)
-          | where ProcessCommandLine matches regex @"(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|uninstall-windowsfeature\b.*defender|mpcmdrun(\.exe)?\b.*-removedefinitions)" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
-          // review 9: one event = one step - a worker-lineage process event ProcSteps already classified (e.g. 'sc config
-          // WinDefend' = PERSIST) is never ALSO the host-scoped IMPAIR (dedup by event identity before counting)
-          | join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId
-          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "tamper-command-or-edr-killer", Detail = ProcessCommandLine, FileName, FolderPath, SHA256),
-      (DeviceEvents
-          | where TimeGenerated > ago(Lookback)
-          | where ActionType == "DriverLoad"
-          | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" or FileName matches regex @"(?i)^(rtcore64|gmer64|aswarpot|zam64|zamguard64|iqvw64e|dbutil_2_3|truesight|wsftprm|procexp152|kprocesshacker|viragt64|mhyprot2)\.sys$" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
-          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "driver-load", Detail = strcat(FolderPath, " ", FileName), FileName, FolderPath, SHA256),
-      (DeviceEvents
-          | where TimeGenerated > ago(Lookback)
-          | where ActionType == "ServiceInstalled"
-          | where (FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" and SHA1 in ((Unsigned | project SHA1))) or tostring(parse_json(AdditionalFields).ServiceName) matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
-          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "unsigned-service-from-temp-or-programdata-or-edr-killer", Detail = strcat(FolderPath, " ", FileName, " ", AdditionalFields), FileName, FolderPath, SHA256),
-      (DeviceEvents
-          | where TimeGenerated > ago(Lookback)
-          | where ActionType in ("TamperingAttempt", "AntivirusDetection")
-          | where ActionType == "TamperingAttempt" or tostring(parse_json(AdditionalFields).ThreatName) matches regex @"(?i)(edrkill|killav|terminator|backstab|aukill|blackout|sandblast|poortry)"
-          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = ActionType, Detail = tostring(AdditionalFields), FileName, FolderPath, SHA256)
-      | extend Name = tolower(DeviceName)
-      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-      | extend HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, strcat("edr:", Name))), Ing = ingestion_time();
-  // ---- 2026-12-13 (design addition) NETRECON network / identity forms (AIA-14 and AIA-SEQ carry this block verbatim) ----
-  // The host as the SOURCE, keyed per host on its own SLIDING timeline (self-joins; design decision A: never bin()).
-  // Sources: DeviceNetworkEvents (EDR), CommonSecurityLog east-west with the server as SourceIP (network log, not EDR),
-  // SecurityEvent 4625 / 4771 with the server as IpAddress (auth log, not EDR). A firewall / auth source address names a host
-  // only through AIA_AssetClass (exactly one inventory host per IP). Excluded: AIA_Allowlist (Host / IP / CIDR) and the
-  // AIA_AssetClass Role scanner / management / dc.
-  let NetLookback = 105m;
-  let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);
-  let RoleRows = _GetWatchlist('AIA_AssetClass') | extend Role = tolower(tostring(Role)), RHost = tolower(tostring(Host)), RIP = tostring(IP);
-  let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);
-  let ExclIPs = RoleRows | where Role in ("scanner", "management", "dc") and isnotempty(RIP) | project X = RIP;
-  let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);
-  let NetConn = union
-      (DeviceNetworkEvents
-          | where TimeGenerated > ago(NetLookback)
-          | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
-          | where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, InternalNets)
-          | where RemoteIP != LocalIP
-          | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
-          | project TimeGenerated, Name = tolower(DeviceName), SrcIP = LocalIP, DstIP = RemoteIP, DstPort = toint(RemotePort), LdapChild, Via = "edr", Ing = ingestion_time()),
-      (CommonSecurityLog
-          | where TimeGenerated > ago(NetLookback)
-          | where ipv4_is_in_any_range(DestinationIP, InternalNets) and SourceIP != DestinationIP
-          | extend Ing = ingestion_time()
-          | join kind=inner SrcHostByIP on $left.SourceIP == $right.RIP
-          | project TimeGenerated, Name = InvHost, SrcIP = SourceIP, DstIP = DestinationIP, DstPort = toint(DestinationPort), LdapChild = false, Via = "fw", Ing)
-      | where tostring(split(Name, ".")[0]) !in (AllowHosts) and tostring(split(Name, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
-      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
-      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-      | extend HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, iff(Via == "edr", strcat("edr:", Name), "")))
-      | where isnotempty(HostKey);
-  let NetBurst = NetConn
-      | join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild) on HostKey, Via
-      | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
-      | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by HostKey, Via, TimeGenerated, Ing, IP2
-      | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by HostKey, Via, TimeGenerated, Ing
-      | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
-      | project TimeGenerated, HostKey, Step = "NETRECON", Via, Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), Ing;
-  let Fails = SecurityEvent
-      | where TimeGenerated > ago(NetLookback)
-      | where EventID in (4625, 4771)
-      | extend Ing = ingestion_time(), SrcIP = trim_start(@"::ffff:", tostring(IpAddress)), Account = tolower(tostring(TargetUserName))
-      | join kind=inner SrcHostByIP on $left.SrcIP == $right.RIP
-      | where tostring(split(InvHost, ".")[0]) !in (AllowHosts) and tostring(split(InvHost, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
-      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
-      | extend Name = InvHost
-      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
-      | extend HostKey = iff(Name contains ".", Name, Resolved)
-      | where isnotempty(HostKey)
-      | project TimeGenerated, HostKey, Account, Ing;
-  let Spray = Fails
-      | join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey
-      | where T2 between ((TimeGenerated - 10m) .. TimeGenerated)
-      | summarize Accounts = dcount(A2) by HostKey, TimeGenerated, Ing
-      | where Accounts >= 10
-      | project TimeGenerated, HostKey, Step = "NETRECON", Via = "auth", Evidence = strcat("auth spray: ", Accounts, " distinct accounts failed in 10 min"), Ing;
-  // ---- end of NETRECON block ----
-  let Core = union ProcSteps, FileSteps, WebSteps, NetBurst, Spray;
+  let FpSteps = AIA_SEQ_FpSteps;
+  let ImpairHost = AIA_SEQ_ImpairHost;
+  let NetRecon = AIA_NetRecon(26h);
+  let Core = union ProcSteps, FileSteps, WebSteps, NetRecon;
   let ImpairSteps = ImpairHost
   | project TimeGenerated = ImpairTime, HostKey, Step = "IMPAIR", Via = "edr", Evidence = strcat(Kind, " ", Detail), Ing
   | join kind=inner (Core | where Step != "IMPAIR" | project HostKey, AT = TimeGenerated) on HostKey
@@ -336,17 +100,11 @@ query: |-
   | where T2 between ((TimeGenerated - 60m) .. TimeGenerated)
   | summarize PostCount = dcount(S2), StepList = make_set(S2), EdrSteps = countif(V2 == "edr"), FirstStepTime = min(T2),
               StepEvidence = make_set(strcat(S2, " | ", V2, " | ", substring(E2, 0, 120)), 30), WindowIngested = max(I2) by HostKey, TimeGenerated
-  // 2026-12-13 FINGERPRINT: ONE step when any fingerprint of the host lies in [FirstStepTime - 24h, TimeGenerated] (the window
-  // ends only at post-exploit steps; EdrSteps counts post-exploit steps only, so a fingerprint never satisfies it)
   | join kind=leftouter (FpSteps | summarize FpTimes = make_list(TimeGenerated, 10000) by HostKey) on HostKey
   | extend FpTimes = coalesce(FpTimes, dynamic([]))
   | mv-apply Fp = FpTimes to typeof(datetime) on (where Fp between ((FirstStepTime - 24h) .. TimeGenerated) | summarize FpN = count(), FpLast = max(Fp))
   | extend StepCount = PostCount + iff(FpN > 0, 1, 0), StepList = iff(FpN > 0, set_union(StepList, dynamic(["FINGERPRINT"])), StepList)
   | where StepCount >= 3 and EdrSteps >= 1
-  // review 9 (alert de-dup, rolling): (1) each 15-min run reports only window ends that became eligible since the last run
-  // (the window's newest row was ingested in the last 15 min), so the 105-min lookback never re-reports an old window; (2) once
-  // per host per ROLLING 60 min: the first eligible end per host in this run, none until 60 min after the host's last AIA-SEQ
-  // alert (SecurityAlert EndTime = that alert's window end; HostKey from the alert's custom details [ASSUMPTION])
   | where WindowIngested > ago(15m)
   | summarize arg_min(TimeGenerated, *) by HostKey
   | join kind=leftouter (SecurityAlert | where TimeGenerated > ago(1d) and AlertName startswith "AIA-SEQ"
@@ -358,7 +116,6 @@ query: |-
   | lookup kind=leftouter ClassByHost on $left.ShortKey == $right.HostKey
   | extend AllClasses = coalesce(HostClasses, dynamic([]))
   | extend AssetClass = case(array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = Owner
-  // host actions only (Defender isolation on analyst approval, per the matrix); no IP block from this rule: AttackerIP stays empty
   | extend AIA_ID = "AIA-SEQ", Confidence = "High", AgentScore = tostring(40), AIA_Mode = Mode, BlockOK = false, AttackerIP = ""
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
   | extend Steps = strcat_array(StepList, ",")

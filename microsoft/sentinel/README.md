@@ -56,6 +56,8 @@ not parser-validated.** Bracket and string balance were checked by script and ev
 | Path | What it is |
 |---|---|
 | `rules/AIA-*.yaml` | 17 analytics rules in the Azure-Sentinel community schema. One per AIA behaviour Sentinel can see (AIA-03 and AIA-04 have two each; AIA-08 has an EDR rule and the web view AIA-08w), plus AIA-SCORE and (2026-12-13) the sequence rule **AIA-SEQ**, the only host-response High besides AIA-03 (§0) |
+| `functions/AIA_*.yaml` | 2026-12-13: **7 saved workspace functions** (Log Analytics functions) that AIA-SEQ and AIA-14 call. Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query; AIA-SEQ was 44,577 and AIA-14 14,329. **Deploy them before the rules** (§4b) |
+| `import/` | ARM import templates generated from `rules/` and `functions/` by `import/gen_sentinel_import.py` (fixed rule IDs, rules disabled, functions first; `import/README.md`) |
 | `watchlist_AIA_AssetClass.csv` | Asset-class template: `Host, IP, Class, Owner, Role, Notes` (2026-12-13: `Role` = `scanner` / `management` / `dc` never counts as a NETRECON source). Example rows only (documentation IPs) |
 | `watchlist_AIA_Allowlist.csv` | Allowlist template: `Value, Type (IP, CIDR, Host, LLMHost, Proxy, OwnNet), Owner, Reason, Expires` |
 | `watchlist_AIA_Config.csv` | Rollout-mode switch: `Mode = Audit, ContainLight or Full`, and `BlockDays = 7` |
@@ -127,8 +129,8 @@ the gate dropped, `FpBreadth` keyed per host, 4xx probes dropped from the breadt
 | AIA-10_LLMEndpointProbing | 10 | Low | 1h / 1h | W3CIISLog, CommonSecurityLog |
 | AIA-11_KnownAgenticInfrastructure | 11 inbound = Low; **AIA-11o** server outbound = Medium (High weight when paired, via the score) | 1h / 1h | CommonSecurityLog, W3CIISLog, DeviceNetworkEvents + watchlists |
 | AIA-12_ServerTalksToLLMAPI | 12 | Medium | 1h / 7d (events 1h) | DeviceNetworkEvents, DeviceInfo, CommonSecurityLog |
-| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |
-| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 2h (105-min step lookback) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, W3CIISLog |
+| AIA-14_ServerInternalRecon (new 2026-12-13) | 14 | Medium (NETRECON step signal; notify / page only, never an IP block) | 15m / 2h (105-min lookback; calls saved functions, §4b) | DeviceProcessEvents, DeviceNetworkEvents, CommonSecurityLog, SecurityEvent, DeviceInfo |
+| AIA-SEQ_HostSequence (new 2026-12-13) | SEQ | **High**: ≥ 3 distinct steps on one host in a sliding 60 min (design decision 2026-12-13, was 30), ≥ 1 with EDR evidence (web steps tied to the host by `W3CIISLog.Computer`) | 15m / 26h (105-min step lookback, FINGERPRINT 24 h; calls saved functions, §4b) | DeviceProcessEvents, DeviceFileEvents, DeviceEvents, DeviceFileCertificateInfo, DeviceNetworkEvents, DeviceInfo, W3CIISLog, CommonSecurityLog, SecurityEvent, SecurityAlert |
 | AIA-SCORE_AgentScore | score | ≥ 60 High, 30–59 Medium | 10m / 30m | SecurityAlert, W3CIISLog |
 
 **AIA-13** (agent user agents) has no rule of its own, as the SPEC requires: it only adds +5 inside AIA-SCORE. The UA list
@@ -183,30 +185,131 @@ AIA-11 also reads two watchlists the existing hunts already use. Reuse them rath
 - `ARTEX_AI`: from the ARTEX block-list feed's `artex_blocklist.csv`, SearchKey = `ip`, column `cluster`. This is the
   same alias as the ARTEX block-list IP hunts.
 - `NemesIIS_IOC`: from the NemesIIS project's `iocs/nemesiis_related_ip_iocs.csv`, SearchKey = `ip`, column `category`.
+- **Single addresses only (2026-12-13).** AIA-11 compares event addresses with these lists by exact equality, so a
+  network (CIDR) row never matches. `analyzer/build_feed_lists.py` writes only single addresses into `ARTEX_AI.csv` and
+  `NemesIIS_IOC.csv` and prints how many network entries it left out (`NOTE: ... network (CIDR) entries left out ...`);
+  the networks stay in the LogScale lookup `aia_agentic_infra.csv` (matched with `mode=cidr`). If you upload a list from
+  another source, remove its CIDR rows first. Their `cluster` / `category` columns are read through `column_ifexists()`
+  like every other watchlist column.
 
 A watchlist that doesn't exist returns no rows, so each TI list is optional. Watchlists don't refresh themselves:
 re-upload when a feed changes.
 
+**Just-uploaded watchlists (field-confirmed 2026-12-13).** A watchlist that was just created or re-uploaded can return
+**zero rows for a few minutes**; a query that names one of its columns directly (`tostring(Class)`) then fails to
+compile ("Failed to resolve scalar expression named 'Class'") instead of falling back. Every rule, saved function and
+playbook query therefore reads watchlist columns by name only through `column_ifexists("<col>", "")` (`SearchKey`,
+always present, is read directly). During that window the defaults hold: an unlisted host is class B, the allowlist
+suppresses nothing, Mode is Audit, and the playbook blocks nothing it cannot validate. Test lab S16 fails the run on any
+unwrapped read.
+
 ## 4. Deploy the rules
 
 1. Create the watchlists (§3) with `Mode = Audit`.
-2. Import each YAML:
+2. **Deploy the saved functions first** (§4b): AIA-SEQ and AIA-14 call them, and a rule that names a missing function
+   fails validation. Order: `AIA_IdentityMap`, `AIA_NetRecon`, `AIA_SEQ_ProcSteps`, then `AIA_SEQ_FileSteps`,
+   `AIA_SEQ_WebStepsAll`, `AIA_SEQ_FpSteps`, `AIA_SEQ_ImpairHost` (a function that calls another needs it saved first).
+3. Import each rule YAML (2026-12-13: every shipped query is at most 10,000 characters, the Sentinel limit, with nothing
+   to strip by hand; the explanations moved from `//` lines in the query to the YAML header, "Query notes"):
    - **Portal:** **Analytics > Create > Scheduled query rule** (or **NRT query rule** for `kind: NRT`). Copy the query,
      frequency/period, tactics and techniques, entity mappings, custom details, alert details (name format
      `{{AIA_Title}}`, severity column `AlertSeverity`) and incident grouping from the YAML.
+   - **Import (ARM):** `import/` holds a ready ARM template per rule (**Analytics > Import**; fixed rule IDs, created
+     **disabled**) and per saved function (deploy those first), generated from these YAML files by
+     `import/gen_sentinel_import.py` (`--pilot`, `--filter`, `--fresh-ids`); see `import/README.md`.
    - **As code:** convert the YAML to ARM with the community `SentinelARConverter` PowerShell module
      (`Convert-SentinelARYamlToArm`), or through a Sentinel repositories connection. Neither has been tested with these
      files.
-3. Replace the placeholders:
-   - `__AIA_EXCLUDE_CMS_FOLDER_n__` in AIA-04a: your CMS folders, or leave them (they match nothing).
+4. Replace the placeholders:
+   - `__AIA_EXCLUDE_CMS_FOLDER_n__` in AIA-04a **and in the function `AIA_SEQ_FileSteps`** (same text): the **full path**
+     of a CMS upload / page folder (e.g. `C:\inetpub\wwwroot\portal\uploads`; a trailing `\` is optional, `/` works too),
+     or leave it as it is (it matches nothing). **Never set it to an empty value** (an empty folder would exclude every UNC
+     path). 2026-12-13: the exclusion is a bounded folder prefix (was `has_any`, a term match): only paths **under** that
+     folder are excluded; a neighbouring folder (`uploads2`) or the same folder name in another site still alerts. Test one
+     intended and one neighbouring folder.
+   - `__AIA_WEBROOT_n__` (AIA-04a, AIA-04b and the AIA-SEQ functions): your site roots outside inetpub / wwwroot / htdocs /
+     webapps (regex text inside the `@"..."` string, e.g. `\\sites\\`). 2026-12-13: AIA-04a's downloader / decoder branch
+     carries them too (it is a subset of the parent-is-worker branch, so this changes no detection).
    - AIA-12's LLM domain list, if you want to add resellers.
-4. Deploy `automation_rules_AIA.json` (`automation_rules.md`).
-5. Set up notifications (§7).
-6. Run in Audit for about two weeks, then follow the rollout checklist (§5).
+5. Deploy `automation_rules_AIA.json` (`automation_rules.md`).
+6. Set up notifications (§7).
+7. Run in Audit for about two weeks, then follow the rollout checklist (§5).
 
 Alerts repeat while a hit stays inside a rule's query period (for example, 40-min period every 10 min). Incident grouping
 (30 min, by entity and class) folds them into one incident. If the volume bothers you, set **alert suppression** on the
 rule in the portal: it's an ARM/portal setting with no field in the community YAML schema.
+
+## 4b. Saved functions and the 10,000-character query limit (2026-12-13)
+
+**The limit.** Microsoft Sentinel accepts at most **10,000 characters** of analytics-rule query (Microsoft Learn,
+"Create scheduled analytics rules"; the ARM / API `alertRules` route has the same limit). As shipped before 2026-12-13,
+AIA-SEQ (44,577) and AIA-14 (14,329) could not be created at all, and AIA-05 (12,385), AIA-03b (11,027) and AIA-07 (10,239)
+only after stripping `//` lines by hand. Microsoft's documented workaround is a **saved function**: the rule calls it by
+name, and only the rule's own text counts.
+
+**What changed.** (1) Every `//` comment moved out of the `query:` block into the YAML header ("Query notes": `[let X]` =
+that let statement, `[query line N]` = line N of the shipped query). (2) AIA-SEQ and AIA-14 call seven saved functions
+(below). Detection logic is unchanged; the test lab binds every predicate to the query text of the rule **and** its
+functions (`testlab/emulations/sentinel_AIA-SEQ.py`, `sentinel_AIA-14.py`) and fails the run (S15) when a shipped query or
+function body exceeds 10,000 characters, calls a function that is not shipped, or reads further back than the rule's
+`queryPeriod`.
+
+| Function (`functions/<alias>.yaml`) | Parameters | Called by | Body (chars) |
+|---|---|---|---|
+| `AIA_IdentityMap` | `idwindow:timespan = 26h` | the AIA-SEQ functions (26h), AIA-14 (2h), `AIA_NetRecon` | 486 |
+| `AIA_NetRecon` | `idwindow:timespan = 26h` | AIA-SEQ (`AIA_NetRecon(26h)`), AIA-14 (`AIA_NetRecon(2h)`) | 5,090 |
+| `AIA_SEQ_ProcSteps` | - | AIA-SEQ, `AIA_SEQ_ImpairHost` | 7,745 |
+| `AIA_SEQ_FileSteps` | - | AIA-SEQ | 4,998 |
+| `AIA_SEQ_WebStepsAll` | - | AIA-SEQ, `AIA_SEQ_FpSteps` | 8,554 |
+| `AIA_SEQ_FpSteps` | - | AIA-SEQ | 4,016 |
+| `AIA_SEQ_ImpairHost` | - | AIA-SEQ | 3,499 |
+
+Rule queries as shipped (characters, incl. the `column_ifexists()` watchlist reads of §3; limit 10,000, headroom target
+9,000): AIA-SEQ **4,993** (was 44,577), AIA-14 **8,189** (was 14,329), AIA-05 **9,458** (was 12,385: the one rule above
+the 9,000 target; what remains is query logic), AIA-03b 8,106 (11,027), AIA-07 8,358 (10,239), AIA-02 8,326, AIA-01
+7,824; every other rule is at most 7,500.
+
+**Deploy a function.**
+- **Portal:** Microsoft Sentinel > **Logs** (the Sentinel workspace) > paste the file's `query` > **Save > Save as
+  function**: Function name = `functionAlias`, Legacy category = `AIA`, and for `AIA_IdentityMap` / `AIA_NetRecon` the
+  parameter `idwindow`, type `timespan`, default `26h`. Run `AIA_SEQ_ProcSteps | take 10` to check it resolves.
+- **As code:** one `Microsoft.OperationalInsights/workspaces/savedSearches` resource per file:
+
+```json
+{
+  "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+  "apiVersion": "2020-08-01",
+  "name": "[concat(parameters('workspace'), '/AIA_NetRecon')]",
+  "properties": {
+    "category": "AIA",
+    "displayName": "AIA_NetRecon",
+    "functionAlias": "AIA_NetRecon",
+    "functionParameters": "idwindow:timespan = 26h",
+    "query": "<the file's query, JSON-escaped>",
+    "version": 2
+  }
+}
+```
+
+  Deploy the functions in the order of §4 step 2 (`dependsOn` in one template), then the rules. Changing a function
+  changes every rule that calls it: treat `functions/` as part of the rules.
+
+**Identity window (the AIA-SEQ queryPeriod inconsistency, resolved 2026-12-13).** A scheduled rule only sees rows inside
+its `queryPeriod`, also inside the functions it calls [ASSUMPTION: the rule's time range bounds every table the query
+reads, functions included]. AIA-SEQ's identity map asked for 14 days of DeviceInfo under a 26-hour queryPeriod (AIA-14:
+under 2 hours), so it really used the queryPeriod. The window is now stated where it is used:
+`AIA_IdentityMap(idwindow)` with **idwindow = the calling rule's queryPeriod** (AIA-SEQ 26h, AIA-14 2h; S15 fails the
+run when they differ). Effect: a host whose **full name is in `AIA_AssetClass`** always resolves (a watchlist, not a
+log); a short name known only from DeviceInfo resolves when that device reported DeviceInfo inside the window (MDE
+reports DeviceInfo at least daily for an onboarded device [ASSUMPTION]). **Put every IIS / web server's full name in
+`AIA_AssetClass`** so its web steps never depend on the window. The test lab models exactly this (only the DeviceInfo
+rows inside the rule's window resolve a name). The same held for `DeviceFileCertificateInfo` in AIA-06 /
+`AIA_SEQ_ImpairHost` (7d in the text, the queryPeriod in effect): now `ago(2h)` / `ago(26h)`.
+
+**[ASSUMPTION / UNVERIFIED]** (no live workspace was used): a saved function's own body has no documented length limit;
+the pack keeps every body at or under 10,000 characters too (S15), so each also works pasted as a query. Functions with a
+`timespan` parameter and a default value can be called positionally (`AIA_NetRecon(2h)`). `ingestion_time()` inside a
+function returns the ingestion time of the function's source rows (the AIA-SEQ / AIA-14 de-dup slices rely on it).
 
 ## 5. Rollout-mode switch
 
@@ -345,6 +448,9 @@ Incidents**.
 ## 8. Assumptions and unverified columns (also in each YAML's header)
 
 - **NRT and watchlists:** `_GetWatchlist()` and `lookup` are assumed allowed in NRT rules.
+- **Saved functions (2026-12-13, §4b):** a scheduled rule's queryPeriod bounds the tables read inside the functions it
+  calls; a function body has no separate length limit (the pack holds them to 10,000 characters anyway); parameter
+  defaults and positional calls work as in Log Analytics functions.
 - **`SecurityAlert.Entities` host objects** carry `HostName` and/or `FQDN`. AIA-06 and AIA-SCORE parse them for both
   Sentinel and XDR-synced alerts.
 - **`DeviceEvents` fields** are taken from the MDE schema documentation: ActionTypes `DriverLoad`, `ServiceInstalled`,
@@ -533,3 +639,50 @@ isolate on it alone. Sentinel takes no host action itself; the optional playbook
 process rules never carry.
 
 **Known limits (residual risk, documented):** a printed key string inside a larger script (a mixed statement, a here-string, a comment, a double-quoted `$x.ValidationKey`) still matches KEY EXPRESSION and still counts as **one KEY step** in AIA-SEQ. A sequence High also needs two other distinct steps on the same host within 60 min, at least one EDR-seen; the KEY step alone never acts.
+
+## Changes 2026-12-13 (10,000-character query limit, saved functions, AIA-04a)
+
+- **Query limit (verified HIGH, peer pilot session):** Microsoft Sentinel accepts at most 10,000 characters of rule query;
+  AIA-SEQ (44,577) and AIA-14 (14,329) could not be created, AIA-05 / AIA-03b / AIA-07 only with `//` lines stripped by
+  hand. Every `//` comment moved to the YAML header ("Query notes"); AIA-SEQ and AIA-14 now call seven saved workspace
+  functions (`functions/`, §4b; deploy them first). Shipped lengths: AIA-SEQ 4,993, AIA-14 8,189, AIA-05 9,458, all
+  others <= 8,358; function bodies <= 8,554. Detection logic unchanged (test lab: same matrix, every predicate bound to
+  the query text of the rule and its functions; comments in the header never bind).
+- **Identity window:** AIA-SEQ's identity map read DeviceInfo over 14 days under a 26-hour queryPeriod (AIA-14: 2 hours):
+  it is now `AIA_IdentityMap(idwindow)`, idwindow = the calling rule's queryPeriod (26h / 2h), documented in §4b; the
+  test lab emulates exactly what the rule can see. Same for the certificate lookback of AIA-06 / AIA_SEQ_ImpairHost (7d in
+  the text -> `ago(2h)` / `ago(26h)`).
+- **AIA-04a** (and `AIA_SEQ_FileSteps`): the downloader / decoder branch carries the `__AIA_WEBROOT_n__` placeholders
+  (the hard-coded list ignored them; the branch is a subset of the parent-is-worker branch, so no detection changes);
+  `__AIA_EXCLUDE_CMS_FOLDER_n__` is a bounded folder prefix (normalised separators, trailing separator, case-insensitive)
+  instead of `has_any` (a term match): fill in the **full folder path** (§4 step 4). Lab: `atk82` (uploads2 and another
+  site's uploads still fire), `bn56` (the configured folders, written with a trailing separator / in another case, never fire).
+- **Watchlist columns through `column_ifexists()`** (field-confirmed: a just-uploaded watchlist returns no rows for a
+  few minutes and a by-name column read fails to compile): every rule, saved function and playbook query (Class, Value,
+  Type, Owner, Role, Host, IP, ReleasedUtc, WatermarkUtc, Category; `SearchKey` unchanged); fallbacks unchanged (§3).
+  Lengths after it: AIA-05 9,458, AIA-07 8,358, AIA-02 8,326, AIA-14 8,189, AIA-SEQ under 5,000; functions <= 8,554.
+  Test lab S16 (fixed check, 6 mutations).
+- **Test lab guardrail S15** (`testlab/run_tests.py`): query / function body <= 10,000 characters, every called function
+  shipped and every function used, every `ago()` inside the rule's queryPeriod, identity window = queryPeriod;
+  mutation-tested every run.
+
+## Changes 2026-12-13 (NETRECON distinct event counting; AIA-11 TI lists)
+
+- **NETRECON LDAP burst counted joined rows (verified HIGH).** `AIA_NetRecon` (used by AIA-SEQ and AIA-14) self-joins the
+  connection events and grouped the left-hand rows by `HostKey, Via, TimeGenerated, Ing`. Rows sharing a timestamp formed
+  one group, each joined every row of the window, and `countif(L2)` counted JOINED rows: 6 LDAP connections from a worker
+  child in the same second = 36 >= 30, a false EDR-evidenced NETRECON step that could complete an AIA-SEQ High. Every
+  NetConn row now carries `EvKey` (EDR: `DeviceId` + `ReportId` + `Timestamp`; firewall: a hash of the session fields) and
+  the LDAP count is the number of DISTINCT keys per window end (`make_set_if(K2, L2)`, summed over the per-IP sets, which
+  are disjoint). The internal-IP sweep and port forms (`dcount`) and the spray form (`dcount` of accounts) were never
+  affected. Defender's copy (RULE AIA-SEQ / AIA-14) grouped by `ReportId` and was not exposed to the same-timestamp case,
+  but counted joined rows too (a duplicated row counted twice): it now uses the same key and distinct count.
+- **AIA-09 (same self-join class):** the left-hand side is now the DISTINCT window ends (`SrcIP, TargetHost,
+  TimeGenerated`). W3C rows have 1-second resolution, so m requests in one second multiplied `N` / `N4xx` by m and repeated
+  every request time m times in the cadence list; the path count and the 4xx share were not affected.
+- **AIA-11:** `cluster` (ARTEX_AI) and `category` (NemesIIS_IOC) are read through `column_ifexists()` (they were read by
+  name; a just-uploaded list returning no rows made the rule fail to compile). The two lists hold single addresses only
+  (§3; `build_feed_lists.py` omits and reports CIDRs).
+- Lengths after it: `AIA_NetRecon` 5,090; AIA-09 7,548; AIA-11 7,429; AIA-14 8,189 (unchanged); all <= 10,000. Import
+  templates regenerated (`import/`, `--check` OK). Test lab: `bn57`, `atk83`, `atk84`, 8 named mutations, S16 + 2
+  mutations (`testlab/README.md`, "NETRECON distinct event counting (2026-12-13)").

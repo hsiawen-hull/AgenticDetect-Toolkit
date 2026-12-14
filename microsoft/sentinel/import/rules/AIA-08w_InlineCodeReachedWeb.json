@@ -1,0 +1,102 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/47bb8430-c041-4e49-a2f0-1cf22e3b620f')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/47bb8430-c041-4e49-a2f0-1cf22e3b620f')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-08w Inline page code reached/compiled, no execution (IIS web view of AIA-08)",
+        "description": "A request carrying inline page code (End+Sub, Sub+New, __ctrl, #If+P=, #Const, HttpContext, <% followed by @ = # $ : or space) was answered 200 or 500, with no execution/file token and no secret token in it (those are AIA-05 and AIA-03w). A 200/500 to that shape means the injected page compiled: the host is still vulnerable. Route the alert to the patch owner as well as the SOC.\nAdded 2026-12-12: separates successful single-shot probes from failed ones. The EDR rule AIA-08 (App_Web_* compile / AV exploit block with no child) stays authoritative when EDR is present.\nDerived from: SPEC AIA-08; analyzer AIA-08w.",
+        "severity": "Medium",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet NonPublic = dynamic([\"0.0.0.0/8\", \"10.0.0.0/8\", \"100.64.0.0/10\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.0.0.0/24\", \"192.0.2.0/24\", \"192.168.0.0/16\", \"198.18.0.0/15\", \"198.51.100.0/24\", \"203.0.113.0/24\", \"224.0.0.0/3\"]);\nlet InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"Proxy\", \"OwnNet\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));\nlet CodeShape = @\"(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\\s+]|runat=|Response\\.Write|System\\.(IO|Diagnostics|Net|Web|Reflection)\\.\";\nlet ExecTok = @\"(?i)WScript\\.Shell|Process\\.Start|ProcessStartInfo|\\.Exec\\(|File\\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\\.Headers\\(|Server\\.MapPath|AppDomainAppPath|Directory\\.(GetFiles|GetDirectories|Enumerate)|cmd(\\.exe)?(\\s|\\+)*/c|powershell\";\nlet SecretTok = @\"(?i)MachineKey|ValidationKey|DecryptionKey|MachineKeySection|ConnectionStrings|web\\.config\";\nW3CIISLog\n| where TimeGenerated > ago(40m)\n| where scStatus in (200, 500)\n| extend Req = strcat(csUriStem, \"?\", csUriQuery)\n| extend ReqText = strcat(Req, \" \", url_decode(replace_string(Req, \"+\", \" \")))\n| where ReqText matches regex CodeShape\n| where not(ReqText matches regex ExecTok) and not(ReqText matches regex SecretTok)\n| summarize N = count(), Statuses = make_set(scStatus, 5), UAs = make_set(csUserAgent, 5), SampleUrl = take_any(Req),\n            FirstT = min(TimeGenerated), TimeGenerated = max(TimeGenerated), TargetIP = take_any(sIP), TargetIPAll = make_set(sIP, 21)\n            by SrcIP = cIP, TargetHost = Computer, sSiteName\n| extend HostKey = tolower(tostring(split(TargetHost, \".\")[0]))\n| where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend TargetIPs = set_difference(TargetIPAll, dynamic([\"\"])), TargetIPsTruncated = array_length(TargetIPAll) > 20\n| extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), \" \")\n| extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic([\"-\"]), TargetIPs)\n| mv-apply TIP = TargetIPs to typeof(string) on (\n    lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey\n    | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), \"+\")), \"+\"), IPOwner = take_any(IPOwner))\n| extend IPClasses = set_union(extract_all(@\"([A-E])\", IPClassStr), dynamic([])),\n         Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n| extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))\n| extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = coalesce(Owner, IPOwner)\n| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))\n                   and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != \"X\"\n| extend AttackerIP = iff(BlockOK, SrcIP, \"\")\n| extend SupportTime = TimeGenerated\n| extend AIA_ID = \"AIA-08w\", Confidence = \"Medium\", AgentScore = tostring(20), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"inline page code answered 200/500 (host still vulnerable)\", \" on \", iff(isnotempty(TargetHost), TargetHost, TargetIP))\n| project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, sSiteName, N, Statuses, UAs, SampleUrl,\n          BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1190"
+        ],
+        "queryFrequency": "PT10M",
+        "queryPeriod": "PT40M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIP"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SampleUrl"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "TargetIPs": "TargetIPStr",
+          "AttackerIP": "AttackerIP",
+          "BlockOK": "BlockOK",
+          "SupportTime": "SupportTime",
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-08w inline page code reached/compiled, no execution (IIS web view of AIA-08). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

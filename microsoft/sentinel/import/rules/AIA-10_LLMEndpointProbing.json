@@ -1,0 +1,102 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/a77f24df-8b42-5ee2-9f3b-29d184459282')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/a77f24df-8b42-5ee2-9f3b-29d184459282')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-10 LLM / agent-endpoint probing against non-LLM servers",
+        "description": "Requests for OpenAI/Ollama/Anthropic-style API paths (/v1/models, /v1/chat/completions, /api/tags, /.well-known/ai-plugin.json...) against servers that host no LLM. Seen before exploitation in an ARTEX-driven intrusion. Low on its own; feeds AIA-SCORE.\nDerived from: ARTEX H1 (path list extended).",
+        "severity": "Low",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet NonPublic = dynamic([\"0.0.0.0/8\", \"10.0.0.0/8\", \"100.64.0.0/10\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.0.0.0/24\", \"192.0.2.0/24\", \"192.168.0.0/16\", \"198.18.0.0/15\", \"198.51.100.0/24\", \"203.0.113.0/24\", \"224.0.0.0/3\"]);\nlet InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"Proxy\", \"OwnNet\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));\nlet LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"LLMHost\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nunion isfuzzy=true\n    (W3CIISLog\n        | where TimeGenerated > ago(1h)\n        | where csUriStem matches regex @\"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\\.well-known/ai-plugin\\.json|openai/deployments/)\"\n        | project TimeGenerated, SrcIP = cIP, TargetHost = Computer, TargetIP = sIP, Url = csUriStem, Status = tostring(scStatus), UA = csUserAgent),\n    (CommonSecurityLog\n        | where TimeGenerated > ago(1h)\n        | extend Url = coalesce(RequestURL, tostring(extract(@\"request=([^ ]+)\", 1, AdditionalExtensions)))\n        | extend Path = tostring(parse_url(Url).Path)\n        | extend Path = iff(isempty(Path), tostring(split(Url, \"?\")[0]), Path)\n        | where Path matches regex @\"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\\.well-known/ai-plugin\\.json|openai/deployments/)\"\n        | project TimeGenerated, SrcIP = SourceIP, TargetHost = DestinationHostName, TargetIP = DestinationIP, Url, Status = DeviceAction, UA = RequestClientApplication)\n| where tolower(tostring(split(TargetHost, \".\")[0])) !in (LLMHosts)\n| summarize Probes = count(), Paths = make_set(Url, 20), Statuses = make_set(Status, 10), UAs = make_set(UA, 5), FirstT = min(TimeGenerated),\n            TimeGenerated = max(TimeGenerated), TargetIP = take_any(TargetIP), TargetIPAll = make_set(TargetIP, 21), SampleUrl = take_any(Url) by SrcIP, TargetHost\n| extend HostKey = tolower(tostring(split(TargetHost, \".\")[0]))\n| where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend TargetIPs = set_difference(TargetIPAll, dynamic([\"\"])), TargetIPsTruncated = array_length(TargetIPAll) > 20\n| extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), \" \")\n| extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic([\"-\"]), TargetIPs)\n| mv-apply TIP = TargetIPs to typeof(string) on (\n    lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey\n    | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), \"+\")), \"+\"), IPOwner = take_any(IPOwner))\n| extend IPClasses = set_union(extract_all(@\"([A-E])\", IPClassStr), dynamic([])),\n         Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n| extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))\n| extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = coalesce(Owner, IPOwner)\n| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))\n                   and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != \"X\"\n| extend AttackerIP = iff(BlockOK, SrcIP, \"\")\n| extend SupportTime = TimeGenerated\n| extend AIA_ID = \"AIA-10\", Confidence = \"Low\", AgentScore = tostring(5), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"LLM/agent-endpoint probing\", \" on \", iff(isnotempty(TargetHost), TargetHost, TargetIP))\n| project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Probes, Paths, Statuses, UAs, SampleUrl,\n          BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Reconnaissance"
+        ],
+        "techniques": [
+          "T1595"
+        ],
+        "queryFrequency": "PT1H",
+        "queryPeriod": "PT1H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIP"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SampleUrl"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "TargetIPs": "TargetIPStr",
+          "AttackerIP": "AttackerIP",
+          "BlockOK": "BlockOK",
+          "SupportTime": "SupportTime",
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-10 LLM / agent-endpoint probing against non-LLM servers. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

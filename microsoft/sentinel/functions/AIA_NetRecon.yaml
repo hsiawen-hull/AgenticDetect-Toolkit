@@ -1,0 +1,95 @@
+# AIA_NetRecon - saved workspace function (Microsoft Sentinel / Log Analytics workspace) of the AIA detection pack.
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md "Saved functions".
+# Used by: AIA-SEQ (rules/AIA-SEQ_HostSequence.yaml), AIA-14 (rules/AIA-14_ServerInternalRecon.yaml).
+# Why a function: Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn, "Create
+# scheduled analytics rules"); Microsoft's documented workaround is to move parts of the query into saved functions. Deploy
+# EVERY function the rule calls BEFORE the rule (a rule that names a missing function fails validation).
+#   Portal: Logs (the Sentinel workspace) -> paste `query` below -> Save -> Save as function: Function name = functionAlias,
+#   Legacy category = AIA, Parameters: idwindow:timespan = 26h. ARM: Microsoft.OperationalInsights/workspaces/savedSearches with
+#   properties.category = "AIA", properties.displayName = functionAlias, properties.functionAlias = functionAlias,
+#   properties.query = `query`, properties.functionParameters = "idwindow:timespan = 26h".
+# [ASSUMPTION / UNVERIFIED] a saved function body has no documented length limit of its own; the pack keeps every body
+# <= 10,000 characters as well (testlab S15) so the same text also works pasted as a rule query.
+# [ASSUMPTION / UNVERIFIED] a scheduled rule's queryPeriod also bounds the tables read INSIDE the functions it calls (the time
+# range is applied to the whole query); every ago() here stays inside the calling rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let NetLookback] ---- 2026-12-13 (design addition) NETRECON network / identity forms (AIA-14 and AIA-SEQ carry this block verbatim) ----
+#       The host as the SOURCE, keyed per host on its own SLIDING timeline (self-joins; design decision A: never bin()).
+#       Sources: DeviceNetworkEvents (EDR), CommonSecurityLog east-west with the server as SourceIP (network log, not EDR),
+#       SecurityEvent 4625 / 4771 with the server as IpAddress (auth log, not EDR). A firewall / auth source address names a host
+#       only through AIA_AssetClass (exactly one inventory host per IP). Excluded: AIA_Allowlist (Host / IP / CIDR) and the
+#       AIA_AssetClass Role scanner / management / dc.
+#   [let NetBurst] 2026-12-13 (verified HIGH): the LDAP burst counts DISTINCT connection EVENTS per window end. Every NetConn row
+#       carries EvKey (EDR: DeviceId + ReportId + Timestamp - Microsoft: ReportId is unique only with the device and Timestamp;
+#       firewall: a hash of the session fields), and the self-join collects make_set_if(K2, L2) per (window end, IP2) - the sets
+#       are disjoint per IP, so their summed lengths are exact. Before, the left-hand rows were grouped by (HostKey, Via,
+#       TimeGenerated, Ing): m rows sharing a timestamp each joined every row of the window and countif(L2) counted JOINED rows
+#       (6 same-second LDAP rows = 36 >= 30: a false EDR-evidenced NETRECON step that could complete AIA-SEQ). The IP / port
+#       forms (dcount) and the spray (dcount of accounts) were never affected. Test lab: bn57, atk83, atk84.
+functionAlias: AIA_NetRecon
+displayName: AIA_NetRecon
+category: AIA
+functionParameters: 'idwindow:timespan = 26h'
+usedBy:
+- AIA-SEQ
+- AIA-14
+description: |-
+  NETRECON network / identity forms (design decision 2026-12-13; AIA-14 and AIA-SEQ share this function): the host as the SOURCE of an east-west burst (DeviceNetworkEvents = EDR evidence; CommonSecurityLog with the server as SourceIP = network-log evidence: >= 20 internal IPs or >= 15 ports on one IP in a sliding 5 min per host and source, or >= 30 distinct LDAP connection events from a web-worker child) or an authentication spray (SecurityEvent 4625 / 4771, >= 10 distinct accounts in a sliding 10 min, auth-log evidence). AIA_Allowlist and the AIA_AssetClass roles scanner / management / dc are excluded.
+  `idwindow` = the calling rule's queryPeriod, passed on to AIA_IdentityMap (AIA-SEQ 26h, AIA-14 2h). Lookback 105 min.
+query: |-
+  let IdentityMap = AIA_IdentityMap(idwindow);
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
+  let NetLookback = 105m;
+  let InternalNets = dynamic(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "__AIA_INTERNAL_NET_1__", "__AIA_INTERNAL_NET_2__"]);
+  let RoleRows = _GetWatchlist('AIA_AssetClass') | extend Role = tolower(tostring(column_ifexists("Role", ""))), RHost = tolower(tostring(column_ifexists("Host", ""))), RIP = tostring(column_ifexists("IP", ""));
+  let ExclHosts = RoleRows | where Role in ("scanner", "management", "dc") | project X = tostring(split(RHost, ".")[0]);
+  let ExclIPs = RoleRows | where Role in ("scanner", "management", "dc") and isnotempty(RIP) | project X = RIP;
+  let SrcHostByIP = RoleRows | where isnotempty(RIP) and isnotempty(RHost) | summarize Hosts = make_set(RHost) by RIP | where array_length(Hosts) == 1 | project RIP, InvHost = tostring(Hosts[0]);
+  let NetConn = union
+      (DeviceNetworkEvents
+          | where TimeGenerated > ago(NetLookback)
+          | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
+          | where RemoteIPType == "Private" or ipv4_is_in_any_range(RemoteIP, InternalNets)
+          | where RemoteIP != LocalIP
+          | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
+          | project TimeGenerated, Name = tolower(DeviceName), SrcIP = LocalIP, DstIP = RemoteIP, DstPort = toint(RemotePort), LdapChild, Via = "edr", Ing = ingestion_time(), EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp))),
+      (CommonSecurityLog
+          | where TimeGenerated > ago(NetLookback)
+          | where ipv4_is_in_any_range(DestinationIP, InternalNets) and SourceIP != DestinationIP
+          | extend Ing = ingestion_time()
+          | join kind=inner SrcHostByIP on $left.SourceIP == $right.RIP
+          | project TimeGenerated, Name = InvHost, SrcIP = SourceIP, DstIP = DestinationIP, DstPort = toint(DestinationPort), LdapChild = false, Via = "fw", Ing, EvKey = hash_sha256(strcat(TimeGenerated, "|", SourceIP, "|", SourcePort, "|", DestinationIP, "|", DestinationPort, "|", DeviceAction)))
+      | where tostring(split(Name, ".")[0]) !in (AllowHosts) and tostring(split(Name, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
+      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+      | extend HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, iff(Via == "edr", strcat("edr:", Name), "")))
+      | where isnotempty(HostKey);
+  let NetBurst = NetConn
+      | join kind=inner (NetConn | project HostKey, Via, T2 = TimeGenerated, IP2 = DstIP, Port2 = DstPort, L2 = LdapChild, K2 = EvKey) on HostKey, Via
+      | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
+      | summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by HostKey, Via, TimeGenerated, Ing, IP2
+      | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by HostKey, Via, TimeGenerated, Ing
+      | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
+      | project TimeGenerated, HostKey, Step = "NETRECON", Via, Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), Ing;
+  let Fails = SecurityEvent
+      | where TimeGenerated > ago(NetLookback)
+      | where EventID in (4625, 4771)
+      | extend Ing = ingestion_time(), SrcIP = trim_start(@"::ffff:", tostring(IpAddress)), Account = tolower(tostring(TargetUserName))
+      | join kind=inner SrcHostByIP on $left.SrcIP == $right.RIP
+      | where tostring(split(InvHost, ".")[0]) !in (AllowHosts) and tostring(split(InvHost, ".")[0]) !in (ExclHosts) and SrcIP !in (ExclIPs)
+      | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
+      | extend Name = InvHost
+      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+      | extend HostKey = iff(Name contains ".", Name, Resolved)
+      | where isnotempty(HostKey)
+      | project TimeGenerated, HostKey, Account, Ing;
+  let Spray = Fails
+      | join kind=inner (Fails | project HostKey, T2 = TimeGenerated, A2 = Account) on HostKey
+      | where T2 between ((TimeGenerated - 10m) .. TimeGenerated)
+      | summarize Accounts = dcount(A2) by HostKey, TimeGenerated, Ing
+      | where Accounts >= 10
+      | project TimeGenerated, HostKey, Step = "NETRECON", Via = "auth", Evidence = strcat("auth spray: ", Accounts, " distinct accounts failed in 10 min"), Ing;
+  union NetBurst, Spray

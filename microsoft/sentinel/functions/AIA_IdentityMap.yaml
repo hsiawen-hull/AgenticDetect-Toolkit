@@ -1,0 +1,45 @@
+# AIA_IdentityMap - saved workspace function (Microsoft Sentinel / Log Analytics workspace) of the AIA detection pack.
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md "Saved functions".
+# Used by: AIA-SEQ (rules/AIA-SEQ_HostSequence.yaml), AIA-14 (rules/AIA-14_ServerInternalRecon.yaml), AIA_SEQ_ProcSteps, AIA_SEQ_FileSteps, AIA_SEQ_WebStepsAll, AIA_SEQ_FpSteps, AIA_SEQ_ImpairHost, AIA_NetRecon.
+# Why a function: Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn, "Create
+# scheduled analytics rules"); Microsoft's documented workaround is to move parts of the query into saved functions. Deploy
+# EVERY function the rule calls BEFORE the rule (a rule that names a missing function fails validation).
+#   Portal: Logs (the Sentinel workspace) -> paste `query` below -> Save -> Save as function: Function name = functionAlias,
+#   Legacy category = AIA, Parameters: idwindow:timespan = 26h. ARM: Microsoft.OperationalInsights/workspaces/savedSearches with
+#   properties.category = "AIA", properties.displayName = functionAlias, properties.functionAlias = functionAlias,
+#   properties.query = `query`, properties.functionParameters = "idwindow:timespan = 26h".
+# [ASSUMPTION / UNVERIFIED] a saved function body has no documented length limit of its own; the pack keeps every body
+# <= 10,000 characters as well (testlab S15) so the same text also works pasted as a rule query.
+# [ASSUMPTION / UNVERIFIED] a scheduled rule's queryPeriod also bounds the tables read INSIDE the functions it calls (the time
+# range is applied to the whole query); every ago() here stays inside the calling rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let IdentityMap] review 9 (host identity): steps join on the FULL host name, never a truncated short name. A dot-less name (e.g. an IIS
+#       Computer without a domain) resolves to a full name only through the identity map - the AIA_AssetClass full names plus the
+#       EDR's own DeviceInfo names - when exactly ONE full name carries that short name; an ambiguous or unknown short name stays
+#       unresolved: its web steps never count, its EDR steps count only among themselves (prefix "edr:").
+functionAlias: AIA_IdentityMap
+displayName: AIA_IdentityMap
+category: AIA
+functionParameters: 'idwindow:timespan = 26h'
+usedBy:
+- AIA-SEQ
+- AIA-14
+- AIA_SEQ_ProcSteps
+- AIA_SEQ_FileSteps
+- AIA_SEQ_WebStepsAll
+- AIA_SEQ_FpSteps
+- AIA_SEQ_ImpairHost
+- AIA_NetRecon
+description: |-
+  Identity map (review 9): Short (dot-less host name) -> Resolved (the one full name carrying it) from the AIA_AssetClass full names plus the EDR's own DeviceInfo names seen in the last `idwindow`; ambiguous or unknown short names are absent (fail closed).
+  2026-12-13: `idwindow` = the CALLING rule's queryPeriod (AIA-SEQ 26h, AIA-14 2h): a scheduled rule only sees DeviceInfo rows inside its queryPeriod, so the window is stated where it is used (was 14d in the rule text, effectively the queryPeriod). A host whose full name is in AIA_AssetClass always resolves; a name known only from DeviceInfo resolves when the device reported DeviceInfo inside the window.
+query: |-
+  let IdentityMap = union (_GetWatchlist('AIA_AssetClass') | project Full = tolower(tostring(column_ifexists("Host", "")))), (DeviceInfo | where TimeGenerated > ago(idwindow) | project Full = tolower(DeviceName))
+      | where Full contains "." and not(Full matches regex @"^[0-9a-f.:]+$")
+      | distinct Full
+      | summarize Fulls = make_set(Full) by Short = tostring(split(Full, ".")[0])
+      | where array_length(Fulls) == 1
+      | project Short, Resolved = tostring(Fulls[0]);
+  IdentityMap

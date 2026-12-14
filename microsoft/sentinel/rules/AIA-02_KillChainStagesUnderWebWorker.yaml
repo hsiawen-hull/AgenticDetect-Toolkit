@@ -4,6 +4,16 @@
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # 2026-12-13: step-signal rule (SPEC "High = sequence"); scheduled every 5 min over 10 min (NRT would also work: one table, no join).
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+#       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+#   [query line 15, final expression] 2026-12-13 (SPEC "High = sequence"): AIA-02 is the STEP-SIGNAL rule "risky step under a web worker". One result per
+#       step event (one event = one step, SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD > ... > RECON > VERIFY);
+#       KEY READ events are AIA-03's (review 10: a KEY SEARCH - targeted .config element search - IS raised here as Step
+#       "KEY", Medium, alert only) and page writes / decodes are AIA-04's, so they are not raised here. Medium: notify (A / X page),
+#       no host action. The old ">= 3 stages in 120 s" High is superseded by AIA-SEQ (>= 3 distinct steps in a sliding 60 min).
 id: 1d6f05b5-5972-5fe6-aad9-b52550b135bd
 name: AIA-02 Risky step under a web worker (step signal)
 description: |-
@@ -37,12 +47,10 @@ relevantTechniques:
 - T1543
 - T1562
 query: |-
-  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
-  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
-  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
@@ -51,13 +59,8 @@ query: |-
   let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
-  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
-  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
-  // 2026-12-13 (SPEC "High = sequence"): AIA-02 is the STEP-SIGNAL rule "risky step under a web worker". One result per
-  // step event (one event = one step, SPEC precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD > ... > RECON > VERIFY);
-  // KEY READ events are AIA-03's (review 10: a KEY SEARCH - targeted .config element search - IS raised here as Step
-  // "KEY", Medium, alert only) and page writes / decodes are AIA-04's, so they are not raised here. Medium: notify (A / X page),
-  // no host action. The old ">= 3 stages in 120 s" High is superseded by AIA-SEQ (>= 3 distinct steps in a sliding 60 min).
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   DeviceProcessEvents
   | where TimeGenerated > ago(10m)
   | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))

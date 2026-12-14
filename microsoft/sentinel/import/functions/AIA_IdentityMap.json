@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2020-08-01",
+      "name": "[concat(parameters('workspace'), '/AIA_IdentityMap')]",
+      "properties": {
+        "category": "AIA",
+        "displayName": "AIA_IdentityMap",
+        "query": "let IdentityMap = union (_GetWatchlist('AIA_AssetClass') | project Full = tolower(tostring(column_ifexists(\"Host\", \"\")))), (DeviceInfo | where TimeGenerated > ago(idwindow) | project Full = tolower(DeviceName))\n    | where Full contains \".\" and not(Full matches regex @\"^[0-9a-f.:]+$\")\n    | distinct Full\n    | summarize Fulls = make_set(Full) by Short = tostring(split(Full, \".\")[0])\n    | where array_length(Fulls) == 1\n    | project Short, Resolved = tostring(Fulls[0]);\nIdentityMap",
+        "functionAlias": "AIA_IdentityMap",
+        "version": 2,
+        "functionParameters": "idwindow:timespan = 26h"
+      }
+    }
+  ]
+}

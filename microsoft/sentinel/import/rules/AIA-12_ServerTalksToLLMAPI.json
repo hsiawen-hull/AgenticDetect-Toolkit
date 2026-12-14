@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/ac0b514d-629d-5e75-ab1c-f7c88a1059ec')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/ac0b514d-629d-5e75-ab1c-f7c88a1059ec')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-12 Internal server talks to LLM APIs or resellers",
+        "description": "A server (MDE DeviceType/OS = Server, or listed as class A-D in AIA_AssetClass) connects to a public LLM API or reseller endpoint: shadow agent deployment or an operator's foothold driving a model from inside.\nDerived from: ARTEX H5 (domain list extended) and H7 (in-estate ARTEX).",
+        "severity": "Medium",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet LLMDomains = dynamic([\"api.openai.com\", \"api.anthropic.com\", \"generativelanguage.googleapis.com\", \"api.deepseek.com\", \"open.bigmodel.cn\", \"api.x.ai\", \"openrouter.ai\", \"api.moonshot.cn\", \"dashscope.aliyuncs.com\", \"xcai.pro\", \"api.mistral.ai\", \"api.groq.com\", \"api.together.xyz\", \"api.cohere.com\", \"api.cohere.ai\", \"api.perplexity.ai\", \"api.fireworks.ai\", \"api.siliconflow.cn\", \"api.minimax.chat\", \"ark.cn-beijing.volces.com\", \"qianfan.baidubce.com\", \"api.hunyuan.cloud.tencent.com\"]);\nlet Servers = DeviceInfo\n    | where TimeGenerated > ago(7d)\n    | summarize arg_max(TimeGenerated, DeviceType, OSPlatform) by DeviceId\n    | where DeviceType =~ \"Server\" or OSPlatform has \"Server\"\n    | project DeviceId;\nlet ServerIPs = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\") and isnotempty(IPKey) | project IPKey;\nlet ServerHosts = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\") and isnotempty(HostKey) | project HostKey;\nunion isfuzzy=true\n    (DeviceNetworkEvents\n        | where TimeGenerated > ago(1h)\n        | where RemoteUrl has_any (LLMDomains)\n        | where DeviceId in (Servers) or tolower(tostring(split(DeviceName, \".\")[0])) in (ServerHosts)\n        | project TimeGenerated, TargetHost = DeviceName, TargetIP = LocalIP, Dest = RemoteUrl, DestIP = RemoteIP, Proc = InitiatingProcessFileName,\n                  ProcCmd = InitiatingProcessCommandLine, Source = \"DeviceNetworkEvents\"),\n    (CommonSecurityLog\n        | where TimeGenerated > ago(1h)\n        | where SourceIP in (ServerIPs)\n        | extend Dest = coalesce(DestinationHostName, RequestURL)\n        | where Dest has_any (LLMDomains)\n        | project TimeGenerated, TargetHost = SourceHostName, TargetIP = SourceIP, Dest, DestIP = DestinationIP, Proc = \"\", ProcCmd = \"\", Source = strcat(DeviceVendor, \" \", DeviceProduct))\n| summarize Conns = count(), FirstT = min(TimeGenerated), TimeGenerated = max(TimeGenerated), Dests = make_set(Dest, 10), DestIPs = make_set(DestIP, 10),\n            Procs = make_set(Proc, 10), ProcCmds = make_set(ProcCmd, 5), Sources = make_set(Source, 5), TargetIP = take_any(TargetIP), TargetIPAll = make_set(TargetIP, 21) by TargetHost\n| extend SrcIP = TargetIP\n| extend HostKey = tolower(tostring(split(TargetHost, \".\")[0]))\n| where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend TargetIPs = set_difference(TargetIPAll, dynamic([\"\"])), TargetIPsTruncated = array_length(TargetIPAll) > 20\n| extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), \" \")\n| extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic([\"-\"]), TargetIPs)\n| mv-apply TIP = TargetIPs to typeof(string) on (\n    lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey\n    | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), \"+\")), \"+\"), IPOwner = take_any(IPOwner))\n| extend IPClasses = set_union(extract_all(@\"([A-E])\", IPClassStr), dynamic([])),\n         Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n| extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))\n| extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = coalesce(Owner, IPOwner)\n| extend AIA_ID = \"AIA-12\", Confidence = \"Medium\", AgentScore = tostring(20), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"server talks to LLM APIs/resellers\", \" on \", iff(isnotempty(TargetHost), TargetHost, TargetIP))\n| project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, Conns, Dests, DestIPs, Procs, ProcCmds, Sources,\n          AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "CommandAndControl"
+        ],
+        "techniques": [
+          "T1071",
+          "T1102"
+        ],
+        "queryFrequency": "PT1H",
+        "queryPeriod": "P7D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "TargetIPs": "TargetIPStr",
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-12 Internal server talks to LLM APIs or resellers. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

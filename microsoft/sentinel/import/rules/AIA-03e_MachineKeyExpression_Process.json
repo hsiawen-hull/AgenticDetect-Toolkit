@@ -1,0 +1,98 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/5d1e7c3a-2b94-4f6e-8a07-c3f19e6d2b58')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/5d1e7c3a-2b94-4f6e-8a07-c3f19e6d2b58')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "NRT",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-03e machineKey / secret expression in a PowerShell command (KEY EXPRESSION, page only)",
+        "description": "review 11 (design decision 2026-12-13): KEY EXPRESSION - the machineKey / config-secret key expression inside a PowerShell invocation (MachineKeySection / internal key member reflection CALL, $obj.ValidationKey / .DecryptionKey, GetSection(\"system.web/machineKey\"), XML dot access, ConfigurationManager ConnectionStrings) under web-worker lineage, never an output-only literal. High severity and pages (review 12: verify first - did the expression run, or is it a printed / quoted string? Treat it as a potential exposure and rotate machineKey AND the connection strings when the read is confirmed or cannot be ruled out), and it is a KEY step for AIA-SEQ, but it NEVER drives an automated action on its own: the literal exclusion only covers a command that is entirely an output literal, and a command-line regex cannot tell executed code from a quoted string inside a larger command. The analyst decides; the matrix High host response comes only from AIA-SEQ (three distinct steps, >= 1 EDR) or AIA-03a (KEY PROVEN, the aspnet_regiis.exe image).\nResidual risk: a printed key string inside a larger script still counts as one KEY step in AIA-SEQ; a sequence High also needs two other distinct steps on the same host within 60 min, >= 1 EDR-seen.\nDerived from: NemesIIS Sentinel hunt 11 / Defender hunt 10; Talos MachineKeySection reflection.",
+        "severity": "High",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nDeviceProcessEvents\n| where ((InitiatingProcessFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessFileName startswith \"php-fpm\" or (InitiatingProcessFileName in~ (\"java.exe\", \"javaw.exe\", \"java\") and InitiatingProcessCommandLine has_any (\"catalina\", \"tomcat\", \"jboss\", \"wildfly\", \"weblogic\", \"websphere\"))) or (InitiatingProcessParentFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessParentFileName startswith \"php-fpm\"))\n| extend Cmd = tolower(ProcessCommandLine)\n| where Cmd matches regex @\"\\b(powershell|pwsh)(_ise)?(\\.exe)?\\b.*(\\bmachinekeysection\\b.*\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\s*\\(|\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\s*\\(.*\\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\\b|(\\$[\\w:]+|\\))\\.(validationkey|decryptionkey)\\b|getsection\\(\\s*[\"\"']?(system\\.web/machinekey|connectionstrings)|'system\\.web'\\.machinekey|configurationmanager\\]?(::|\\.)connectionstrings)\"\n| where not(Cmd matches regex @\"(^|\\s[-/]c(ommand)?\\s+)[\"\"']?\\s*(echo|write-(host|output|verbose)|out-host)(\\s+('[^']*'|\"\"[^\"\"$]*\"\"|[^'\"\"$&|<>;()]*))?\\s*[\"\"']?\\s*$\")\n| extend HostKey = tolower(tostring(split(DeviceName, \".\")[0]))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend AllClasses = coalesce(HostClasses, dynamic([]))\n| extend AssetClass = case(array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = Owner\n| extend AIA_ID = \"AIA-03\", AIA_Rule = \"AIA-03e\", KeyTier = \"EXPRESSION\", Response = \"page only (no automated action)\", Step = \"KEY\", Confidence = \"High\", AgentScore = tostring(40), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"machineKey expression (KEY EXPRESSION; page only - no automated action; verify the read, rotate if confirmed or unresolved)\", \" on \", HostKey)\n| project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine,\n          AIA_ID, AIA_Rule, KeyTier, Response, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "CredentialAccess"
+        ],
+        "techniques": [
+          "T1552"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "AccountName"
+              }
+            ]
+          },
+          {
+            "entityType": "Process",
+            "fieldMappings": [
+              {
+                "identifier": "CommandLine",
+                "columnName": "ProcessCommandLine"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AIA_ID": "AIA_ID",
+          "AIA_Rule": "AIA_Rule",
+          "KeyTier": "KeyTier",
+          "Response": "Response",
+          "Step": "Step",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-03e machineKey expression in a PowerShell command (KEY EXPRESSION, page only - never an automated action). Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/7e2f65ad-ff03-5e74-8538-222f59987cb2')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/7e2f65ad-ff03-5e74-8538-222f59987cb2')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-05 Header- or parameter-command web shell traffic",
+        "description": "review 3 (2026-12-12): corroboration is a property of EACH request (another qualifying request from the same source within 30 min before or after it: its own sliding window); results are split by that flag (was: one minimum gap per source over the 40-min lookback applied to every result, so requests at 00:00 and 00:01 made an isolated request at 00:39 on another host High). Block eligibility (BlockOK / AttackerIP) defaults to false: exactly one public unicast IPv4 client, not proxy / own network / own server / allowlisted, on a single-class target. SupportTime = the newest supporting request (the optional playbook's expiry anchor).\nreview 2 (2026-12-12): corroboration counts DISTINCT qualifying requests (secret-bearing AIA-03w requests and command-bearing AIA-05 requests together, each request once even when it matches several branches) from one source inside a SLIDING 30 min (was: per-branch hit sums over the 40-min lookback, so one request matching both inline exec and a command parameter was High, and two requests 39 min apart were corroborated). A base64 p/cmd parameter counts only when it DECODES (base64_decode_tostring) to command content; an encoded token that does not decode to a command is not evidence (no alert, no block). The qualifying-request block is shared verbatim with AIA-03w.\nCommand content is REQUIRED (review 1, 2026-12-12): a command-like parameter (cmd/command/c/exec/run/x/arg/code carrying whoami, ipconfig, net user, type, findstr, certutil, powershell, cmd /c ... after URL-decoding, '+' = space), a base64 command parameter (p/cmd/c/x... >= 16 chars) on a page that is new in the last day / served from an upload folder / hit at machine tempo, or inline page code with an execution/file token. A script page in an upload folder, or a new page polled at tempo, WITHOUT command content is a hunting signal only (it used to be High: a load balancer polling a newly deployed health page, or a visitor opening /files/report.aspx, fired). Confidence: High when the same source sent >= 2 command-bearing requests to the host within the 40-min lookback (SPEC: >= 2 in 30 min), otherwise Medium (IP block + notify, never host containment on its own). Header-command shells (X-C/X-Cmd) are not visible in W3CIISLog (no header columns): the analyzer / LogScale / FortiSIEM / Sigma read them from the IIS files.\nInline-code branch (added 2026-12-12, tuning): a request carrying inline page code (End+Sub, Sub+New, __ctrl, #If+P=, #Const, HttpContext, <% followed by @ = # $ : or space) AND an execution/file token (WScript.Shell, Process.Start, .Exec(, File.ReadAllText/WriteAllBytes/Delete and the rest of File.*, Directory.GetFiles/GetDirectories, AppDomainAppPath, Server.MapPath, Request.Headers(, DownloadFile/WebClient, FromBase64String, cmd /c, powershell), answered 200 OR 500 (a 500 on a Process.Start payload still ran the command). Those requests have no script-page stem, so the base branch never saw them.\nreview 7 (2026-12-12): CmdTok / DecodedCmd need a WHOLE command token - at the start of the value or after a space / shell metacharacter / quote / ( / \\, followed by the end, a space, .exe or a metacharacter (argument forms net user, reg query, cmd /c, type / dir + argument keep their shape); an application value such as cmd=netstat_report or c=whoamiReport is not command evidence (test lab bn30; atk35 positive control).\nDerived from: ARTEX H2 (upload-folder script serving), NemesIIS Sentinel hunt 16 (page first seen after a write).",
+        "severity": "High",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet NonPublic = dynamic([\"0.0.0.0/8\", \"10.0.0.0/8\", \"100.64.0.0/10\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.0.0.0/24\", \"192.0.2.0/24\", \"192.168.0.0/16\", \"198.18.0.0/15\", \"198.51.100.0/24\", \"203.0.113.0/24\", \"224.0.0.0/3\"]);\nlet InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"Proxy\", \"OwnNet\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));\nlet lookback = 40m;\nlet corroboration = 30m;\nlet Script = @\"(?i)\\.(aspx|ashx|asmx|asp|cer|asa|php[0-9]?|phtml|jsp|jspx)$\";\nlet CodeShape = @\"(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\\s+]|%3C%25[@=#$:+]|runat=|Response\\.Write|System\\.(IO|Diagnostics|Net|Web|Reflection)\\.\";\nlet Directive = @'[\"\\x{201C}\\x{201D}\\x{FF02}]\\s*,\\s*(\\d+|&[HhOo][0-9A-Fa-f]+)\\s*\\)';\nlet SecretTok = @\"(?i)MachineKey|ValidationKey|DecryptionKey|s_autogenKeys|AutoGenKeys|ConnectionStrings|AppSettings|OpenWebConfiguration|web\\.config\";\nlet ExecTok = @\"(?i)WScript\\.Shell|Process\\.Start|ProcessStartInfo|\\.Exec\\(|File\\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\\.Headers\\(|Server\\.MapPath|AppDomainAppPath|Directory\\.(GetFiles|GetDirectories|Enumerate)|cmd(\\.exe)?(\\s|\\+)*/c|powershell\";\nlet CmdTok = @\"(?i)(^|&)(cmd|command|c|exec|execute|run|x|arg|code)=([^&]*[\\s&|;\"\"'`(\\\\])?((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\\.exe)?([\\s&|;\"\"'`)>]|$)|net1?\\s+(user|group|localgroup|view|share)\\b|reg\\s+(save|query|add)\\b|type\\s+\\S|dir\\s+\\S|cmd(\\.exe)?\\s*/c\\b|curl\\s|wget\\s|iwr\\s)\";\nlet B64Param = @\"(?i)(?:^|&)(?:p|cmd|c|x|exec|command|code)=([A-Za-z0-9+/%]{16,}(?:%3D|=){0,2})(?:&|$)\";\nlet DecodedCmd = @\"(?i)(^|[\\s&|;\"\"'`(\\\\])((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\\.exe)?([\\s&|;\"\"'`)>]|$)|net1?\\s+(user|group|localgroup|view|share)\\b|reg\\s+(save|query|add)\\b|cmd(\\.exe)?\\s*/c\\b|curl\\s|wget\\s|iwr\\s)\";\nlet Qual = W3CIISLog\n| where TimeGenerated > ago(lookback) and scStatus in (200, 500)\n| extend Req = strcat(csUriStem, \"?\", csUriQuery)\n| extend ReqText = strcat(Req, \" \", url_decode(replace_string(Req, \"+\", \" \")))\n| extend Code = ReqText matches regex CodeShape or csUriStem matches regex Directive\n| extend B64Val = url_decode(extract(B64Param, 1, csUriQuery))\n| extend B64Decoded = iff(isnotempty(B64Val), base64_decode_tostring(B64Val), \"\")\n| extend Secret = scStatus == 200 and Code and ReqText matches regex SecretTok,\n         InlineExec = Code and ReqText matches regex ExecTok,\n         CmdParam = csUriStem matches regex Script and url_decode(replace_string(csUriQuery, \"+\", \" \")) matches regex CmdTok,\n         B64Cmd = csUriStem matches regex Script and isnotempty(B64Decoded) and B64Decoded matches regex DecodedCmd\n| extend CmdReq = InlineExec or CmdParam or B64Cmd\n| where Secret or CmdReq;\nlet Corr = Qual\n| order by cIP asc, Computer asc, TimeGenerated asc\n| extend PrevGap = iff(cIP == prev(cIP) and Computer == prev(Computer), TimeGenerated - prev(TimeGenerated), 365d),\n         NextGap = iff(cIP == next(cIP) and Computer == next(Computer), next(TimeGenerated) - TimeGenerated, 365d)\n| extend Corroborated = PrevGap <= corroboration or NextGap <= corroboration;\nlet baseline = 1d;\nlet KnownPages = W3CIISLog\n    | where TimeGenerated between (ago(baseline) .. ago(lookback))\n    | where csUriStem matches regex Script\n    | distinct Key = strcat(Computer, \"|\", sSiteName, \"|\", tolower(csUriStem));\nCorr\n| where CmdReq\n| extend csUriStem = iff(InlineExec, \"<inline page code>\", csUriStem)\n| extend Key = strcat(Computer, \"|\", sSiteName, \"|\", tolower(csUriStem))\n| extend NewPage = Key !in (KnownPages),\n         UploadDirScript = scStatus == 200 and csUriStem matches regex @\"(?i)/(attach|upload|files?|media|temp|tmp|images?|uploads)[^/]*/[^/]+\\.(aspx|ashx|asmx|asp|cer|asa|php[0-9]?|phtml|jsp|jspx)$\"\n| summarize N = count(), Times = make_list(TimeGenerated, 2000), Posts = countif(csMethod == \"POST\"), Statuses = make_set(scStatus, 10),\n            UAs = make_set(csUserAgent, 5), B64 = countif(B64Cmd), Cmd = countif(CmdParam), Upload = countif(UploadDirScript), New = max(toint(NewPage)), Inline = countif(InlineExec),\n            FirstT = min(TimeGenerated), TimeGenerated = max(TimeGenerated), TargetIP = take_any(sIP), TargetIPAll = make_set(sIP, 21), SampleQuery = take_any(csUriQuery), InlineSample = take_anyif(Req, InlineExec)\n            by TargetHost = Computer, sSiteName, SrcIP = cIP, csUriStem, Corroborated\n| mv-apply t = Times to typeof(datetime) on (\n    order by t asc\n    | extend Gap = datetime_diff('millisecond', t, prev(t)) / 1000.0\n    | where isnotnull(Gap)\n    | summarize MedianGapS = percentile(Gap, 50))\n| extend Tempo = N >= 10 and MedianGapS <= 3.0\n| extend SampleUrl = iff(Inline > 0, InlineSample, strcat(csUriStem, \"?\", SampleQuery))\n| extend HostKey = tolower(tostring(split(TargetHost, \".\")[0]))\n| where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend TargetIPs = set_difference(TargetIPAll, dynamic([\"\"])), TargetIPsTruncated = array_length(TargetIPAll) > 20\n| extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), \" \")\n| extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic([\"-\"]), TargetIPs)\n| mv-apply TIP = TargetIPs to typeof(string) on (\n    lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey\n    | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), \"+\")), \"+\"), IPOwner = take_any(IPOwner))\n| extend IPClasses = set_union(extract_all(@\"([A-E])\", IPClassStr), dynamic([])),\n         Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n| extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))\n| extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = coalesce(Owner, IPOwner)\n| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))\n                   and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != \"X\"\n| extend AttackerIP = iff(BlockOK, SrcIP, \"\")\n| extend SupportTime = TimeGenerated\n| extend EvidenceSource = \"web\"\n| extend AIA_ID = \"AIA-05\", Confidence = iff(coalesce(Corroborated, false), \"High\", \"Medium\"), AIA_Mode = Mode\n| extend AgentScore = tostring(iff(Confidence == \"High\", 40, 20) + iff(Tempo, 15, 0))\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"command-parameter / header web shell traffic\", \" on \", iff(isnotempty(TargetHost), TargetHost, TargetIP))\n| project TimeGenerated, FirstT, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, sSiteName, csUriStem, SampleUrl, N, Posts, MedianGapS, Tempo, New, B64, Cmd, Upload, Inline, Corroborated,\n          Statuses, UAs, BlockOK, SupportTime, AttackerIP, EvidenceSource, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Persistence",
+          "CommandAndControl"
+        ],
+        "techniques": [
+          "T1505",
+          "T1071"
+        ],
+        "queryFrequency": "PT10M",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIP"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SampleUrl"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "TargetIPs": "TargetIPStr",
+          "AttackerIP": "AttackerIP",
+          "BlockOK": "BlockOK",
+          "SupportTime": "SupportTime",
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner",
+          "MedianGapS": "MedianGapS",
+          "EvidenceSource": "EvidenceSource"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-05 Header- or parameter-command web shell traffic. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

@@ -6,6 +6,11 @@ Detection and response for AI-agent-driven intrusions against Windows Server / I
 > **New here? Start with [QUICKSTART.md](QUICKSTART.md)**: a plain, step-by-step walkthrough that is safe to follow in
 > production.
 
+> **New in v0.1.1-test:** every Sentinel rule query fits Sentinel's 10,000-character limit as shipped, so the
+> attack-chain rule `AIA-SEQ` can now run as an analytics rule. It and `AIA-14` call saved workspace functions
+> ([sentinel/functions/](sentinel/functions/)) that must be deployed first, and ready-made import files are in
+> [sentinel/import/](sentinel/import/). See the [CHANGELOG](../CHANGELOG.md).
+
 ## The effective workflow
 
 **Sentinel is the focal point.** Endpoint and web-server evidence flow into it, because a host kill chain is only
@@ -60,7 +65,7 @@ flowchart LR
   INC -. "optional playbook, disabled by default" .-> FW
 ```
 
-> **Move into testing before going live.** This folder is part of the first test release (v0.1.0-test). Run it in a
+> **Move into testing before going live.** This folder is part of the test release (v0.1.1-test). Run it in a
 > lab, a non-production environment, or a **production pilot in Audit mode** (watch-only, a small pilot group,
 > every automated action off: see [PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md)). Turn on blocking, kill,
 > quarantine or isolation only after you have validated it in your own environment. Each sub-folder's **How to

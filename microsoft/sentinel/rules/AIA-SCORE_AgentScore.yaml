@@ -6,6 +6,19 @@
 # ASSUMPTION / UNVERIFIED: Reads SecurityAlert: Sentinel AIA alerts plus Defender custom-detection alerts synced by the Defender XDR connector (their titles must start with AIA-nn).
 # ASSUMPTION / UNVERIFIED: IIS lag (3-10 min) means the tempo/UA boosters can trail the alerts by one run; grouping merges the follow-up.
 # ASSUMPTION / UNVERIFIED: AIA-SCORE incidents must be excluded from the playbook automation rule (score never auto-contains).
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+#       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+#   [let W] 2026-12-13 (SPEC "High = sequence"): step signals AIA-01/02/04/06 weigh 20 (Medium), AIA-SEQ 40 (High), AIA-03 (KEY) 40
+#   [query line 20, in let Alerts] web views count as their behaviour (03w -> 03, 08w -> 08; 03a/03b, 04a/04b, 08a/08b likewise); 11o (outbound) keeps its own weight
+#   [query line 28, in let Alerts] review 1: a rule whose confidence varies per alert (AIA-05, AIA-03w: Medium single request / High corroborated)
+#       scores by the confidence token in its title, capped at the catalogue weight
+#   [let TempoBySrc] tempo over exploit-like (signal) requests only, >= 5 of them (tuned 2026-12-12; was every request, >= 10)
+#       2026-12-13 (design decision A): tempo is measured per SOURCE AND per logging server (one source's requests to two
+#       servers never form one cadence); a source key takes its tempo from any one host, a host key from its own sources
+#   [query line 63, final expression] tempo never stacks on AIA-07 alone: AIA-07 already requires agent tempo
 id: 81c92056-abff-5e2c-ad78-908c2dcfe1ed
 name: AIA-SCORE Agent score per source IP and per host (30 min)
 description: |-
@@ -30,12 +43,10 @@ relevantTechniques:
 - T1190
 - T1505
 query: |-
-  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
-  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
-  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
@@ -44,15 +55,13 @@ query: |-
   let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
-  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
-  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   let window = 30m;
-  // 2026-12-13 (SPEC "High = sequence"): step signals AIA-01/02/04/06 weigh 20 (Medium), AIA-SEQ 40 (High), AIA-03 (KEY) 40
   let W = datatable(AIA_ID: string, Weight: int) ["AIA-01", 20, "AIA-02", 20, "AIA-03", 40, "AIA-04", 20, "AIA-05", 40, "AIA-06", 20, "AIA-SEQ", 40, "AIA-07", 20, "AIA-08", 20, "AIA-09", 20, "AIA-10", 5, "AIA-11", 5, "AIA-11o", 20, "AIA-12", 20];
   let Alerts = SecurityAlert
       | where TimeGenerated > ago(window)
       | extend AIA_Raw = extract(@"^(AIA-\d\d[a-z]?|AIA-SEQ)\b", 1, AlertName)
-      // web views count as their behaviour (03w -> 03, 08w -> 08; 03a/03b, 04a/04b, 08a/08b likewise); 11o (outbound) keeps its own weight
       | extend AIA_ID = iff(AIA_Raw in ("AIA-11o", "AIA-SEQ"), AIA_Raw, substring(AIA_Raw, 0, 6))
       | where isnotempty(AIA_ID)
       | mv-expand E = todynamic(Entities)
@@ -61,8 +70,6 @@ query: |-
       | extend KeyType = iff(EType == "ip", "SourceIP", "Host"),
                Key = iff(EType == "ip", tostring(E.Address), tolower(coalesce(tostring(E.HostName), tostring(split(tostring(E.FQDN), ".")[0]))))
       | where isnotempty(Key)
-      // review 1: a rule whose confidence varies per alert (AIA-05, AIA-03w: Medium single request / High corroborated)
-      // scores by the confidence token in its title, capped at the catalogue weight
       | extend TitleW = case(AlertName contains "][High][", 40, AlertName contains "][Medium][", 20, AlertName contains "][Low][", 5, 0)
       | distinct KeyType, Key, AIA_ID, TitleW;
   let Iis = W3CIISLog
@@ -70,9 +77,6 @@ query: |-
       | extend Sig = strcat(csUriStem, "?", csUriQuery) matches regex @"(?i)(\.\.(/|\\|%2f|%5c)|%2e%2e|/web\.config|/\.env\b|/\.git/|/(manager/html|jmx-console|actuator|phpmyadmin|telerik\.web\.ui\.webresource\.axd|_vti_bin|cgi-bin)\b|/(attach|upload|files?|media|temp|tmp|uploads)[^/]*/[^/]+\.(aspx|ashx|asmx|asp|php[0-9]?|jsp|jspx)$|winsxs|aspnet_webadmin|end\+sub|sub\+new|__ctrl|#if\+p=|httpcontext|wscript\.shell|^/v1/(models|chat/completions)|^/api/(chat|generate|tags))"
       | extend Agent = Sig and csUserAgent matches regex @"(?i)(nemesiis|python-httpx|aiohttp|python-requests|python-urllib|go-http-client|okhttp|node-fetch|axios/|undici|libwww-perl|curl/|wget/|nuclei|sqlmap|ffuf|gobuster|feroxbuster|norma/|^mozilla/5\.0$)"
       | project TimeGenerated, cIP, HostKey = tolower(tostring(split(Computer, ".")[0])), Agent, Sig;
-  // tempo over exploit-like (signal) requests only, >= 5 of them (tuned 2026-12-12; was every request, >= 10)
-  // 2026-12-13 (design decision A): tempo is measured per SOURCE AND per logging server (one source's requests to two
-  // servers never form one cadence); a source key takes its tempo from any one host, a host key from its own sources
   let TempoBySrc = Iis
       | where Sig
       | summarize N = count(), Times = make_list(TimeGenerated, 5000), AgentUA = max(toint(Agent)) by cIP, HostKey
@@ -101,7 +105,6 @@ query: |-
   | extend TIPaired = TIW > 0 and HasHigh
   | extend Base = iff(TIPaired, Base + max_of(40 - TIW, 0), Base)
   | join kind=leftouter Boost on KeyType, Key
-  // tempo never stacks on AIA-07 alone: AIA-07 already requires agent tempo
   | extend Tempo = coalesce(Tempo, false) and not(array_length(IDs) == 1 and tostring(IDs[0]) == "AIA-07"), AgentUA = coalesce(AgentUA, false)
   | extend Score = Base + iff(Tempo, 15, 0) + iff(AgentUA, 5, 0)
   | where Score >= 30

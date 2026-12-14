@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""gen_sentinel_import.py - Microsoft Sentinel ARM import files for the AIA analytics rules and saved functions.
+
+Usage (standard-library Python; always run with `python3 -I`):
+    python3 -I gen_sentinel_import.py [--rules DIR] [--functions DIR] [--out DIR]
+                                      [--pilot] [--filter 'KQL'] [--fresh-ids] [--enabled]
+    python3 -I gen_sentinel_import.py --check        # regenerate in memory, compare with the shipped files (exit 1 = drift)
+
+Defaults: --rules ../rules, --functions ../functions, --out this folder (writes rules/<rule>.json and
+functions/<function>.json + functions/AIA_all_functions.json).
+
+Rules: one ARM template per rule for Sentinel -> Analytics -> Import (schema 2019-04-01, parameter `workspace`, resource
+Microsoft.OperationalInsights/workspaces/providers/alertRules, apiVersion 2023-02-01-preview, kind NRT or Scheduled from
+the YAML). The rule id/name is the YAML `id` (FIXED IDs: re-importing updates the same rule); --fresh-ids gives new random
+ids. Every rule is written **enabled: false** unless --enabled. Whole-line `//` comments are stripped from the query (the
+rest is copied verbatim); a rule whose query is still over 10,000 characters is skipped and reported (exit 1), never
+truncated.
+    --pilot    incident alert grouping off (one incident per alert), the pilot setting.
+    --filter   one KQL line appended as the final query line, e.g. '| where DeviceName in~ ("web01.example.org")'.
+Functions: one ARM template per saved function (Microsoft.OperationalInsights/workspaces/savedSearches, apiVersion
+2020-08-01: functionAlias, category, displayName, query, functionParameters) plus one template holding all of them.
+Deploy the functions FIRST (Azure portal "Deploy a custom template", or `az deployment group create`), then import the
+rules. No organisation data is read or written: the workspace is chosen at import / deployment time.
+
+YAML is read with the test lab's standard-library loader (testlab/miniyaml.py, found by walking up from this file);
+PyYAML is used only if miniyaml is not found. `--selftest` additionally cross-checks miniyaml against PyYAML when both exist.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIMIT = 10000
+OPS = {"gt": "GreaterThan", "lt": "LessThan", "eq": "Equal", "ne": "NotEqual"}
+SCHEMA = "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#"
+RULE_API = "2023-02-01-preview"
+FUNC_API = "2020-08-01"
+GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+ALL_FUNCTIONS = "AIA_all_functions.json"
+# copied verbatim from the YAML when present (ARM alertRules property names)
+COPY_KEYS = ("entityMappings", "customDetails", "alertDetailsOverride", "eventGroupingSettings")
+DEFAULT_SUPPRESSION = ("PT5H", False)     # Sentinel's own defaults (5 h, suppression off); both are required properties
+
+
+def _find_miniyaml():
+    d = HERE
+    for _ in range(6):
+        p = os.path.join(d, "testlab", "miniyaml.py")
+        if os.path.isfile(p):
+            return p
+        d = os.path.dirname(d)
+    return None
+
+
+def _loader():
+    p = _find_miniyaml()
+    if p:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("aia_miniyaml", p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.loads, "miniyaml (%s)" % os.path.relpath(p, HERE)
+    try:
+        import yaml
+    except ImportError:
+        sys.exit("error: neither testlab/miniyaml.py (repository layout) nor PyYAML found")
+    return yaml.safe_load, "PyYAML"
+
+
+def iso(d):
+    """Sentinel YAML duration (5m, 2h, 1d) -> ISO-8601 (PT5M, PT2H, P1D)."""
+    m = re.fullmatch(r"(\d+)([mhd])", str(d).strip())
+    if not m:
+        raise ValueError("unrecognised duration %r" % (d,))
+    n, u = m.groups()
+    return "P%sD" % n if u == "d" else "PT%s%s" % (n, u.upper())
+
+
+def strip_comment_lines(q):
+    """Drop whole-line // comments; every other line (blank lines included) is kept verbatim (KQL string literals
+    cannot span lines, so a line starting with // is always a comment). Trailing comments are kept."""
+    out = []
+    for line in q.split("\n"):
+        if line.strip().startswith("//"):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _workspace_id(kind_path, name):
+    return "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), " \
+           "'Microsoft.SecurityInsights'),'/%s/%s')]" % (kind_path, name)
+
+
+def build_rule(y, pilot=False, filt=None, fresh_ids=False, enabled=False):
+    """(template, query length) or (None, length) when the query is over LIMIT."""
+    q = strip_comment_lines(y["query"]).rstrip("\n")
+    if filt:
+        q += "\n" + filt.strip()
+    if len(q) > LIMIT:
+        return None, len(q)
+    rid = str(y["id"])
+    if not GUID.match(rid):
+        raise ValueError("%s: rule id is not a GUID" % y.get("name"))
+    if fresh_ids:
+        rid = str(uuid.uuid4())
+    kind = y.get("kind", "Scheduled")
+    if kind not in ("Scheduled", "NRT"):
+        raise ValueError("%s: unsupported kind %r" % (y.get("name"), kind))
+    sup_d = y.get("suppressionDuration")
+    p = {"displayName": y["name"], "description": y.get("description", ""), "severity": y["severity"],
+         "enabled": bool(enabled), "query": q,
+         "suppressionDuration": iso(sup_d) if sup_d else DEFAULT_SUPPRESSION[0],
+         "suppressionEnabled": bool(y.get("suppressionEnabled", DEFAULT_SUPPRESSION[1])),
+         "tactics": list(y.get("tactics") or []), "techniques": list(y.get("relevantTechniques") or [])}
+    bad_t = [t for t in p["techniques"] if not re.fullmatch(r"T\d{4}", str(t))]
+    if bad_t:     # apiVersion 2023-02-01-preview takes parent techniques only (no sub-technique field)
+        raise ValueError("%s: techniques must be parent IDs (Txxxx): %s" % (y["name"], bad_t))
+    if kind == "Scheduled":
+        p["queryFrequency"] = iso(y["queryFrequency"])
+        p["queryPeriod"] = iso(y["queryPeriod"])
+        p["triggerOperator"] = OPS[str(y.get("triggerOperator", "gt"))]
+        p["triggerThreshold"] = int(y.get("triggerThreshold", 0))
+    for k in COPY_KEYS:
+        if y.get(k):
+            p[k] = json.loads(json.dumps(y[k]))
+    ic = json.loads(json.dumps(y.get("incidentConfiguration") or {"createIncident": True}))
+    g = ic.get("groupingConfiguration")
+    if g and g.get("lookbackDuration"):
+        g["lookbackDuration"] = iso(g["lookbackDuration"])
+    if pilot:
+        ic["groupingConfiguration"] = {"enabled": False, "reopenClosedIncident": False, "lookbackDuration": "PT5H",
+                                       "matchingMethod": "AllEntities", "groupByEntities": [], "groupByAlertDetails": [],
+                                       "groupByCustomDetails": []}
+    p["incidentConfiguration"] = ic
+    t = {"$schema": SCHEMA, "contentVersion": "1.0.0.0", "parameters": {"workspace": {"type": "String"}},
+         "resources": [{"id": _workspace_id("alertRules", rid),
+                        "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/%s')]" % rid,
+                        "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+                        "kind": kind, "apiVersion": RULE_API, "properties": p}]}
+    return t, len(q)
+
+
+def function_resource(y):
+    alias = y["functionAlias"]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(alias)):
+        raise ValueError("bad functionAlias %r" % (alias,))
+    q = strip_comment_lines(y["query"]).rstrip("\n")
+    props = {"category": y.get("category") or "AIA", "displayName": y.get("displayName") or alias, "query": q,
+             "functionAlias": alias, "version": 2}
+    if str(y.get("functionParameters") or "").strip():
+        props["functionParameters"] = str(y["functionParameters"]).strip()
+    return {"type": "Microsoft.OperationalInsights/workspaces/savedSearches", "apiVersion": FUNC_API,
+            "name": "[concat(parameters('workspace'), '/%s')]" % alias, "properties": props}, len(q)
+
+
+def function_template(resources):
+    return {"$schema": SCHEMA, "contentVersion": "1.0.0.0", "parameters": {"workspace": {"type": "String"}},
+            "resources": resources}
+
+
+def dump(t):
+    return json.dumps(t, indent=2, ensure_ascii=True) + "\n"
+
+
+def generate(rules_dir, funcs_dir, load, pilot=False, filt=None, fresh_ids=False, enabled=False):
+    """({relative output path: text}, [messages], skipped count)."""
+    files, msgs, skipped = {}, [], 0
+    for fn in sorted(os.listdir(rules_dir)):
+        if not fn.endswith(".yaml"):
+            continue
+        y = load(open(os.path.join(rules_dir, fn), encoding="utf-8").read())
+        t, n = build_rule(y, pilot, filt, fresh_ids, enabled)
+        stem = fn[:-5]
+        if t is None:
+            msgs.append("SKIP  %s: query %d chars > %d after stripping comment lines (needs a split)" % (stem, n, LIMIT))
+            skipped += 1
+            continue
+        files["rules/%s.json" % stem] = dump(t)
+        msgs.append("OK    rules/%s.json: %s, query %d chars" % (stem, y.get("kind", "Scheduled"), n))
+    allres = []
+    for fn in sorted(os.listdir(funcs_dir)):
+        if not fn.endswith(".yaml"):
+            continue
+        y = load(open(os.path.join(funcs_dir, fn), encoding="utf-8").read())
+        r, n = function_resource(y)
+        if n > LIMIT:
+            msgs.append("SKIP  function %s: body %d chars > %d" % (y["functionAlias"], n, LIMIT))
+            skipped += 1
+            continue
+        allres.append(r)
+        files["functions/%s.json" % y["functionAlias"]] = dump(function_template([r]))
+        msgs.append("OK    functions/%s.json: body %d chars" % (y["functionAlias"], n))
+    if allres:      # one template: a function deploys after every function its body calls (dependsOn)
+        aliases = {r["properties"]["functionAlias"] for r in allres}
+        dep = []
+        for r in allres:
+            r = json.loads(json.dumps(r))
+            calls = sorted(a for a in aliases if a != r["properties"]["functionAlias"] and
+                           re.search(r"\b%s\b" % re.escape(a), r["properties"]["query"]))
+            if calls:
+                r["dependsOn"] = ["[resourceId('Microsoft.OperationalInsights/workspaces/savedSearches', "
+                                  "parameters('workspace'), '%s')]" % a for a in calls]
+            dep.append(r)
+        files["functions/" + ALL_FUNCTIONS] = dump(function_template(dep))
+    return files, msgs, skipped
+
+
+def selftest(rules_dir, funcs_dir, load, files):
+    """Round-trip and limit checks on generated files. Returns problems."""
+    probs = []
+    try:
+        import yaml as _pyyaml
+    except ImportError:
+        _pyyaml = None
+    yamls = {}
+    for d, kind in ((rules_dir, "rules"), (funcs_dir, "functions")):
+        for fn in sorted(os.listdir(d)):
+            if fn.endswith(".yaml"):
+                text = open(os.path.join(d, fn), encoding="utf-8").read()
+                y = load(text)
+                if _pyyaml is not None and _pyyaml.safe_load(text) != y:
+                    probs.append("%s/%s: miniyaml and PyYAML disagree" % (kind, fn))
+                yamls[(kind, fn[:-5])] = y
+    for rel, text in sorted(files.items()):
+        t = json.loads(text)
+        for r in t["resources"]:
+            q = r["properties"]["query"]
+            if len(q) > LIMIT:
+                probs.append("%s: query %d > %d" % (rel, len(q), LIMIT))
+        if rel.startswith("rules/"):
+            y = yamls[("rules", rel[6:-5])]
+            want = strip_comment_lines(y["query"]).rstrip("\n")
+            p = t["resources"][0]["properties"]
+            if p["query"] != want:
+                probs.append("%s: query does not round-trip to the YAML query minus comment lines" % rel)
+            if t["resources"][0]["kind"] != y.get("kind", "Scheduled"):
+                probs.append("%s: kind differs from the YAML" % rel)
+            if str(y["id"]) not in t["resources"][0]["name"]:
+                probs.append("%s: name does not carry the YAML id" % rel)
+    return probs
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--rules", default=os.path.join(HERE, "..", "rules"))
+    ap.add_argument("--functions", default=os.path.join(HERE, "..", "functions"))
+    ap.add_argument("--out", default=HERE)
+    ap.add_argument("--pilot", action="store_true", help="incident alert grouping off (one incident per alert)")
+    ap.add_argument("--filter", help="KQL line appended as the final query line (pilot scoping)")
+    ap.add_argument("--fresh-ids", action="store_true", help="new random rule ids (never updates an existing rule)")
+    ap.add_argument("--enabled", action="store_true", help="write rules enabled (default: enabled = false)")
+    ap.add_argument("--check", action="store_true", help="compare the shipped files in --out with a fresh generation")
+    ap.add_argument("--selftest", action="store_true", help="round-trip / limit / loader cross-checks")
+    a = ap.parse_args(argv)
+    load, how = _loader()
+    if a.check and (a.pilot or a.filter or a.fresh_ids or a.enabled):
+        print("error: --check compares the shipped (default) files; no other options", file=sys.stderr)
+        return 2
+    files, msgs, skipped = generate(a.rules, a.functions, load, a.pilot, a.filter, a.fresh_ids, a.enabled)
+    if a.check or a.selftest:
+        probs = selftest(a.rules, a.functions, load, files)
+        if a.check:
+            shipped = set()
+            for sub in ("rules", "functions"):
+                d = os.path.join(a.out, sub)
+                for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                    if fn.endswith(".json"):
+                        shipped.add("%s/%s" % (sub, fn))
+            for rel in sorted(shipped | set(files)):
+                if rel not in files:
+                    probs.append("%s: shipped but not generated (stale)" % rel)
+                elif rel not in shipped:
+                    probs.append("%s: generated but not shipped" % rel)
+                elif open(os.path.join(a.out, rel), encoding="utf-8", newline="").read() != files[rel]:
+                    probs.append("%s: shipped file differs from a fresh generation (re-run the generator)" % rel)
+        print("loader: %s; %d file(s) generated in memory, %d skipped" % (how, len(files), skipped))
+        for p in probs:
+            print("PROBLEM " + p)
+        print("%s: %s" % ("check" if a.check else "selftest", "OK" if not probs and not skipped else "FAIL"))
+        return 1 if probs or skipped else 0
+    for rel, text in sorted(files.items()):
+        path = os.path.join(a.out, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    for m in msgs:
+        print(m)
+    print("loader: %s; %d file(s) written to %s, %d skipped" % (how, len(files), a.out, skipped))
+    return 1 if skipped else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

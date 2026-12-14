@@ -1,0 +1,97 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/f4168961-31fe-5d2b-b1fb-cded124de691')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/f4168961-31fe-5d2b-b1fb-cded124de691')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "NRT",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-04 certutil/base64 decode or echo into a script page",
+        "description": "2026-12-13 (SPEC \"High = sequence\"): a MEDIUM WRITE / DECODE step signal. One step alone never contains a host; AIA-SEQ (>= 3 distinct steps on the host in a sliding 60 min) or AIA-03 (KEY) is the High. Medium response: notify (class A / X page), no isolation, no automated kill / quarantine (ASR / AV stay the T0 prevention).\nA web worker (or the worker's child) running certutil -decode, a base64 decode, or an echo / Set-Content into an .aspx/.php/.jsp-type file in a web root: the certutil-base64-to-.aspx drop from public NemesIIS reporting. review 2 (2026-12-12): the certutil branch used to accept any parent, so an administrator's deployment ('certutil -decode C:\\deploy\\x.b64 C:\\inetpub\\wwwroot\\app\\page.aspx') was High; every branch now needs worker lineage and a web-root destination, and approved deployment tools (__AIA_DEPLOY_TOOL_n__) and staging folders (__AIA_EXCLUDE_DEPLOY_FOLDER_n__) are excluded.\nreview 6: the script page must be the parsed output destination of the decode / write (certutil -decode output argument, a > / >> redirection target, Set-Content / Out-File / Add-Content -Path, the first argument of File.WriteAllBytes / WriteAllText / AppendAllText). A worker running 'cmd /c echo C:\\inetpub\\wwwroot\\status.aspx' or decoding from a page into a temp file used to be High and could reach isolation; a write the parser cannot see still fires AIA-04a from the file-create event.\nDerived from: ARTEX H4 (certutil under worker), Talos/Acronis certutil->.aspx pattern.",
+        "severity": "Medium",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nDeviceProcessEvents\n| where ((InitiatingProcessFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessFileName startswith \"php-fpm\" or (InitiatingProcessFileName in~ (\"java.exe\", \"javaw.exe\", \"java\") and InitiatingProcessCommandLine has_any (\"catalina\", \"tomcat\", \"jboss\", \"wildfly\", \"weblogic\", \"websphere\"))) or (InitiatingProcessParentFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessParentFileName startswith \"php-fpm\"))\n| where (FileName =~ \"certutil.exe\" and ProcessCommandLine matches regex @\"(?i)[-/]decode(hex)?\\b.*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\b\")\n    or ProcessCommandLine matches regex @\"(?i)(frombase64string|base64\\s+(-d|--decode)|[-/]decode).*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\b\"\n    or ProcessCommandLine matches regex @\"(?i)\\b(echo|set-content|out-file|add-content|writeallbytes|writealltext)\\b.*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\\b\"\n| where ProcessCommandLine matches regex @\"(?i)^(([^\"\"'^]|\\^.|\"\"[^\"\"]*\"\"|'[^']*')*|[^\"\"']*\\s[-/](c|command)\\s+\"\"([^\"\"']|'[^']*')*)([-/]decode(hex)?\\s+(-f\\s+)?(\"\"[^\"\"]*\"\"|'[^']*'|[^\\s\"\"']+)\\s+|>{1,2}\\s*|\\b(set-content|out-file|add-content)\\s+(-(path|filepath|literalpath)\\s+)?|\\b(set-content|out-file|add-content)\\b([^|;&\"\"']|\"\"[^\"\"]*\"\"|'[^']*')*\\s-(path|filepath|literalpath)\\s+|\\b(writeallbytes|writealltext|appendalltext)\\s*\\(\\s*)(\"\"[^\"\"]*(\\\\inetpub\\\\|\\\\wwwroot\\\\|\\\\htdocs\\\\|\\\\webapps\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\"\"]*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)\"\"|'[^']*(\\\\inetpub\\\\|\\\\wwwroot\\\\|\\\\htdocs\\\\|\\\\webapps\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\\s\"\"'<>|&;]*(\\\\inetpub\\\\|\\\\wwwroot\\\\|\\\\htdocs\\\\|\\\\webapps\\\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\\s\"\"'<>|&;]*\\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\\s\"\"');&|,]|$)\"\n| where InitiatingProcessFileName !in~ (\"__AIA_DEPLOY_TOOL_1__\", \"__AIA_DEPLOY_TOOL_2__\") and not(ProcessCommandLine has_any (\"__AIA_EXCLUDE_DEPLOY_FOLDER_1__\", \"__AIA_EXCLUDE_DEPLOY_FOLDER_2__\"))\n| extend HostKey = tolower(tostring(split(DeviceName, \".\")[0]))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend AllClasses = coalesce(HostClasses, dynamic([]))\n| extend AssetClass = case(array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = Owner\n| extend AIA_ID = \"AIA-04\", Step = iff(tolower(ProcessCommandLine) matches regex @\"certutil|[-/]decode(hex)?\\b|frombase64string|base64\\s+(-d|--decode)\", \"DECODE\", \"WRITE\"), Confidence = \"Medium\", AgentScore = tostring(20), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"decode or write into a script page\", \" on \", HostKey)\n| project TimeGenerated, HostKey, DeviceName, DeviceId, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine,\n          AIA_ID, Step, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Persistence",
+          "DefenseEvasion"
+        ],
+        "techniques": [
+          "T1505",
+          "T1140"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "AccountName"
+              }
+            ]
+          },
+          {
+            "entityType": "Process",
+            "fieldMappings": [
+              {
+                "identifier": "CommandLine",
+                "columnName": "ProcessCommandLine"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AIA_ID": "AIA_ID",
+          "Step": "Step",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-04 certutil/base64 decode or echo into a script page. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

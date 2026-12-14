@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/savedSearches",
+      "apiVersion": "2020-08-01",
+      "name": "[concat(parameters('workspace'), '/AIA_SEQ_ImpairHost')]",
+      "properties": {
+        "category": "AIA",
+        "displayName": "AIA_SEQ_ImpairHost",
+        "query": "let IdentityMap = AIA_IdentityMap(26h);\nlet ProcSteps = AIA_SEQ_ProcSteps;\nlet Lookback = 105m;\nlet Unsigned = DeviceFileCertificateInfo\n    | where TimeGenerated > ago(26h)\n    | summarize Signed = max(toint(IsSigned)) by SHA1\n    | where Signed == 0;\nlet ImpairHost = union isfuzzy=true\n    (DeviceProcessEvents\n        | where TimeGenerated > ago(Lookback)\n        | where ProcessCommandLine matches regex @\"(?i)(set-mppreference\\b.*-disable|add-mppreference\\b.*-exclusion|disablerealtimemonitoring|disableantispyware|\\bsc(\\.exe)?\\s+(stop|delete|config)\\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\\.exe)?\\s+unload|net\\s+stop\\s+(windefend|sense)|uninstall-windowsfeature\\b.*defender|mpcmdrun(\\.exe)?\\b.*-removedefinitions)\" or FileName matches regex @\"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\\\/]*\\.(exe|dll|sys)$\"\n        | join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId\n        | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = \"tamper-command-or-edr-killer\", Detail = ProcessCommandLine, FileName, FolderPath, SHA256),\n    (DeviceEvents\n        | where TimeGenerated > ago(Lookback)\n        | where ActionType == \"DriverLoad\"\n        | where FolderPath matches regex @\"(?i)(\\\\windows\\\\temp\\\\|\\\\appdata\\\\local\\\\temp\\\\|\\\\programdata\\\\|\\\\users\\\\public\\\\|/tmp/|/var/tmp/|/dev/shm/)\" or FileName matches regex @\"(?i)^(rtcore64|gmer64|aswarpot|zam64|zamguard64|iqvw64e|dbutil_2_3|truesight|wsftprm|procexp152|kprocesshacker|viragt64|mhyprot2)\\.sys$\" or FileName matches regex @\"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\\\/]*\\.(exe|dll|sys)$\"\n        | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = \"driver-load\", Detail = strcat(FolderPath, \" \", FileName), FileName, FolderPath, SHA256),\n    (DeviceEvents\n        | where TimeGenerated > ago(Lookback)\n        | where ActionType == \"ServiceInstalled\"\n        | where (FolderPath matches regex @\"(?i)(\\\\windows\\\\temp\\\\|\\\\appdata\\\\local\\\\temp\\\\|\\\\programdata\\\\|\\\\users\\\\public\\\\|/tmp/|/var/tmp/|/dev/shm/)\" and SHA1 in ((Unsigned | project SHA1))) or tostring(parse_json(AdditionalFields).ServiceName) matches regex @\"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\\\/]*\\.(exe|dll|sys)$\"\n        | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = \"unsigned-service-from-temp-or-programdata-or-edr-killer\", Detail = strcat(FolderPath, \" \", FileName, \" \", AdditionalFields), FileName, FolderPath, SHA256),\n    (DeviceEvents\n        | where TimeGenerated > ago(Lookback)\n        | where ActionType in (\"TamperingAttempt\", \"AntivirusDetection\")\n        | where ActionType == \"TamperingAttempt\" or tostring(parse_json(AdditionalFields).ThreatName) matches regex @\"(?i)(edrkill|killav|terminator|backstab|aukill|blackout|sandblast|poortry)\"\n        | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = ActionType, Detail = tostring(AdditionalFields), FileName, FolderPath, SHA256)\n    | extend Name = tolower(DeviceName)\n    | lookup kind=leftouter IdentityMap on $left.Name == $right.Short\n    | extend HostKey = iff(Name contains \".\", Name, iff(isnotempty(Resolved), Resolved, strcat(\"edr:\", Name))), Ing = ingestion_time();\nImpairHost",
+        "functionAlias": "AIA_SEQ_ImpairHost",
+        "version": 2
+      }
+    }
+  ]
+}

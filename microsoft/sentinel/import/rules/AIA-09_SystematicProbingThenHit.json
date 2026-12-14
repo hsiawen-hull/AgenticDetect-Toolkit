@@ -1,0 +1,105 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/898a4143-e8ea-508e-bb54-1f03cf0648b8')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/898a4143-e8ea-508e-bb54-1f03cf0648b8')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-09 Systematic probing followed by a 200 on an exploit-like path",
+        "description": "review 3 (2026-12-12): the follow-up 200 must come after the sweep COMPLETES (the 50th distinct path of the qualifying 5-min window), not after its first 4xx (one 404, a 200, then 49 more 404s used to qualify). Block eligibility (BlockOK / AttackerIP) defaults to false (one public unicast client, not proxy / own / allowlisted, single-class target).\nreview 2 (2026-12-12): the qualifying 200 must FOLLOW the sweep (later than the sweep's first 4xx); a client that opened a real page and then scanned missing paths used to qualify with that earlier 200.\nOne source requests >=50 distinct paths in a 5-minute window with >=80% 4xx and low-variance gaps (stdev <= max(median, 1 s)), then gets a 200 on an exploit-like path (traversal, config/.env/.git, admin consoles, script in an upload folder) within 30 min.\nTuned 2026-12-12: the follow-up 200 stays required, but a 200 on the site root / default page no longer counts (it answers 200 to any query string, so \"/?x=../..\" proves nothing). Good follow-ups: script in an upload folder, backup/config/archive file, .git/.env, exec-shaped request, or an exploit shape on a path other than the root. Gap variation is measured within bursts (gaps > 20 s are left out), so one pause cannot hide a steady sweep (same fix as the analyzer).\nDerived from: new (SPEC thresholds); exploit-like 200 list extends ARTEX H2.",
+        "severity": "Medium",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet NonPublic = dynamic([\"0.0.0.0/8\", \"10.0.0.0/8\", \"100.64.0.0/10\", \"127.0.0.0/8\", \"169.254.0.0/16\", \"172.16.0.0/12\", \"192.0.0.0/24\", \"192.0.2.0/24\", \"192.168.0.0/16\", \"198.18.0.0/15\", \"198.51.100.0/24\", \"203.0.113.0/24\", \"224.0.0.0/3\"]);\nlet InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"Proxy\", \"OwnNet\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));\nlet lookback = 40m;\nlet Web = W3CIISLog\n    | where TimeGenerated > ago(lookback)\n    | project TimeGenerated, SrcIP = cIP, TargetHost = Computer, TargetIP = sIP, csUriStem, csUriQuery, scStatus, csUserAgent;\nlet Ends = Web\n    | distinct SrcIP, TargetHost, TimeGenerated\n    | join kind=inner (Web | project SrcIP, TargetHost, T2 = TimeGenerated, Stem2 = csUriStem, Status2 = scStatus, TIP2 = TargetIP) on SrcIP, TargetHost\n    | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)\n    | summarize Paths = dcount(Stem2), N = count(), N4xx = countif(Status2 between (400 .. 499)), Times = make_list(T2, 5000),\n                WStart = min(T2), F4xx = minif(T2, Status2 between (400 .. 499)), TargetIP = take_any(TIP2),\n                TargetIPStr = strcat_array(make_set(TIP2, 21), \" \") by SrcIP, TargetHost, Done = TimeGenerated\n    | where Paths >= 50 and todouble(N4xx) / N >= 0.8\n    | mv-apply t = Times to typeof(datetime) on (\n        order by t asc\n        | extend Gap = datetime_diff('millisecond', t, prev(t)) / 1000.0\n        | where isnotnull(Gap) and Gap <= 20.0\n        | summarize MedianGapS = percentile(Gap, 50), GapStdevS = stdev(Gap))\n    | where GapStdevS <= max_of(MedianGapS, 1.0);\nlet Probing = Ends\n    | summarize arg_min(Done, *) by SrcIP, TargetHost\n    | extend WEnd = Done, TIPSets = 1;\nlet Hits = Web\n    | where scStatus == 200\n    | extend Req = strcat(csUriStem, \"?\", csUriQuery)\n    | extend Strong = csUriStem matches regex @\"(?i)/(attach|upload|files?|media|temp|tmp|uploads)[^/]*/[^/]+\\.(aspx|ashx|asmx|asp|php[0-9]?|jsp|jspx)$|\\.(bak|old|orig|config|sql|zip|7z|rar|inc|asa|mdb|hiv|pfx|key|env)$|/\\.git/|/\\.env\\b\"\n                   or Req matches regex @\"(?i)WScript\\.Shell|Process\\.Start|\\.Exec\\(|cmd(\\.exe)?(\\s|\\+|%20)*/c|powershell|MachineKey|ConnectionStrings\",\n             Shaped = Req matches regex @\"(?i)(\\.\\.(/|\\\\|%2f|%5c)|%2e%2e|/web\\.config|/(manager/html|jmx-console|actuator|phpmyadmin|telerik\\.web\\.ui\\.webresource\\.axd|_vti_bin|cgi-bin)\\b|winsxs|aspnet_webadmin)\",\n             IsRoot = csUriStem in (\"/\", \"-\") or csUriStem matches regex @\"(?i)^/(default|index|home)\\.(aspx|asp|html?|php)$\"\n    | where not(IsRoot) and (Strong or Shaped)\n    | project HitTime = TimeGenerated, SrcIP, TargetHost, HitUrl = strcat(csUriStem, \"?\", csUriQuery);\nProbing\n| join kind=inner Hits on SrcIP, TargetHost\n| where HitTime > Done and HitTime <= WEnd + 30m\n| summarize TimeGenerated = min(HitTime), HitUrls = make_set(HitUrl, 10), SampleUrl = take_any(HitUrl), WStart = min(WStart), Paths = max(Paths),\n            N = max(N), N4xx = max(N4xx), MedianGapS = min(MedianGapS), TargetIP = take_any(TargetIP), TargetIPStr = strcat_array(make_set(TargetIPStr, 21), \" \"), TIPSets = max(TIPSets), TIPSets2 = count_distinct(TargetIPStr) by SrcIP, TargetHost\n| extend Pct4xx = round(100.0 * N4xx / N, 1)\n| extend HostKey = tolower(tostring(split(TargetHost, \".\")[0]))\n| where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))\n| where HostKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on HostKey\n| extend TargetIPs = set_difference(split(TargetIPStr, \" \"), dynamic([\"\"]))\n| extend TargetIPsTruncated = array_length(TargetIPs) > 20 or TIPSets > 21 or TIPSets2 > 21\n| extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), \" \")\n| extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic([\"-\"]), TargetIPs)\n| mv-apply TIP = TargetIPs to typeof(string) on (\n    lookup kind=leftouter ClassByIP on $left.TIP == $right.IPKey\n    | summarize IPClassStr = strcat_array(make_set(strcat_array(coalesce(IPClasses, dynamic([])), \"+\")), \"+\"), IPOwner = take_any(IPOwner))\n| extend IPClasses = set_union(extract_all(@\"([A-E])\", IPClassStr), dynamic([])),\n         Unresolved = isempty(HostKey) and tostring(TargetIPs[0]) == \"-\" and array_length(TargetIPs) == 1\n| extend AllClasses = set_union(coalesce(HostClasses, dynamic([])), coalesce(IPClasses, dynamic([])))\n| extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = coalesce(Owner, IPOwner)\n| extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @\"^\\d{1,3}(\\.\\d{1,3}){3}$\" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))\n                   and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != \"X\"\n| extend AttackerIP = iff(BlockOK, SrcIP, \"\")\n| extend SupportTime = TimeGenerated\n| extend AIA_ID = \"AIA-09\", Confidence = \"Medium\", AgentScore = tostring(20), AIA_Mode = Mode\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"systematic probing then 200 on an exploit-like path\", \" on \", iff(isnotempty(TargetHost), TargetHost, TargetIP))\n| project TimeGenerated, WStart, HostKey, TargetHost, TargetIP, TargetIPStr, SrcIP, Paths, N, Pct4xx, MedianGapS, HitUrls, SampleUrl,\n          BlockOK, SupportTime, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Reconnaissance",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1595",
+          "T1190"
+        ],
+        "queryFrequency": "PT10M",
+        "queryPeriod": "PT40M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIP"
+              }
+            ]
+          },
+          {
+            "entityType": "URL",
+            "fieldMappings": [
+              {
+                "identifier": "Url",
+                "columnName": "SampleUrl"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "TargetIPs": "TargetIPStr",
+          "AttackerIP": "AttackerIP",
+          "BlockOK": "BlockOK",
+          "SupportTime": "SupportTime",
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner",
+          "MedianGapS": "MedianGapS"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-09 Systematic probing followed by a 200 on an exploit-like path. Asset class {{AssetClass}}, confidence {{Confidence}}, rollout mode {{AIA_Mode}}. See the AIA_ID / AgentScore custom details and the rule description.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT30M",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

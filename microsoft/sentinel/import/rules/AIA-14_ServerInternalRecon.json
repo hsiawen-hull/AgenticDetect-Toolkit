@@ -1,0 +1,86 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspace": {
+      "type": "String"
+    }
+  },
+  "resources": [
+    {
+      "id": "[concat(resourceId('Microsoft.OperationalInsights/workspaces/providers', parameters('workspace'), 'Microsoft.SecurityInsights'),'/alertRules/3d6c2b8a-1f4e-4b7a-9e2c-6a5d4c3b2a14')]",
+      "name": "[concat(parameters('workspace'),'/Microsoft.SecurityInsights/3d6c2b8a-1f4e-4b7a-9e2c-6a5d4c3b2a14')]",
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "kind": "Scheduled",
+      "apiVersion": "2023-02-01-preview",
+      "properties": {
+        "displayName": "AIA-14 Server conducts internal network / identity reconnaissance (NETRECON step signal)",
+        "description": "2026-12-13 design addition (SPEC steps table NETRECON): the HOST ITSELF as the source of reconnaissance - (a) AD / domain enumeration commands under the web-worker lineage (net ... /domain, nltest, dsquery, Get-AD*, PowerView, nmap / adfind / sharphound, ping / Test-NetConnection loops, _ldap._tcp lookups); (b) a network burst: >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP, in a SLIDING 5 min per host (DeviceNetworkEvents = EDR evidence; CommonSecurityLog east-west with the server as SourceIP = network-log evidence), or >= 30 distinct LDAP connection events (one key per event, 2026-12-13) from a CHILD of the web worker; (c) authentication spray: >= 10 distinct accounts failing (SecurityEvent 4625 / 4771) in a SLIDING 10 min with the server as the source (auth-log evidence).\nMedium step signal: notify / page only, never an IP block (the source is our own server); the host reaches High only through AIA-SEQ. Excluded: AIA_Allowlist sources and AIA_AssetClass Role scanner / management / dc.\n2026-12-13 (10,000-character rule limit): this query calls saved workspace functions - deploy them FIRST from ../functions/ (AIA_IdentityMap, AIA_NetRecon); see ../README.md \"Saved functions\". The identity map reads DeviceInfo over 2h = this rule's queryPeriod (a scheduled rule sees nothing older); hosts whose full name is in AIA_AssetClass always resolve.",
+        "severity": "Medium",
+        "enabled": false,
+        "query": "let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ \"Mode\" | project tostring(column_ifexists(\"Value\", \"\")));\nlet Mode = iff(AIA_ModeRaw in (\"Audit\", \"ContainLight\", \"Full\"), AIA_ModeRaw, \"Audit\");\nlet AIA_Class = _GetWatchlist('AIA_AssetClass')\n    | extend Class = toupper(tostring(column_ifexists(\"Class\", \"\"))), Owner = tostring(column_ifexists(\"Owner\", \"\")), HostKey = tolower(tostring(split(tostring(column_ifexists(\"Host\", \"\")), \".\")[0])), IPKey = tostring(column_ifexists(\"IP\", \"\"));\nlet ClassRows = AIA_Class | where Class in (\"A\", \"B\", \"C\", \"D\", \"E\");\nlet HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;\nlet ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner) on IPKey | project HostKey, Class, Owner)\n    | summarize HostClasses = make_set(Class), Owner = take_any(Owner) by HostKey;\nlet ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),\n        (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)\n    | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;\nlet AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) in~ (\"IP\", \"CIDR\") | summarize make_list(tostring(column_ifexists(\"Value\", \"\"))));\nlet AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists(\"Type\", \"\")) =~ \"Host\" | project HostKey = tolower(tostring(split(tostring(column_ifexists(\"Value\", \"\")), \".\")[0]));\nlet IdentityMap = AIA_IdentityMap(2h);\nlet NetLookback = 105m;\nlet CmdForm = DeviceProcessEvents\n| where TimeGenerated > ago(NetLookback)\n| where ((InitiatingProcessFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessFileName startswith \"php-fpm\" or (InitiatingProcessFileName in~ (\"java.exe\", \"javaw.exe\", \"java\") and InitiatingProcessCommandLine has_any (\"catalina\", \"tomcat\", \"jboss\", \"wildfly\", \"weblogic\", \"websphere\"))) or (InitiatingProcessParentFileName in~ (\"w3wp.exe\", \"php-cgi.exe\", \"php.exe\", \"httpd.exe\", \"httpd\", \"apache2\", \"nginx\", \"nginx.exe\", \"tomcat.exe\", \"tomcat8.exe\", \"tomcat9.exe\", \"tomcat10.exe\", \"tomcat11.exe\") or InitiatingProcessParentFileName startswith \"php-fpm\"))\n| where FileName !in~ (\"vbc.exe\", \"csc.exe\", \"conhost.exe\", \"cvtres.exe\", \"VBCSCompiler.exe\", \"WerFault.exe\")\n| where not(FileName =~ \"where.exe\" and ProcessCommandLine has \"dotnet\")\n| extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)\n| extend Step = case(Cmd matches regex @\"\\b(powershell|pwsh)(_ise)?(\\.exe)?\\b.*(\\bmachinekeysection\\b.*\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\s*\\(|\\b(getmethod|getfield|getproperty|getmembers?|invokemember)\\s*\\(.*\\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\\b|(\\$[\\w:]+|\\))\\.(validationkey|decryptionkey)\\b|getsection\\(\\s*[\"\"']?(system\\.web/machinekey|connectionstrings)|'system\\.web'\\.machinekey|configurationmanager\\]?(::|\\.)connectionstrings)|(^|[\\\\/]|[&|;(]\\s*|\\s/[ck]\\s+\"\"?)aspnet_regiis(\\.exe)?\"\"?\\s+(.*\\s)?[-/]p(d|df|x)\\b|\\b(findstr|select-string|sls|grep)\\b.*\\b(machinekey|validationkey|decryptionkey|connectionstrings?)\\b.*(\\b(web|machine)|\\*)\\.config\\b|\\b(web|machine)\\.config\\b.*\\|\\s*(findstr|select-string|sls|grep)\\b.*\\b(machinekey|validationkey|decryptionkey|connectionstrings?)\\b\" and not(Cmd matches regex @\"(^|\\s[-/]c(ommand)?\\s+)[\"\"']?\\s*(echo|write-(host|output|verbose)|out-host)(\\s+('[^']*'|\"\"[^\"\"$]*\"\"|[^'\"\"$&|<>;()]*))?\\s*[\"\"']?\\s*$\"), \"KEY\",\n                     Cmd matches regex @\"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\\.dll)?[ ,]+#?(minidump|24)|ntds\\.dit|reg(\\.exe)?\\s+save\\s+hklm\\\\(sam|security|system)|cmdkey(\\.exe)?\\s+/list|vaultcmd|findstr\\b.*\\bpassword|/etc/shadow\" or Fn matches regex @\"^(procdump(64)?|mimikatz|ntdsutil|[a-z0-9_-]*potato[a-z0-9_-]*|printspoofer[a-z0-9_-]*)\\.exe$\", \"PRIVESC\",\n                     Cmd matches regex @\"schtasks(\\.exe)?\\s+/create|\\bsc(\\.exe)?\\s+(create|config)\\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\\\run|\\s/add\\b|crontab|systemctl\\s+enable|__eventfilter|commandlineeventconsumer|\\buseradd\\b\", \"PERSIST\",\n                     Cmd matches regex @\"set-mppreference\\b.*-disable|add-mppreference\\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\\s+set|firewall\\s+set\\s+opmode|wevtutil(\\.exe)?\\s+cl\\b|clear-eventlog|\\bsc(\\.exe)?\\s+(stop|delete|config)\\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\\.exe)?\\s+unload|net\\s+stop\\s+(windefend|sense)|bcdedit|auditpol(\\.exe)?\\s+/clear|vssadmin(\\.exe)?\\s+delete\", \"IMPAIR\",\n                     Cmd matches regex @\"certutil(\\.exe)?\\b.*[-/](urlcache|verifyctl)|bitsadmin(\\.exe)?\\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\\biwr\\b|\\birm\\b|start-bitstransfer|net\\.webclient|\\b(curl|wget)(\\.exe)?\\b.*https?://\", \"DOWNLOAD\",\n                     Fn matches regex @\"^(nltest|dsquery|nmap|masscan|portqry|adfind|sharphound)(\\.exe)?$\" or Cmd matches regex @\"\\bnet1?(\\.exe)?\\s+(user|group|accounts|view)\\b.*\\s/do(main)?\\b|\\bnltest(\\.exe)?\\b|\\bdsquery(\\.exe)?\\b|\\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\\b|\\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\\b|\\binvoke-(sharefinder|userhunter)\\b|\\bfind-localadminaccess\\b|\\b(nmap|masscan|portqry|adfind|sharphound)(\\.exe)?\\b|\\bfor\\s+/l\\b.*\\bping\\b|\\b1\\.\\.\\d+\\s*\\|\\s*(%|foreach-object)\\s*.*\\b(test-connection|test-netconnection|ping)\\b|_ldap\\._tcp\", \"NETRECON\",\n                     Fn matches regex @\"^(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|arp|route|nslookup|dsquery|query|uname|ifconfig)(\\.exe)?$\" or Cmd matches regex @\"\\bnet1?(\\.exe)?\\s+(user|group|localgroup|view|share|session|accounts|config)\\b|\\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\\.exe)?\\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\\s+win32_|/etc/passwd|(^|[\\s&|;(])(dir|tree)(\\s|$)|\\bget-childitem\\b|directory(\\]::|\\.)get(files|directories)|\\b(type|more|get-content|gc|cat)\\b.*\\b(web|machine)\\.config\\b\", \"RECON\",\n                     Fn matches regex @\"^(whoami|hostname|id)(\\.exe)?$\" or Cmd matches regex @\"(^|[\\s\"\"'&|;(\\\\/])(whoami|hostname)(\\.exe)?([\\s\"\"'&|;)]|$)\", \"VERIFY\", \"\")\n| where Step == \"NETRECON\"\n| extend Name = tolower(DeviceName)\n| lookup kind=leftouter IdentityMap on $left.Name == $right.Short\n| project TimeGenerated, HostKey = iff(Name contains \".\", Name, iff(isnotempty(Resolved), Resolved, strcat(\"edr:\", Name))), Step, Via = \"edr\", Evidence = ProcessCommandLine, Ing = ingestion_time();\nunion CmdForm, AIA_NetRecon(2h)\n| where Ing > ago(15m)\n| summarize arg_min(TimeGenerated, *) by HostKey, Via\n| extend ShortKey = tostring(split(trim_start(@\"edr:\", HostKey), \".\")[0])\n| where ShortKey !in (AllowHosts)\n| lookup kind=leftouter ClassByHost on $left.ShortKey == $right.HostKey\n| extend AllClasses = coalesce(HostClasses, dynamic([]))\n| extend AssetClass = case(array_length(AllClasses) > 1, \"X\", array_length(AllClasses) == 1, tostring(AllClasses[0]), \"B\"), AssetOwner = Owner\n| extend AIA_ID = \"AIA-14\", Confidence = \"Medium\", AgentScore = tostring(20), AIA_Mode = Mode, BlockOK = false, AttackerIP = \"\"\n| extend AlertSeverity = case(Confidence == \"High\", \"High\", Confidence == \"Medium\" and AssetClass in (\"A\", \"X\"), \"High\", Confidence == \"Medium\", \"Medium\", AssetClass in (\"A\", \"X\"), \"Medium\", \"Low\")\n| extend AIA_Title = strcat(AIA_ID, \" [Class\", AssetClass, \"][\", Confidence, \"][\", AIA_Mode, \"] \", \"server conducts internal reconnaissance (\", Via, \")\", \" on \", HostKey)\n| project TimeGenerated, HostKey, Step, Via, Evidence, BlockOK, AttackerIP, AIA_ID, Confidence, AssetClass, AssetOwner, AgentScore, AIA_Mode, AlertSeverity, AIA_Title",
+        "suppressionDuration": "PT5H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Discovery",
+          "CredentialAccess"
+        ],
+        "techniques": [
+          "T1046",
+          "T1018",
+          "T1087",
+          "T1110"
+        ],
+        "queryFrequency": "PT15M",
+        "queryPeriod": "PT2H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "entityMappings": [
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "HostKey"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AIA_ID": "AIA_ID",
+          "Confidence": "Confidence",
+          "AssetClass": "AssetClass",
+          "AgentScore": "AgentScore",
+          "AIA_Mode": "AIA_Mode",
+          "AssetOwner": "AssetOwner",
+          "HostKey": "HostKey",
+          "Via": "Via"
+        },
+        "alertDetailsOverride": {
+          "alertDisplayNameFormat": "{{AIA_Title}}",
+          "alertDescriptionFormat": "AIA-14 the server itself conducts internal network / identity reconnaissance ({{Via}}). Asset class {{AssetClass}}, rollout mode {{AIA_Mode}}. NETRECON step signal (Medium); High only through AIA-SEQ.",
+          "alertSeverityColumnName": "AlertSeverity"
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT2H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Host"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AssetClass"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

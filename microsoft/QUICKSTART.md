@@ -15,8 +15,9 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
 1. Check what you have. **Stop here if existing automation could act on these alerts.**
 2. Get the IIS logs into Sentinel, starting with a few pilot servers.
 3. Add the watchlists.
-4. Run the rules as searches first.
-5. Turn on four Sentinel rules, watch-only, one at a time (the attack-chain rule runs as a search for now).
+4. Add the saved functions, then run the rules as searches first.
+5. Import five Sentinel rules (they arrive disabled) and turn them on watch-only, one at a time, the attack-chain rule
+   last.
 6. Optional: Defender detections, watch-only.
 7. Tune for a few weeks, then decide about automated response.
 
@@ -86,8 +87,9 @@ For the full detail, see [README.md](README.md), [docs/DEPLOY.md](../docs/DEPLOY
   analytics rules (step 5) nor Defender custom detections (step 6).** You can still add the
   watchlists (step 3), once the workspace owner confirms nothing existing already reads the `AIA_` aliases, and run
   the rules as searches (step 4).
-- **Is this pack already here?** If any `AIA-` rules or `AIA_` watchlists already exist in the workspace, stop: change
-  that deployment through [DEPLOY.md](../docs/DEPLOY.md) instead of starting a second one.
+- **Is this pack already here?** If any `AIA-` rules, `AIA_` watchlists or saved functions whose names start with
+  `AIA_` (workspace **Logs → Functions**) already exist in the workspace, stop: change that deployment through
+  [DEPLOY.md](../docs/DEPLOY.md) instead of starting a second one.
 
 ## Step 2: Get the IIS logs into Sentinel
 
@@ -121,7 +123,7 @@ requests that may have reached code inside the web server without starting a pro
    workspace**, or its query fails,
    so if any of them is missing, skip `AIA-SEQ` entirely (its search fails too) until they exist. **If the
    `Device*` tables aren't streamed, skip the Sentinel rules that read them** (`AIA-03a`, `AIA-03e` and `AIA-04a` in
-   step 5, and the `AIA-SEQ` search) and use the Defender detections in step 6 instead. Of the four starter rules, only
+   step 5, and `AIA-SEQ`) and use the Defender detections in step 6 instead. Of the five starter rules, only
    `AIA-05` then stays in step 5; apply the same rule when choosing which searches to run in step 4. That costs ingestion; if it isn't in the budget, the endpoint rules can
    run in Defender instead (step 6).
 6. **Check the tables exist and data is arriving.** First, without running any query, open the workspace's
@@ -169,7 +171,7 @@ these lists to know how critical each server is, which addresses are your own sc
 | `watchlist_AIA_Config.csv` | Nothing to change: it ships with `Mode = Audit` | `Mode` labels the rollout stage in every alert and is checked by the optional playbook. It is **not** an off switch: safety comes from leaving every response action off and from the step 1 checks |
 | `watchlist_AIA_AssetClass.csv` | Delete the example rows. Add your pilot servers, domain controllers, scanners and management servers (columns below) | The class decides the response later. Unlisted servers are treated as critical (class B), and scanners and management servers listed with their role don't set off the network-recon rules |
 | `watchlist_AIA_Allowlist.csv` | Delete the example rows. Add your scanners (columns below) | Otherwise every scan you run sets off the probing rules |
-| `watchlist_AIA_TI.csv` | Optional: delete the example row, or skip this file | Your own threat-intel addresses. Rule `AIA-11` reads it and two more lists (`ARTEX_AI`, `NemesIIS_IOC`, see [sentinel/README.md](sentinel/README.md)); leave `AIA-11` off unless all three exist and its search runs |
+| `watchlist_AIA_TI.csv` | Optional: delete the example row, or skip this file | Your own threat-intel addresses. Rule `AIA-11` reads it and two more lists (`ARTEX_AI`, `NemesIIS_IOC`, see "Optional: the feed lists" below); leave `AIA-11` off unless all three exist and its search runs |
 | `watchlist_AIA_Released.csv` | Skip for now | Only needed for the optional firewall-block playbook |
 
 **Asset classes:**
@@ -219,8 +221,9 @@ Value,Type,Owner,Reason,Expires
 
 4. **Review + create.**
 5. **Wait until it's ready.** A watchlist that was just created, deleted or uploaded again can return **no rows** for
-   a few minutes. While it does, it has no columns either, so any rule that reads it fails with an error such as
-   "Failed to resolve scalar expression named 'Class'", instead of falling back to a default. So:
+   a few minutes. The rules no longer fail when that happens (since v0.1.1-test they read the columns of the `AIA_` lists
+   through `column_ifexists()`), but they quietly fall back to defaults: every server counts as class B, the allowlist
+   suppresses nothing (so your scanners raise alerts) and the mode reads as `Audit`. So:
    - Every list the rules read needs **at least one data row**. A list you don't use yet (for example `AIA_TI`) is
      better not created at all than created empty; skip the rules that need it.
    - Before enabling any rule, check that each list returns the number of rows you uploaded:
@@ -260,13 +263,86 @@ To change rows later, open the watchlist and choose **Update watchlist** to edit
 Keep your CSV as the master copy and change it in step: if you ever re-upload, the file must contain **every**
 current row, not just the new ones, or classes and scanner entries disappear. Check the rows afterwards (as above).
 
-## Step 4: Run the rules as searches first
+**Optional: the feed lists (`ARTEX_AI`, `NemesIIS_IOC`).** Only rule `AIA-11` reads them, and `AIA-11` is outside this
+quickstart (step 5), so you can skip this. **If watchlists with these aliases already exist** in the workspace (existing
+ARTEX or NemesIIS hunts use the same aliases), reuse them as they are: don't create, replace or re-upload them, since
+that changes what those hunts see. If they don't exist and you want them, build them on an analyst workstation (not on
+a server) with [analyzer/build_feed_lists.py](../analyzer/build_feed_lists.py). It downloads the public ARTEX and
+NemesIIS feeds and writes `ARTEX_AI.csv` and `NemesIIS_IOC.csv` into a new dated folder under `--out`. Give it a file
+of **your own public networks** with `--exclude` (one address or range per line), so a bad feed can never put your own
+addresses on a list:
 
-**Search only the five rules this guide covers** (the four starter rules in step 5 plus `AIA-SEQ`); other rules need
-their own documented and tested pilot scope first (see step 5). **Add the same final pilot filter you'll use in step 5** (inputs stay unfiltered), so the results show the pilot
-rule's likely volume. For `AIA-SEQ`, which runs only as a search for now, review the results of each search run by
-hand (see step 5). **Fill in the placeholders first** (see "Placeholders first" in step 5), with the same values you'll use in the
-enabled rule, so the search tests the same thing. Only search with rules whose prerequisites you have: their tables (step 2) and their watchlists (step 3; for
+```
+python3 -I analyzer/build_feed_lists.py --out ./feed-lists --exclude my_public_networks.txt
+```
+
+It never writes an empty list. Upload **only the file for an alias that didn't already exist** (as above, with Name and
+Alias exactly `ARTEX_AI` or `NemesIIS_IOC` and SearchKey `ip`), and rebuild and re-upload only those lists, the ones
+you created, regularly (for example weekly). Leave a list that existed before untouched. `AIA-11` reads these two lists through `column_ifexists()` too, so an
+empty or just-uploaded list doesn't break it, but it can't match anything until the list returns its rows: check each
+does before relying on `AIA-11`. The Sentinel lists hold single addresses only (the script leaves network ranges out
+and says how many). A match is a lead to investigate, not
+proof.
+
+## Step 4: Add the saved functions, then run the rules as searches first
+
+### 4a. Add the saved functions (only if you'll use `AIA-SEQ`)
+
+`AIA-SEQ` (the attack-chain rule) calls seven **saved workspace functions** (named `AIA_IdentityMap`, `AIA_NetRecon`
+and `AIA_SEQ_...`; source in [sentinel/functions/](sentinel/functions/)). They keep the rule under Sentinel's query
+size limit. **Deploy them before you search with or import `AIA-SEQ`**: without them its search fails and its import is
+refused. A function does nothing on its own: it only runs when a search or rule calls it. If you skip `AIA-SEQ` (for
+example because step 2 says so), skip this part.
+
+1. **Check first:** step 1 confirmed that no saved function named `AIA_...` exists. The template saves each function
+   under a resource name equal to its function name (`AIA_IdentityMap`, `AIA_NetRecon`, `AIA_SEQ_ProcSteps`,
+   `AIA_SEQ_FileSteps`, `AIA_SEQ_WebStepsAll`, `AIA_SEQ_FpSteps`, `AIA_SEQ_ImpairHost`), and deploying it **replaces**
+   any saved search or function already stored under that resource name, even one shown under a different display
+   name. So also look each of the seven names up directly (read-only; one request per name, so nothing can be missed
+   on a later page of a list):
+
+   ```
+   for n in AIA_IdentityMap AIA_NetRecon AIA_SEQ_ProcSteps AIA_SEQ_FileSteps AIA_SEQ_WebStepsAll AIA_SEQ_FpSteps AIA_SEQ_ImpairHost; do
+     echo "== $n"
+     az rest --method get --url "https://management.azure.com/subscriptions/<subscription id>/resourceGroups/<resource group>/providers/Microsoft.OperationalInsights/workspaces/<workspace name>/savedSearches/$n?api-version=2020-08-01" --query "properties.displayName" -o tsv
+   done
+   ```
+
+   Every name must answer with a **Not Found** error. If any name returns a result (it exists) or a different error
+   (for example no permission), stop.
+2. **Fill the web-root placeholders first, if you need them** (see "Placeholders" in step 5): three of the functions
+   carry `__AIA_WEBROOT_n__`, and `AIA_SEQ_FileSteps` carries `__AIA_EXCLUDE_CMS_FOLDER_n__`. If your pilot servers'
+   sites live under the default `inetpub` folders and you have no CMS exclusion yet, deploy them as shipped.
+3. **Deploy** [sentinel/import/functions/AIA_all_functions.json](sentinel/import/functions/AIA_all_functions.json),
+   which holds all seven in the right order. If you filled placeholders (below), deploy **your generated**
+   `<out>/functions/AIA_all_functions.json` instead: the shipped file still has the placeholders. In the Azure portal: **Deploy a custom template → Build your own template
+   in the editor → Load file**, choose the **resource group of the Sentinel workspace**, and set `workspace` to the
+   workspace name. Or with the Azure CLI:
+
+   ```
+   az deployment group create --subscription <subscription id> -g <resource group> --template-file AIA_all_functions.json --parameters workspace=<workspace name>
+   ```
+
+   Use the same subscription, resource group and workspace as in the check above (in the portal, check the
+   subscription shown on the deployment page too).
+
+   Keep the default deployment mode (**Incremental**, which only adds or updates the resources in the template).
+   **Never choose Complete mode**: it deletes every other resource in the resource group that isn't in the template.
+4. **Check** in the workspace's **Logs → Functions** that the seven `AIA_` functions are listed, and, if you filled
+   placeholders, open the functions that carry them and check your values are in.
+
+To fill placeholders in the functions, change them in a copy of [sentinel/functions/](sentinel/functions/) and
+generate your own template with the import generator (step 5, "Your own import files"); redeploying a function with
+the same name updates it in place. Write down the functions in your list of what the pilot created ("If something goes
+wrong").
+
+### 4b. Run the rules as searches
+
+**Search only the five rules this guide covers** (the five starter rules in step 5); other rules need their own
+documented and tested pilot scope first (see step 5). **Add the same final pilot filter you'll use in step 5** (inputs
+stay unfiltered), so the results show the pilot rule's likely volume. **Fill in the placeholders first** (see
+"Placeholders" in step 5), with the same values you'll use in the enabled rule (for `AIA-SEQ`, in its functions), so
+the search tests the same thing. Only search with rules whose prerequisites you have: their tables (step 2) and their watchlists (step 3; for
 example `AIA-11` also needs `AIA_TI`, `ARTEX_AI` and `NemesIIS_IOC`). Each Sentinel rule file in
 [sentinel/rules/](sentinel/rules/) is YAML with a `query: |-` line. The KQL is the **indented block below that line**:
 copy every indented line, without `query: |-` itself, and stop at the next line that isn't indented (the next
@@ -275,7 +351,8 @@ Analytics workspace → Logs** (this works whether or not Sentinel is onboarded 
 Sentinel menu has no Logs page). In a unified-portal tenant, Defender **Advanced hunting** can also run these
 queries (`TimeGenerated` on `Device*` tables has been seen to work there), but check first: run
 `DeviceInfo | where TimeGenerated > ago(1h) | take 1`, and if it errors, use the Azure portal route. In Advanced hunting
-a **blank line ends the query**, so remove blank lines from a copied query or it can silently run only in part.
+a **blank line ends the query**, so remove blank lines from a copied query or it can silently run only in part. Run
+the `AIA-SEQ` search in the **Log Analytics workspace → Logs**, where its saved functions live.
 
 - **Before the first search,** get the workspace owner's agreement on a capacity budget
   ([PRODUCTION-PILOT.md](../docs/PRODUCTION-PILOT.md) step 2). Run one query at a time, at a quiet time, and note how
@@ -288,17 +365,11 @@ a **blank line ends the query**, so remove blank lines from a copied query or it
   guide) and **don't enable that rule** until it runs.
 - The results show how noisy the rule would be.
 
-## Step 5: Turn on four Sentinel rules, watch-only, one at a time
+## Step 5: Import five Sentinel rules and turn them on watch-only, one at a time
 
-> **Known limit in v0.1.0-test: Sentinel's 10,000-character query limit.** Sentinel analytics rules accept at most
-> 10,000 characters of query. `AIA-SEQ` (the attack-chain rule) and `AIA-14` are longer than that **even without their
-> comments**, so they **can't be created as analytics rules yet**: run them only as searches (step 4) until a fix
-> release splits them. `AIA-05`, `AIA-03b` and `AIA-07` fit only once you **delete the lines that start with `//`**
-> (comment lines) from the copied query; deleting comment lines doesn't change what the rule does. Your filled-in
-> placeholders and the pilot filter also count, so check the **final** query's length before saving it (the rule
-> wizard refuses anything over the limit); if it's still too long, leave that rule as a search.
+### 5a. The five starter rules
 
-Start with the four that matter most and are quietest:
+Start with the five that matter most. Turn `AIA-SEQ` on **last**: it is the heaviest.
 
 | Rule | Rule kind | What it catches |
 |---|---|---|
@@ -306,49 +377,48 @@ Start with the four that matter most and are quietest:
 | `AIA-03e_MachineKeyExpression_Process` | NRT | Possible key theft through PowerShell (alert only) |
 | `AIA-04a_WebWorkerWritesScriptPage` | NRT | The web server writing a new page into the site |
 | `AIA-05_HeaderOrParamWebShell` | Scheduled (every 10 min, 1-day lookback) | Web-shell commands passed in the URL (commands hidden in request headers need a log source that records headers, such as a WAF) |
+| `AIA-SEQ_HostSequence` | Scheduled (every 15 min, 26-hour lookback) | The attack chain: three different attack steps on one server within an hour, at least one seen by Defender. The pack's most important rule. **Needs the saved functions from step 4a** and all the tables listed in step 2 |
 
-The attack-chain rule `AIA-SEQ_HostSequence` (three different attack steps on one server within an hour) is the
-pack's most important rule, but see the known limit above: **v0.1.0-test has no supported way to run it
-continuously in Sentinel.** As a search, its query only reports chains whose evidence arrived in roughly the last 15
-minutes (it was written to run every 15 minutes), so an occasional search is a spot check, not coverage. Treat the
-attack chain as a **known gap** in this pilot until the fix release. (Defender's endpoint-only `AIA-SEQ` is outside
-this quickstart.)
+(Defender's endpoint-only `AIA-SEQ` is outside this quickstart.)
 
-How:
-- **NRT rules:** Analytics → Create → **NRT query rule**.
-- **Scheduled rules:** Analytics → Create → **Scheduled query rule**, using the frequency and lookback from the file.
-- **Placeholders first.** To see which folders your pilot servers' web server writes pages into (candidates for
-  `__AIA_WEBROOT_n__`), run this read-only
-  search in Defender Advanced hunting:
+**Query size.** Sentinel accepts at most 10,000 characters of analytics-rule query. Every shipped rule fits as it is:
+there is nothing to delete or shorten. Your filled-in placeholders and the pilot filter add characters, so if you add
+them, check the final length: the import generator (5d) refuses and reports a rule that goes over, and the rule wizard
+refuses to save it. If a rule is still too long, leave it as a search.
 
-  ```kusto
-  DeviceFileEvents
-  | where Timestamp > ago(7d)
-  | where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")
-  | where InitiatingProcessFileName =~ "w3wp.exe"
-  | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asax|ascx|cshtml|vbhtml|php|jsp)$"
-  | where FolderPath !has @"\Temporary ASP.NET Files\"
-  | summarize Writes = count(), Files = dcount(FileName), Example = take_any(FileName), LastWrite = max(Timestamp)
-      by DeviceName, FolderPath
-  | order by Writes desc
-  | take 200
-  ```
+### 5b. Placeholders
 
-  A folder with regular page writes is either a CMS doing its job (note it; CMS exclusions wait for the fix release)
-  or something to investigate. Don't exclude a folder just because it appears here.
-  Rule queries contain placeholders such as `__AIA_WEBROOT_1__` (extra site-root folders) or
-  `__AIA_EXCLUDE_CMS_FOLDER_1__` (folders a CMS legitimately writes pages into); `AIA-04a` and `AIA-SEQ` use them; the rule file's header explains each one. Fill them in with your
-  own values: if your pilot servers' site roots aren't the default `inetpub` paths, `AIA-04a` silently misses page
-  writes there.
+To see which folders your pilot servers' web server writes pages into (candidates for `__AIA_WEBROOT_n__` and
+`__AIA_EXCLUDE_CMS_FOLDER_n__`), run this read-only search in Defender Advanced hunting:
 
-  **Leave `__AIA_EXCLUDE_CMS_FOLDER_n__` as it is for now** (unused, it matches nothing): the rule matches it by whole
-  words rather than by an exact folder, so an exclusion could also silence alerts in other folders. A fix release will
-  change that; until then, accept the CMS's alerts and review them. For a web root, write every backslash twice, and the regular expression also needs every
-  **regex special character** in the path escaped with a backslash (`.` `(` `)` `[` `]` `+` `$` `^` and so on), on top
-  of the doubled backslashes, and it must be tested against the intended folder and a neighbouring one. Even with
-  the web root added, one part of `AIA-04a` may still miss some page writes in a custom site root until the fix
-  release: treat `AIA-04a`'s coverage of custom roots as partial. A site root `D:\Sites\Portal\` becomes
-  `D:\\Sites\\Portal\\` in place of `__AIA_WEBROOT_1__`. Check it with a search before enabling the rule:
+```kusto
+DeviceFileEvents
+| where Timestamp > ago(7d)
+| where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asax|ascx|cshtml|vbhtml|php|jsp)$"
+| where FolderPath !has @"\Temporary ASP.NET Files\"
+| summarize Writes = count(), Files = dcount(FileName), Example = take_any(FileName), LastWrite = max(Timestamp)
+    by DeviceName, FolderPath
+| order by Writes desc
+| take 200
+```
+
+A folder with regular page writes is either a CMS doing its job (a candidate for a CMS exclusion, below) or something
+to investigate. Don't exclude a folder just because it appears here.
+
+Rule queries contain placeholders such as `__AIA_WEBROOT_1__` (extra site-root folders) or
+`__AIA_EXCLUDE_CMS_FOLDER_1__` (folders a CMS legitimately writes pages into). Of the five rules, `AIA-04a` has them in
+its query, and `AIA-SEQ` has them in its saved functions (`__AIA_WEBROOT_n__` in `AIA_SEQ_ProcSteps`,
+`AIA_SEQ_FileSteps` and `AIA_SEQ_WebStepsAll`; the CMS folder in `AIA_SEQ_FileSteps`). The rule and function files'
+headers explain each one. An unused placeholder can stay as it is: it matches nothing.
+
+- **Web roots (`__AIA_WEBROOT_n__`).** If your pilot servers' site roots aren't the default `inetpub` paths, add them,
+  or `AIA-04a` and `AIA-SEQ` silently miss page writes there. Put the same value in the rule and in the three functions.
+  The value is a regular expression: write every backslash twice, and also escape every **regex special character** in
+  the path with a backslash (`.` `(` `)` `[` `]` `+` `$` `^` and so on). A site root `D:\Sites\Portal\` becomes
+  `D:\\Sites\\Portal\\` in place of `__AIA_WEBROOT_1__`. Test it against the intended folder and a neighbouring one
+  with a search before enabling the rule:
 
   ```kusto
   DeviceFileEvents
@@ -358,22 +428,34 @@ How:
   | take 10
   ```
 
-  It should return files you know are in that site. If you can't confirm the right values, leave the rule as a
-  search. An unused placeholder can stay as it is: it matches nothing.
-- **Either kind:** reproduce **every** setting in the file, not just the query: severity, entity mapping, custom
-  details (for example `AIA-SEQ`'s `HostKey`), alert details such as the dynamic alert title and event grouping
-  (alert per result). **One exception for the pilot: incident settings.** Set incident creation so each pilot alert
-  makes its **own** incident (alert grouping off). That reduces, but doesn't rule out, a pilot alert joining an existing
-  incident: Defender XDR also correlates alerts into incidents on its own. So before enabling each rule, the incident
-  owner must confirm that incident correlation and any automation or notification on incidents can't act or page
-  because of a pilot alert; otherwise leave the rule as a search. For the pilot, **create the rules by hand** in the wizard. An
-  ARM import can update an existing rule if a resource ID matches, so only use it after checking that every resource
-  ID in the template is new. Check the settings in the wizard before enabling each rule.
+  It should return files you know are in that site, and nothing from a neighbouring folder.
+- **CMS folders (`__AIA_EXCLUDE_CMS_FOLDER_n__`).** Optional: you can also leave them as they are and review the CMS's
+  alerts. The value is the CMS folder's **full path**, written normally (single backslashes, not a regular
+  expression), for example `C:\inetpub\wwwroot\portal\uploads`. Only files **under that folder** are excluded: a
+  neighbouring folder such as `uploads2`, or a folder with the same name in another site, still alerts. **Never set it
+  to an empty value** (that would exclude far too much). Put the same value in `AIA-04a` and in `AIA_SEQ_FileSteps`.
+  Before using it, test it with this read-only search (your folder in the first line): the intended folder must show
+  `Excluded` = true, and a neighbouring folder (for example `uploads2`) must show false:
 
-Keep it bounded:
+  ```kusto
+  let Cms = @"C:\inetpub\wwwroot\portal\uploads";   // the value you'll put in the placeholder
+  DeviceFileEvents
+  | where TimeGenerated > ago(7d)
+  | where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")   // pilot servers
+  | where InitiatingProcessFileName =~ "w3wp.exe"
+  | extend Excluded = strcat(replace_string(FolderPath, "/", @"\"), @"\") startswith strcat(trim_end(@"[\\/]+", replace_string(Cms, "/", @"\")), @"\")
+  | summarize Writes = count() by FolderPath, Excluded
+  | order by FolderPath asc
+  ```
+
+These checks use `TimeGenerated` for the workspace's Logs; in Defender Advanced hunting, use `Timestamp` instead. If
+you can't confirm the right values, leave the rule as a search.
+
+### 5c. Pilot filter and name checks
+
 - **Pilot servers only.** While piloting, add a final line to the query that keeps only alerts for your pilot
   servers. Put it **at the very end**, after every join and calculation, so the rule still sees all the evidence it
-  needs. Use the filter for that rule:
+  needs. Use the filter for that rule (5d shows how to add it):
 
   | Rule | Add at the very end |
   |---|---|
@@ -398,7 +480,7 @@ Keep it bounded:
 
   (`AIA-05` compares the short name, the part before the first dot). If a pilot server doesn't appear, or appears
   under an unexpected name, fix the filter or leave the rule as a search.
-- **Check `AIA-SEQ` can tie each pilot server's IIS logs to its endpoint data** before trusting its search results. It does this by
+- **Check `AIA-SEQ` can tie each pilot server's IIS logs to its endpoint data** before enabling it. It does this by
   full name; an IIS log that only carries a short name resolves only when exactly one known full name has that short
   name. This read-only check shows how each server's IIS logs will resolve:
 
@@ -420,14 +502,97 @@ Keep it bounded:
   ```
 
   The `DeviceInfo` part reads all devices (to find any other full name sharing a pilot server's short name), so count
-  it in the budget. It uses 26 hours of `DeviceInfo` because that's all a scheduled rule with a 26-hour lookback can see, even though
-  the rule's query asks for more. Every pilot server must show `ResolvesTo` = its full name (the same name as `DeviceName` in Defender). If one shows
-  `UNRESOLVED` or a different name, fix its full name in `AIA_AssetClass` or leave `AIA-SEQ` disabled.
+  it in the budget. It uses 26 hours of `DeviceInfo` because `AIA-SEQ` looks names up over exactly its 26-hour
+  lookback. Every pilot server must show `ResolvesTo` = its full name (the same name as `DeviceName` in Defender). If
+  one shows `UNRESOLVED` or a different name, fix its full name in `AIA_AssetClass` or leave `AIA-SEQ` disabled.
+
+### 5d. Create the rules: import (recommended)
+
+Ready-made import files for every rule are in [sentinel/import/rules/](sentinel/import/rules/) (details in
+[sentinel/import/README.md](sentinel/import/README.md)). Importing copies every setting from the rule file for you:
+query, schedule, severity, entity mapping, custom details, alert details and event grouping. The shipped files arrive
+**disabled**, with no pilot filter and with the **production** incident grouping (several alerts grouped into one
+incident), so for the pilot you change two things before enabling: add the pilot filter, and turn incident grouping
+off (5f). There are two ways:
+
+- **Your own import files (recommended).** The generator
+  [sentinel/import/gen_sentinel_import.py](sentinel/import/gen_sentinel_import.py) (standard-library Python) writes
+  pilot copies: `--pilot` turns incident grouping off, and `--filter` adds your pilot filter as the final query line.
+  The filter is added to **every** rule it writes, and the five rules need three different filters (5c), so run it
+  once per filter, each into its own folder, and import from each folder **only** the rules that filter is for. From
+  the `microsoft/sentinel/import/` folder:
+
+  ```
+  python3 -I gen_sentinel_import.py --pilot --out ./pilot-device --filter '| where tolower(DeviceName) in ("web-pilot01.corp.example", "web-pilot02.corp.example")'
+  python3 -I gen_sentinel_import.py --pilot --out ./pilot-aia05 --filter '| where HostKey in ("web-pilot01", "web-pilot02")'
+  python3 -I gen_sentinel_import.py --pilot --out ./pilot-seq --filter '| where tolower(HostKey) in ("web-pilot01.corp.example", "web-pilot02.corp.example")'
+  ```
+
+  Then import `AIA-03a`, `AIA-03e` and `AIA-04a` from `pilot-device/rules/`, `AIA-05` from `pilot-aia05/rules/` and
+  `AIA-SEQ` from `pilot-seq/rules/`. **Always give `--out`**: without it the generator overwrites the shipped files.
+  **Don't use `--enabled`**: rules must arrive disabled. To fill placeholders this way, edit a copy of
+  [sentinel/rules/](sentinel/rules/) and [sentinel/functions/](sentinel/functions/) and point the generator at it with
+  `--rules <your copy>` and `--functions <your copy>`; deploy the functions it writes (`<out>/functions/`) as in step
+  4a. The generator reports any rule it skipped for being over the size limit.
+- **The shipped files, edited after import.** Import the five files from
+  [sentinel/import/rules/](sentinel/import/rules/) as they are, then, **before enabling**, edit each rule (Analytics →
+  the rule → **Edit**): add the pilot filter as the last line of the query, fill in any placeholders, and turn alert
+  grouping off under **Incident settings**.
+
+**Before importing, check the rule IDs are free.** An import updates (and disables) any existing rule with the same
+ID, whatever its name, so the step 1 check by name isn't enough. Look each ID in the files you'll import up directly
+(read-only; one request per ID):
+
+```
+for id in $(grep -ho 'SecurityInsights/[0-9a-fA-F-]*' <the .json files you'll import> | cut -d/ -f2); do
+  echo "== $id"
+  az rest --method get --url "https://management.azure.com/subscriptions/<subscription id>/resourceGroups/<resource group>/providers/Microsoft.OperationalInsights/workspaces/<workspace name>/providers/Microsoft.SecurityInsights/alertRules/$id?api-version=2023-02-01-preview" --query "properties.displayName" -o tsv
+done
+```
+
+Every ID must answer with a **Not Found** error. If any ID returns a rule name (that ID is in use), don't import that
+file (generating the files with `--fresh-ids` gives new IDs instead). If any ID returns a different error, or the
+loop prints no IDs, stop.
+
+**To import:** Microsoft Sentinel → **Analytics → Import**, and pick the `.json` file(s). Import `AIA-SEQ` only after
+the functions from step 4a exist (otherwise the import is refused). Then open each imported rule (**Edit**) and check
+it before enabling: the query ends with the right pilot filter, your placeholder values are in, the schedule and
+severity match the rule file, and alert grouping is off.
+
+**The rule IDs in the import files are fixed.** That has two consequences:
+
+1. **Importing a newer version updates the same rule and overwrites your local edits** (pilot filter, placeholder
+   values, thresholds, incident grouping), and the shipped files also set the rule back to disabled. So never import
+   the shipped files over a pilot rule and leave it like that: generate the newer version's pilot files with the same
+   options and values and import those, or re-apply every edit before you enable the rule again. (`--fresh-ids` makes
+   new IDs instead, so each import adds a separate copy of the rule; disable the old copy before enabling the new one.)
+2. **If a rule came from an earlier import, importing it again updates it in place.** A rule you created by hand in
+   the wizard has a random ID, so importing the same rule **adds a second rule** next to it: disable or delete the
+   hand-made one first (only ever one you created for this pilot).
+
+### 5e. Fallback: the rule wizard
+
+If you can't import, create each rule by hand: **Analytics → Create → NRT query rule** (`kind: NRT`) or **Scheduled
+query rule**, using the frequency and lookback from the file. Do the 5f checks first, and **create it disabled**: on
+the wizard's first page set **Status** to **Disabled**, set alert grouping off under **Incident settings**, and check
+in the Analytics list that the rule shows as disabled before you go on. Copy the query from the YAML (as in step 4b), add the
+pilot filter at the end, and reproduce **every** setting in the file, not just the query: severity, entity mapping,
+custom details (for example `AIA-SEQ`'s `HostKey`), alert details such as the dynamic alert title and the severity
+column, and event grouping (alert per result). `AIA-SEQ` still needs the saved functions from step 4a. If you later
+switch to importing, see consequence 2 above.
+
+### 5f. Turn them on, one at a time
+
+- **Incident settings for the pilot.** Each pilot alert must make its **own** incident (alert grouping off: `--pilot`,
+  or the rule's **Incident settings**). That reduces, but doesn't rule out, a pilot alert joining an existing
+  incident: Defender XDR also correlates alerts into incidents on its own. So before enabling each rule, the incident
+  owner must confirm that incident correlation and any automation or notification on incidents can't act or page
+  because of a pilot alert; otherwise leave the rule as a search.
 - **Agree a combined budget.** The pilot filter only limits which alerts come out; every rule still reads all the data
   it needs on every run. Before enabling each rule, the workspace owner should approve the **combined** recurring
   load of all enabled rules and keep an eye on it. If the budget would be exceeded, leave the rule as a search.
-- **Enable one rule at a time** and watch its run time before adding the next. (`AIA-SEQ`, the heaviest, stays a
-  search for now; see the known limit above.)
+- **Enable one rule at a time** (Analytics → the rule → **Enable**) and watch its run time before adding the next.
+  Enable `AIA-SEQ`, the heaviest, last.
 - **No automation rules and no playbook** yet. **Don't change existing notification rules.** Review the pilot's alerts
   in the portal: the **alerts** queue by alert name (starting `AIA-`), and each alert's incident, since an alert can be
   correlated into an incident with a different title, or use a notification route that step 1
@@ -453,8 +618,9 @@ For each one:
    and placeholders. All three of these detections are **Continuous (NRT)**; use whatever frequency the header states,
    and count its recurring load in the budget.
 2. **Fill in its placeholders**, so you test the query you'll enable:
-   - web-root folders (for example `AIA-04a`), written as described in step 5. **Leave the CMS / approved-writer
-     exclusion placeholders unchanged**, as in step 5;
+   - web-root folders (for example `AIA-04a`), written as described in step 5b. A CMS folder
+     (`__AIA_EXCLUDE_CMS_FOLDER_n__`) is optional, written and tested as in step 5b. **Leave the approved-writer
+     exclusion placeholders (deployment tools and folders) unchanged**;
    - `__aia_allow_host_n__`: Defender can't read Sentinel watchlists, so the `Host` entries of your `AIA_Allowlist`
      are typed in here, as **lower-case short names** (`cms01`, not `CMS01.corp.example`). Leave an unused one as it
      is (it matches nothing). Without them, hosts you allowlisted in Sentinel still alert in Defender. If your pilot servers' site roots aren't the default
@@ -473,8 +639,9 @@ Don't move devices into new device groups: that can change their protection and 
 
 - **Review every alert for a few weeks.** Expect apps that start other programs (PDF and report generators,
   diagnostic pages) and content systems that write pages. Exclude them narrowly, **in the new
-  pilot rules only**, and not through the CMS-folder exclusion placeholders until the fix release changes how they
-  match. Never add exclusions to existing Defender policies, AV/ASR exclusions, device groups or other
+  pilot rules only** (and their saved functions). A content system's page folder can go in the CMS-folder placeholder
+  (step 5b): its full folder path, the same value in `AIA-04a` and `AIA_SEQ_FileSteps`, tested against the intended
+  folder and a neighbouring one before you use it. Never add exclusions to existing Defender policies, AV/ASR exclusions, device groups or other
   rules. The [agent tuning guide](../docs/TUNING-WITH-AN-AGENT.md) shows how to do this safely.
 - **Widen the scope** (more servers, then the remaining rules) one step at a time, repeating the step 1 checks and
   the capacity check each time.
@@ -485,8 +652,10 @@ Don't move devices into new device groups: that can change their protection and 
 
 ## If something goes wrong
 
-As you go, **write down everything the pilot creates** (rules, watchlists, data collection rules, connectors) and who
-can undo it. To roll back, disable or delete **only those**. Never delete or change a data collection rule, connector
+As you go, **write down everything the pilot creates** (rules, saved functions, watchlists, data collection rules,
+connectors) and who
+can undo it. To roll back, disable or delete **only those**; disable `AIA-SEQ` before deleting its saved functions.
+Never delete or change a data collection rule, connector
 or watchlist that existed before the pilot and was reused.
 
 Questions, false positives or field-name problems on your version: see

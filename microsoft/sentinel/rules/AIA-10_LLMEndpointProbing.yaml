@@ -4,6 +4,24 @@
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
 # ASSUMPTION / UNVERIFIED: Servers that really serve LLM APIs go in AIA_Allowlist with Type=LLMHost.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+#       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+#   [let NonPublic] review 3 (IP validity): block eligibility defaults to FALSE. BlockOK is true only for ONE public unicast IPv4 address (not
+#       in NonPublic: this-network, private, CGNAT, loopback, link-local, IETF protocol, documentation, benchmarking, multicast,
+#       reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
+#       one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
+#       re-checks everything at run time).
+#   [query line 38, final expression] review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
+#       take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
+#       (fail closed: BlockOK false).
+#       review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
+#       (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
+#       neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
+#   [query line 50, final expression] review 3: empty unless BlockOK (round 1: the remote web client)
+#   [query line 51, final expression] review 3: newest event supporting this alert; block expiry counts from it, never from run time
 id: a77f24df-8b42-5ee2-9f3b-29d184459282
 name: AIA-10 LLM / agent-endpoint probing against non-LLM servers
 description: |-
@@ -34,12 +52,10 @@ tactics:
 relevantTechniques:
 - T1595
 query: |-
-  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
-  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
-  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
@@ -48,17 +64,12 @@ query: |-
   let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
-  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
-  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
-  // review 3 (IP validity): block eligibility defaults to FALSE. BlockOK is true only for ONE public unicast IPv4 address (not
-  // in NonPublic: this-network, private, CGNAT, loopback, link-local, IETF protocol, documentation, benchmarking, multicast,
-  // reserved, broadcast; IPv6 fails closed) that is not a proxy / load balancer / own network (AIA_Allowlist Proxy / OwnNet), not
-  // one of our servers, not allowlisted, on a target with exactly one class. AttackerIP is empty otherwise (the optional playbook
-  // re-checks everything at run time).
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   let NonPublic = dynamic(["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3"]);
-  let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("Proxy", "OwnNet") | summarize make_list(tostring(Value)));
+  let InfraNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("Proxy", "OwnNet") | summarize make_list(tostring(column_ifexists("Value", ""))));
   let ServerIPs = toscalar(ClassRows | where isnotempty(IPKey) | summarize make_list(IPKey));
-  let LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "LLMHost" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  let LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "LLMHost" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   union isfuzzy=true
       (W3CIISLog
           | where TimeGenerated > ago(1h)
@@ -78,12 +89,6 @@ query: |-
   | where not(coalesce(ipv4_is_in_any_range(SrcIP, AllowNets), false))
   | where HostKey !in (AllowHosts)
   | lookup kind=leftouter ClassByHost on HostKey
-  // review 4: classes resolved for EVERY target IP of the grouped row (and the host) BEFORE the class decision; a
-  // take_any(sIP) could drop the one IP with a conflicting membership. A row with no host and no target IP is unresolved
-  // (fail closed: BlockOK false).
-  // review 5: the target-IP set is collected with cap 21, so MORE than 20 distinct target IPs is detected exactly
-  // (array length 21) instead of silently truncated: a truncated alias set fails closed (class "X", BlockOK false), because
-  // neither this rule nor the playbook could resolve the dropped aliases. TargetIPStr (custom detail) keeps the first 20.
   | extend TargetIPs = set_difference(TargetIPAll, dynamic([""])), TargetIPsTruncated = array_length(TargetIPAll) > 20
   | extend TargetIPStr = strcat_array(array_slice(TargetIPs, 0, 19), " ")
   | extend TargetIPs = iff(array_length(TargetIPs) == 0, dynamic(["-"]), TargetIPs)
@@ -96,8 +101,8 @@ query: |-
   | extend AssetClass = case(TargetIPsTruncated or array_length(AllClasses) > 1, "X", array_length(AllClasses) == 1, tostring(AllClasses[0]), "B"), AssetOwner = coalesce(Owner, IPOwner)
   | extend BlockOK = not(Unresolved) and not(TargetIPsTruncated) and SrcIP matches regex @"^\d{1,3}(\.\d{1,3}){3}$" and isnotnull(parse_ipv4(SrcIP)) and not(ipv4_is_in_any_range(SrcIP, NonPublic))
                      and not(coalesce(ipv4_is_in_any_range(SrcIP, InfraNets), false)) and not(set_has_element(ServerIPs, SrcIP)) and AssetClass != "X"
-  | extend AttackerIP = iff(BlockOK, SrcIP, "")   // review 3: empty unless BlockOK (round 1: the remote web client)
-  | extend SupportTime = TimeGenerated   // review 3: newest event supporting this alert; block expiry counts from it, never from run time
+  | extend AttackerIP = iff(BlockOK, SrcIP, "")
+  | extend SupportTime = TimeGenerated
   | extend AIA_ID = "AIA-10", Confidence = "Low", AgentScore = tostring(5), AIA_Mode = Mode
   | extend AlertSeverity = case(Confidence == "High", "High", Confidence == "Medium" and AssetClass in ("A", "X"), "High", Confidence == "Medium", "Medium", AssetClass in ("A", "X"), "Medium", "Low")
   | extend AIA_Title = strcat(AIA_ID, " [Class", AssetClass, "][", Confidence, "][", AIA_Mode, "] ", "LLM/agent-endpoint probing", " on ", iff(isnotempty(TargetHost), TargetHost, TargetIP))

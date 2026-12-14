@@ -220,7 +220,11 @@ DeviceProcessEvents
 // Variant:       both variants: alert only (step signal; device actions only on AIA-SEQ / AIA-03).
 // Scope:         2 instances: AIA-Class-A + AIA-Conflict (sev High) | all other groups incl. Ungrouped (sev Medium)
 // Alert title:   (static text per instance; <X> = that instance's class)  "AIA-04a [Class<X>][Medium] Web worker wrote a script page on {{DeviceName}}" - keep the AIA-nn prefix (AIA-06 and the score read it).
-// Tuning:        CMS apps that save pages through the worker: replace the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders with those folders.
+// Tuning:        CMS apps that save pages through the worker: replace the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders with the FULL
+//                folder paths (e.g. C:\inetpub\wwwroot\portal\uploads; never an empty value). 2026-12-13: bounded folder prefix
+//                (was has_any, a term match): only paths under that folder are excluded, never a neighbouring uploads2. The
+//                downloader / decoder branch carries the __AIA_WEBROOT_n__ placeholders too (a subset of the parent-is-worker
+//                branch: no detection change). Same text in the AIA-SEQ FileSteps block.
 // Tuning:        review 1: web roots only - put your site roots that are not under inetpub/wwwroot/htdocs/webapps in the
 //                __AIA_WEBROOT_n__ placeholders (a worker writing a script outside a site root is not this rule). Deployment
 //                identities (WMSvc / msdeploy / an installer) are not web workers and never match.
@@ -242,9 +246,10 @@ DeviceFileEvents
 | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
     or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
         and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-        and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
+        and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")
 | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-| where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
+| extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
+| where not(CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\")), @"\") or CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\")), @"\"))
 | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
 | project Timestamp, DeviceId, DeviceName, ReportId, ActionType, FolderPath, FileName, SHA1, SHA256, InitiatingProcessFileName,
           InitiatingProcessCommandLine, InitiatingProcessAccountName, InitiatingProcessParentFileName
@@ -445,9 +450,10 @@ let FileSteps = DeviceFileEvents
     | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
         or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
             and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-            and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
+            and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")
     | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-    | where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
+    | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
+    | where not(CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\")), @"\") or CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\")), @"\"))
     | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
     | where not(tolower(InitiatingProcessCommandLine) matches regex @"certutil|[-/]decode(hex)?\b|frombase64string|base64\s+(-d|--decode)" or tolower(InitiatingProcessCommandLine) matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://")
     // review 9: a file event is classified by its WRITER's command line with the full precedence: a writer that is itself
@@ -489,7 +495,9 @@ let RoleExcluded = DeviceInfo
     | distinct DeviceId;
 // NETRECON network form: connections / attempts from THIS device to internal destinations, keyed per DeviceId on its own
 // SLIDING 5-min timeline (self-join; never a bin()): >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP,
-// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour)
+// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour).
+// 2026-12-13 (verified HIGH on the Sentinel copy): the LDAP count is DISTINCT events - EvKey = DeviceId + ReportId + Timestamp
+// (ReportId is unique only with the device and Timestamp), make_set_if(K2, L2) per window end; a duplicated row never counts twice
 let NetConn = DeviceNetworkEvents
     | where Timestamp > ago(4h)
     | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
@@ -498,12 +506,12 @@ let NetConn = DeviceNetworkEvents
     | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
     | join kind=leftanti RoleExcluded on DeviceId
     | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
-    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time();
+    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time(), EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp));
 let NetBurst = NetConn
-    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId
+    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild, K2 = EvKey) on DeviceId
     | where T2 between ((Timestamp - 5m) .. Timestamp)
-    | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
-    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
+    | summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
+    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
     | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
     | project Timestamp, DeviceId, DeviceName, ReportId, Step = "NETRECON", Via = "edr", Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), PageSHA1 = "", Ingested;
 // NETRECON identity form: >= 10 DISTINCT accounts failing authentication in a SLIDING 10 min with this device as the SOURCE
@@ -578,7 +586,9 @@ let RoleExcluded = DeviceInfo
     | distinct DeviceId;
 // NETRECON network form: connections / attempts from THIS device to internal destinations, keyed per DeviceId on its own
 // SLIDING 5-min timeline (self-join; never a bin()): >= 20 distinct internal IPs, or >= 15 distinct ports on one internal IP,
-// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour)
+// or >= 30 LDAP connections from a CHILD of the web worker (the worker's own LDAP binds are application behaviour).
+// 2026-12-13 (verified HIGH on the Sentinel copy): the LDAP count is DISTINCT events - EvKey = DeviceId + ReportId + Timestamp
+// (ReportId is unique only with the device and Timestamp), make_set_if(K2, L2) per window end; a duplicated row never counts twice
 let NetConn = DeviceNetworkEvents
     | where Timestamp > ago(4h)
     | where ActionType in ("ConnectionSuccess", "ConnectionFailed", "ConnectionAttempt", "ConnectionRequest")
@@ -587,12 +597,12 @@ let NetConn = DeviceNetworkEvents
     | where tolower(tostring(split(DeviceName, ".")[0])) !in ("__aia_allow_host_1__", "__aia_allow_host_2__")
     | join kind=leftanti RoleExcluded on DeviceId
     | extend LdapChild = (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm") and RemotePort in (389, 636, 3268, 3269)
-    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time();
+    | project Timestamp, DeviceId, DeviceName, ReportId, RemoteIP, RemotePort, LdapChild, Ingested = ingestion_time(), EvKey = strcat(DeviceId, "|", ReportId, "|", tostring(Timestamp));
 let NetBurst = NetConn
-    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild) on DeviceId
+    | join kind=inner (NetConn | project DeviceId, T2 = Timestamp, IP2 = RemoteIP, Port2 = RemotePort, L2 = LdapChild, K2 = EvKey) on DeviceId
     | where T2 between ((Timestamp - 5m) .. Timestamp)
-    | summarize PortsOnIp = dcount(Port2), LdapN = countif(L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
-    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(LdapN) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
+    | summarize PortsOnIp = dcount(Port2), LdapKeys = make_set_if(K2, L2) by DeviceId, DeviceName, ReportId, Timestamp, Ingested, IP2
+    | summarize Ips = dcount(IP2), MaxPorts = max(PortsOnIp), Ldap = sum(array_length(LdapKeys)) by DeviceId, DeviceName, ReportId, Timestamp, Ingested
     | where Ips >= 20 or MaxPorts >= 15 or Ldap >= 30
     | project Timestamp, DeviceId, DeviceName, ReportId, Step = "NETRECON", Via = "edr", Evidence = strcat("scan: ", Ips, " internal IPs / ", MaxPorts, " ports on one IP / ", Ldap, " LDAP from a worker child in 5 min"), PageSHA1 = "", Ingested;
 // NETRECON identity form: >= 10 DISTINCT accounts failing authentication in a SLIDING 10 min with this device as the SOURCE

@@ -1,0 +1,93 @@
+# AIA_SEQ_FpSteps - saved workspace function (Microsoft Sentinel / Log Analytics workspace) of the AIA detection pack.
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md "Saved functions".
+# Used by: AIA-SEQ (rules/AIA-SEQ_HostSequence.yaml).
+# Why a function: Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn, "Create
+# scheduled analytics rules"); Microsoft's documented workaround is to move parts of the query into saved functions. Deploy
+# EVERY function the rule calls BEFORE the rule (a rule that names a missing function fails validation).
+#   Portal: Logs (the Sentinel workspace) -> paste `query` below -> Save -> Save as function: Function name = functionAlias,
+#   Legacy category = AIA. ARM: Microsoft.OperationalInsights/workspaces/savedSearches with
+#   properties.category = "AIA", properties.displayName = functionAlias, properties.functionAlias = functionAlias,
+#   properties.query = `query`.
+# [ASSUMPTION / UNVERIFIED] a saved function body has no documented length limit of its own; the pack keeps every body
+# <= 10,000 characters as well (testlab S15) so the same text also works pasted as a rule query.
+# [ASSUMPTION / UNVERIFIED] a scheduled rule's queryPeriod also bounds the tables read INSIDE the functions it calls (the time
+# range is applied to the whole query); every ago() here stays inside the calling rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let Lookback] ---- 2026-12-13 AIA-SEQ (SPEC "High = sequence"): >= 3 DISTINCT steps on ONE host in a SLIDING 60 min (window ends at each
+#       step event), at least one with EDR evidence. One event = one step (precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD >
+#       DECODE > WRITE > RECON > VERIFY); step regexes identical to AIA-02 / AIA-03a / AIA-04 / AIA-06 (testlab/emulations/_kql.py).
+#       Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (the 26h queryPeriod covers it)
+#   [let FpLookback] 2026-12-13 (design decision B): FINGERPRINT may precede the window's FIRST post-exploit step by up to 24 h, so the
+#       fingerprint requests are read over Lookback + 24 h (queryPeriod 26h); the post-exploit steps keep the 105-min lookback
+#   [let FpMaxServers] ---- 2026-12-13 FINGERPRINT (design decision B, SPEC "Host kill chain + per-host windows"): web-log activity against THIS
+#       host that fingerprints / probes it, from ANY source, attributed by the LOGGING server (W3CIISLog.Computer through the
+#       identity map; never csHost): exploit-shaped requests and .NET build paths (the AIA-07 shapes), inline-code-shaped requests
+#       that are not a post-exploit web step (the AIA-08w shape incl. its 500s and 404s), LLM / agent-endpoint probes (the AIA-10
+#       paths, LLMHost allowlist excluded), and the 4xx requests of a sweep (>= 50 distinct 4xx paths from one source to that
+#       server in a SLIDING 5 min, AIA-09's sweep). ONE step however many; never the EDR step; never ends a window.
+#       2026-12-13 (design decision: FINGERPRINT counts only for TARGETED probing; SPEC "FINGERPRINT = targeted probing"): such a request counts only when it is (a) EXPLOIT-SHAPED - the payload-free shapes of the exploited flaw:
+#       the NemesIIS directive (Directive07), the inline-code / web-shell markers (CodeMark07) or the AIA-08w inline-code shape
+#       (Code08) - never on its own .NET build enumeration, traversal, a sweep or an LLM-endpoint probe (Enum07, Llm10,
+#       Sweep), or (b) from a NARROW SOURCE: the source probed at most FpMaxServers distinct servers of the site.
+#       tunable N (SPEC): narrow source = probed <= N servers; 0 = exploit-shaped only
+#   [query line 20, in let FpAll] code that RAN something (exec / file / secret tokens, e.g. a Response.WriteFile read-back of staged output) is
+#       post-exploit activity, never a fingerprint: the AIA-08w shape has no exec or secret token
+#   [let FpBreadth] (b) breadth: per SOURCE, the distinct servers of the site it probed (a probe-shaped request or any 4xx), keyed by the
+#       logging server (resolved full name, else the logged name: an unresolved server still counts toward the breadth), over
+#       the whole fingerprint read - a superset of [FirstStepTime - 24h, TimeGenerated]: it can only miss, never promote
+functionAlias: AIA_SEQ_FpSteps
+displayName: AIA_SEQ_FpSteps
+category: AIA
+functionParameters: ''
+usedBy:
+- AIA-SEQ
+description: |-
+  AIA-SEQ FINGERPRINT (design decision 2026-12-13, targeted probing only): web-log probing of THIS host (logging server) by any source - exploit-shaped (Directive07 / CodeMark07 / Code08) or from a narrow source (<= FpMaxServers servers of the site); never a request that ran code or is a web post-exploit step (anti-join AIA_SEQ_WebStepsAll). Read over 105 min + 24 h; the rule counts it as ONE step within 24 h before the window's first post-exploit step.
+query: |-
+  let IdentityMap = AIA_IdentityMap(26h);
+  let WebStepsAll = AIA_SEQ_WebStepsAll;
+  let Lookback = 105m;
+  let FpLookback = Lookback + 24h;
+  let CodeShape = @"(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\s+]|%3C%25[@=#$:+]|runat=|Response\.Write|System\.(IO|Diagnostics|Net|Web|Reflection)\.";
+  let Directive = @'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)';
+  let SecretTok = @"(?i)MachineKey|ValidationKey|DecryptionKey|s_autogenKeys|AutoGenKeys|ConnectionStrings|AppSettings|OpenWebConfiguration|web\.config";
+  let ExecTok = @"(?i)WScript\.Shell|Process\.Start|ProcessStartInfo|\.Exec\(|File\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\.Headers\(|Server\.MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories|Enumerate)|cmd(\.exe)?(\s|\+)*/c|powershell";
+  let FpMaxServers = 2;
+  let LLMHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "LLMHost" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
+  let FpAll = W3CIISLog
+  | where TimeGenerated > ago(FpLookback)
+  | extend Ing = ingestion_time(), Row = strcat(csUriStem, "?", csUriQuery)
+  | extend Directive07 = csUriStem matches regex @'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)' or Row matches regex @'(%E2%80%9[CDcd]|%EF%BC%82)[^ ]*,\s*\d+\s*\)',
+           CodeMark07 = Row has_any ("Shared+Sub", "Shared Sub", "#If+P", "#Const+P", "End+Sub", "HttpContext.Current", "X-Marker", "WScript.Shell"),
+           Enum07 = Row has_any ("WinSxS", "aspnet_webadmin")
+               or Row matches regex @"(?i)(\.\.(/|\\|%2f|%5c)|%2e%2e|%252e|%c0%ae|\.\.;/|/\.\.\./|/\.\.\+/|/\.\. /)"
+               or csUriStem matches regex @"(?i)/aspnet_client/system_web/\d+_\d+_\d+" or isnotempty(extract(@"_4\.0\.(\d{4,5}\.\d{1,4})_", 1, Row)),
+           Code08 = strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex CodeShape or csUriStem matches regex Directive,
+           RanTok = strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex ExecTok or strcat(Row, " ", url_decode(replace_string(Row, "+", " "))) matches regex SecretTok,
+           Llm10 = csUriStem matches regex @"(?i)^/(v1/(models|chat/completions|completions|messages|embeddings|responses)|api/(chat|generate|tags|embeddings|show|pull|ps)|ollama/|v1beta/models|\.well-known/ai-plugin\.json|openai/deployments/)"
+  | extend Shape07 = Directive07 or CodeMark07 or Enum07, Exploit = Directive07 or CodeMark07 or Code08
+  | extend Name = tolower(Computer)
+  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+  | extend HostKey = iff(Name contains ".", Name, Resolved), Evidence = strcat(cIP, " ", Row);
+  let FpBase = FpAll | where isnotempty(HostKey);
+  let FpBreadth = FpAll
+  | where Shape07 or Code08 or Llm10 or scStatus between (400 .. 499)
+  | summarize FpServers = array_length(make_set(iff(isnotempty(HostKey), HostKey, Name), 1000)) by cIP;
+  let Fx = FpBase | where scStatus between (400 .. 499) | project HostKey, cIP, TimeGenerated, csUriStem;
+  let Sweep09 = Fx
+  | join kind=inner (Fx | project HostKey, cIP, T2 = TimeGenerated, Stem2 = csUriStem) on HostKey, cIP
+  | where T2 between ((TimeGenerated - 5m) .. TimeGenerated)
+  | summarize SweepPaths = dcount(Stem2) by HostKey, cIP, TimeGenerated
+  | where SweepPaths >= 50
+  | project HostKey, cIP, TimeGenerated, Sweep = true;
+  let FpSteps = FpBase
+  | join kind=leftouter Sweep09 on HostKey, cIP, TimeGenerated
+  | where Shape07 or Code08 or (Llm10 and tostring(split(HostKey, ".")[0]) !in (LLMHosts)) or coalesce(Sweep, false)
+  | where not(RanTok)
+  | join kind=leftanti (WebStepsAll | project HostKey, TimeGenerated, Evidence) on HostKey, TimeGenerated, Evidence
+  | join kind=leftouter FpBreadth on cIP
+  | where Exploit or coalesce(FpServers, 0) between (1 .. FpMaxServers)
+  | project TimeGenerated, HostKey, Step = "FINGERPRINT", Via = "web", Evidence, Ing;
+  FpSteps

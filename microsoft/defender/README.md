@@ -402,7 +402,7 @@ Go to **Settings > Microsoft Defender XDR > Email notifications > Incidents > Ad
 - **Audit** (about 2 weeks):
   - All instances are created with no actions; notifications are on.
   - Each week, count alerts per rule and class (`AlertInfo | where Title startswith "AIA-" | summarize count() by Title`).
-  - Fix exclusions: CMS folders for AIA-04a, VB Web Forms compilers for AIA-08a, approved LLM integrations for AIA-12.
+  - Fix exclusions: CMS folders for AIA-04a (the FULL folder path: bounded prefix since 2026-12-13, never a term), VB Web Forms compilers for AIA-08a, approved LLM integrations for AIA-12.
   - Copy the `AIA_Allowlist` **Host** entries into the `__aia_allow_host_n__` lists of AIA-01, AIA-04a and AIA-04b, and
     your site roots outside inetpub/wwwroot into `__AIA_WEBROOT_n__` (AIA-04a, AIA-04b). Approved deployment tools
     (`__AIA_DEPLOY_TOOL_n__`, e.g. `msdeploy.exe`) and release staging folders (`__AIA_EXCLUDE_DEPLOY_FOLDER_n__`) go in

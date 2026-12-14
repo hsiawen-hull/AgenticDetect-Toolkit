@@ -1,0 +1,94 @@
+# AIA_SEQ_WebStepsAll - saved workspace function (Microsoft Sentinel / Log Analytics workspace) of the AIA detection pack.
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md "Saved functions".
+# Used by: AIA-SEQ (rules/AIA-SEQ_HostSequence.yaml), AIA_SEQ_FpSteps.
+# Why a function: Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn, "Create
+# scheduled analytics rules"); Microsoft's documented workaround is to move parts of the query into saved functions. Deploy
+# EVERY function the rule calls BEFORE the rule (a rule that names a missing function fails validation).
+#   Portal: Logs (the Sentinel workspace) -> paste `query` below -> Save -> Save as function: Function name = functionAlias,
+#   Legacy category = AIA. ARM: Microsoft.OperationalInsights/workspaces/savedSearches with
+#   properties.category = "AIA", properties.displayName = functionAlias, properties.functionAlias = functionAlias,
+#   properties.query = `query`.
+# [ASSUMPTION / UNVERIFIED] a saved function body has no documented length limit of its own; the pack keeps every body
+# <= 10,000 characters as well (testlab S15) so the same text also works pasted as a rule query.
+# [ASSUMPTION / UNVERIFIED] a scheduled rule's queryPeriod also bounds the tables read INSIDE the functions it calls (the time
+# range is applied to the whole query); every ago() here stays inside the calling rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let Lookback] ---- 2026-12-13 AIA-SEQ (SPEC "High = sequence"): >= 3 DISTINCT steps on ONE host in a SLIDING 60 min (window ends at each
+#       step event), at least one with EDR evidence. One event = one step (precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD >
+#       DECODE > WRITE > RECON > VERIFY); step regexes identical to AIA-02 / AIA-03a / AIA-04 / AIA-06 (testlab/emulations/_kql.py).
+#       Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (the 26h queryPeriod covers it)
+#   [let FpLookback] 2026-12-13 (design decision B): FINGERPRINT may precede the window's FIRST post-exploit step by up to 24 h, so the
+#       fingerprint requests are read over Lookback + 24 h (queryPeriod 26h); the post-exploit steps keep the 105-min lookback
+#   [let Script] WEB steps: code-ran requests (200 / 500) with step content, tied to the host by the LOGGING server (W3CIISLog.Computer),
+#       never by the client-chosen Host header (csHost). Same parsed / URL-decoded fields and whole-command-token rules as the
+#       shared AIA-03w / AIA-05 block. One request = one step: KEY > DOWNLOAD > DECODE > WRITE > RECON > VERIFY. In-code file
+#       writes (incl. FromBase64String into a file, DownloadFile) are WRITE: the EDR sees the same action as the worker's page write.
+#       VERIFY on the web = the AIA-08w shape (inline code, 200, no exec and no secret token): an exec-bearing request whose
+#       command ran in a child process is that EDR step's action, never an extra web step.
+#   [let WebPageDest] review 9: a shell-command DECODE is a step only INTO A PAGE - the same parsed page destination as the host predicate
+#       (AIA-04b DEST, quote-aware); certutil -decode into a .txt is not a step (SPEC "Not a step")
+#   [let WebStepsAll] 2026-12-13: classified over the FINGERPRINT lookback too, so a request that is a web post-exploit step is never ALSO a
+#       FINGERPRINT (one activity = one step); WebSteps keeps the 105-min lookback
+#   [query line 25, in let WebStepsAll] a command handed to a shell (command parameter / decoded base64 on a script page, or the command string inside in-code
+#       Process.Start / ProcessStartInfo / Exec) is classified with the HOST step predicates, so the web row and the EDR process
+#       event of the same action land on the same step; in-code tokens apply only to code running inside the worker
+#   [query line 43, in let WebStepsAll] review 9: the LOGGING server's full name (Computer); a short name only through a unique identity-map entry, else dropped
+functionAlias: AIA_SEQ_WebStepsAll
+displayName: AIA_SEQ_WebStepsAll
+category: AIA
+functionParameters: ''
+usedBy:
+- AIA-SEQ
+- AIA_SEQ_FpSteps
+description: |-
+  AIA-SEQ web steps: code-ran W3CIISLog requests (200 / 500) with step content, tied to the host by the LOGGING server (Computer through AIA_IdentityMap, never csHost); one request = one step. Read over the FINGERPRINT lookback (105 min + 24 h) so a web post-exploit step is never also a FINGERPRINT; the rule keeps the 105-min slice (WebSteps).
+query: |-
+  let IdentityMap = AIA_IdentityMap(26h);
+  let Lookback = 105m;
+  let FpLookback = Lookback + 24h;
+  let Script = @"(?i)\.(aspx|ashx|asmx|asp|cer|asa|php[0-9]?|phtml|jsp|jspx)$";
+  let CodeShape = @"(?i)End[+ ]Sub|Sub[+ ]New|__ctrl|#If[+ ]|#Const|HttpContext|<%[@=#$:\s+]|%3C%25[@=#$:+]|runat=|Response\.Write|System\.(IO|Diagnostics|Net|Web|Reflection)\.";
+  let Directive = @'["\x{201C}\x{201D}\x{FF02}]\s*,\s*(\d+|&[HhOo][0-9A-Fa-f]+)\s*\)';
+  let SecretTok = @"(?i)MachineKey|ValidationKey|DecryptionKey|s_autogenKeys|AutoGenKeys|ConnectionStrings|AppSettings|OpenWebConfiguration|web\.config";
+  let ExecTok = @"(?i)WScript\.Shell|Process\.Start|ProcessStartInfo|\.Exec\(|File\.(WriteAllBytes|WriteAllText|AppendAllText|ReadAllText|ReadAllBytes|Delete|Copy|Move)|Response\.(WriteFile|TransmitFile)|WebClient|DownloadFile|DownloadString|FromBase64String|Request\.Headers\(|Server\.MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories|Enumerate)|cmd(\.exe)?(\s|\+)*/c|powershell";
+  let CmdTok = @"(?i)(^|&)(cmd|command|c|exec|execute|run|x|arg|code)=([^&]*[\s&|;""'`(\\])?((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|type\s+\S|dir\s+\S|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)";
+  let B64Param = @"(?i)(?:^|&)(?:p|cmd|c|x|exec|command|code)=([A-Za-z0-9+/%]{16,}(?:%3D|=){0,2})(?:&|$)";
+  let DecodedCmd = @"(?i)(^|[\s&|;""'`(\\])((whoami|hostname|ipconfig|systeminfo|netstat|tasklist|nltest|cmdkey|findstr|certutil|bitsadmin|wmic|powershell|pwsh)(\.exe)?([\s&|;""'`)>]|$)|net1?\s+(user|group|localgroup|view|share)\b|reg\s+(save|query|add)\b|cmd(\.exe)?\s*/c\b|curl\s|wget\s|iwr\s)";
+  let WebDl = @"(?i)DownloadString|DownloadData|HttpWebRequest|WebRequest\.Create";
+  let WebWrite = @"(?i)File\.(WriteAllBytes|WriteAllText|AppendAllText)|StreamWriter|\.SaveAs\(|DownloadFile\(";
+  let WebRecon = @"(?i)MapPath|AppDomainAppPath|Directory\.(GetFiles|GetDirectories)";
+  let WebDecode = @"certutil(\.exe)?\b.*[-/]decode(hex)?\b|base64\s+(-d|--decode)";
+  let WebPageDest = @"(?i)^(([^""'^]|\^.|""[^""]*""|'[^']*')*|[^""']*\s[-/](c|command)\s+""([^""']|'[^']*')*)([-/]decode(hex)?\s+(-f\s+)?(""[^""]*""|'[^']*'|[^\s""']+)\s+|>{1,2}\s*|\b(set-content|out-file|add-content)\s+(-(path|filepath|literalpath)\s+)?|\b(set-content|out-file|add-content)\b([^|;&""']|""[^""]*""|'[^']*')*\s-(path|filepath|literalpath)\s+|\b(writeallbytes|writealltext|appendalltext)\s*\(\s*)(""[^""]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^""]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)""|'[^']*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^']*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx)'|[^\s""'<>|&;]*(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)[^\s""'<>|&;]*\.(aspx|ashx|asmx|asp|cshtml|php[0-9]?|phtml|jsp|jspx))([\s""');&|,]|$)";
+  let WebStepsAll = W3CIISLog
+  | where TimeGenerated > ago(FpLookback) and scStatus in (200, 500)
+  | extend Req = strcat(csUriStem, "?", csUriQuery)
+  | extend ReqText = strcat(Req, " ", url_decode(replace_string(Req, "+", " ")))
+  | extend Code = ReqText matches regex CodeShape or csUriStem matches regex Directive
+  | extend B64Val = url_decode(extract(B64Param, 1, csUriQuery))
+  | extend B64Decoded = iff(isnotempty(B64Val), base64_decode_tostring(B64Val), "")
+  | extend IsCmd = (csUriStem matches regex Script and url_decode(replace_string(csUriQuery, "+", " ")) matches regex CmdTok) or (csUriStem matches regex Script and isnotempty(B64Decoded) and B64Decoded matches regex DecodedCmd)
+  | extend InCodeCmd = Code and ReqText matches regex @"(?i)Process\.Start|ProcessStartInfo|\.Exec\("
+  | extend CmdText = tolower(strcat(" ", replace_string(url_decode(replace_string(csUriQuery, "+", " ")), "=", " "), " ", B64Decoded, iff(InCodeCmd, strcat(" ", url_decode(replace_string(Req, "+", " "))), "")))
+  | extend HostStep = iff(IsCmd or InCodeCmd, case(CmdText matches regex @"\b(powershell|pwsh)(_ise)?(\.exe)?\b.*(\bmachinekeysection\b.*\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(|\b(getmethod|getfield|getproperty|getmembers?|invokemember)\s*\(.*\b(machinekeysection|validationkeyinternal|decryptionkeyinternal|s_autogenkeys)\b|(\$[\w:]+|\))\.(validationkey|decryptionkey)\b|getsection\(\s*[""']?(system\.web/machinekey|connectionstrings)|'system\.web'\.machinekey|configurationmanager\]?(::|\.)connectionstrings)|(^|[\\/]|[&|;(]\s*|\s/[ck]\s+""?)aspnet_regiis(\.exe)?""?\s+(.*\s)?[-/]p(d|df|x)\b|\b(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b.*(\b(web|machine)|\*)\.config\b|\b(web|machine)\.config\b.*\|\s*(findstr|select-string|sls|grep)\b.*\b(machinekey|validationkey|decryptionkey|connectionstrings?)\b" and not(CmdText matches regex @"(^|\s[-/]c(ommand)?\s+)[""']?\s*(echo|write-(host|output|verbose)|out-host)(\s+('[^']*'|""[^""$]*""|[^'""$&|<>;()]*))?\s*[""']?\s*$"), "KEY",
+                       CmdText matches regex @"godpotato|printspoofer|juicypotato|sweetpotato|efspotato|badpotato|roguepotato|localpotato|sekurlsa|lsass|comsvcs(\.dll)?[ ,]+#?(minidump|24)|ntds\.dit|reg(\.exe)?\s+save\s+hklm\\(sam|security|system)|cmdkey(\.exe)?\s+/list|vaultcmd|findstr\b.*\bpassword|/etc/shadow", "PRIVESC",
+                       CmdText matches regex @"schtasks(\.exe)?\s+/create|\bsc(\.exe)?\s+(create|config)\b|new-service|register-scheduledtask|new-scheduledtask|currentversion\\run|\s/add\b|crontab|systemctl\s+enable|__eventfilter|commandlineeventconsumer|\buseradd\b", "PERSIST",
+                       CmdText matches regex @"set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|exclusionpath|advfirewall\s+set|firewall\s+set\s+opmode|wevtutil(\.exe)?\s+cl\b|clear-eventlog|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|bcdedit|auditpol(\.exe)?\s+/clear|vssadmin(\.exe)?\s+delete", "IMPAIR",
+                       CmdText matches regex @"certutil(\.exe)?\b.*[-/](urlcache|verifyctl)|bitsadmin(\.exe)?\b.*/transfer|downloadstring|downloadfile|downloaddata|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|start-bitstransfer|net\.webclient|\b(curl|wget)(\.exe)?\b.*https?://", "DOWNLOAD",
+                       CmdText matches regex WebDecode and CmdText matches regex WebPageDest, "DECODE",
+                       CmdText matches regex @"\bnet1?(\.exe)?\s+(user|group|accounts|view)\b.*\s/do(main)?\b|\bnltest(\.exe)?\b|\bdsquery(\.exe)?\b|\bget-ad(user|computer|group|groupmember|domain|domaincontroller|trust)\b|\bget-(net|domain)(user|group|groupmember|computer|controller|trust|share|session|loggedon)\b|\binvoke-(sharefinder|userhunter)\b|\bfind-localadminaccess\b|\b(nmap|masscan|portqry|adfind|sharphound)(\.exe)?\b|\bfor\s+/l\b.*\bping\b|\b1\.\.\d+\s*\|\s*(%|foreach-object)\s*.*\b(test-connection|test-netconnection|ping)\b|_ldap\._tcp", "NETRECON",
+                       CmdText matches regex @"\bnet1?(\.exe)?\s+(user|group|localgroup|view|share|session|accounts|config)\b|\b(ipconfig|systeminfo|nltest|quser|qwinsta|tasklist|netstat|nslookup|dsquery)(\.exe)?\b|get-ad(user|computer|group)|get-(wmiobject|ciminstance)\s+win32_|/etc/passwd|(^|[\s&|;(])(dir|tree)(\s|$)|\bget-childitem\b|directory(\]::|\.)get(files|directories)|\b(type|more|get-content|gc|cat)\b.*\b(web|machine)\.config\b", "RECON",
+                       CmdText matches regex @"(^|[\s""'&|;(\\/])(whoami|hostname)(\.exe)?([\s""'&|;)]|$)", "VERIFY", ""), "")
+  | extend Step = case(isnotempty(HostStep), HostStep,
+                       Code and not(InCodeCmd) and ReqText matches regex SecretTok, "KEY",
+                       Code and not(InCodeCmd) and ReqText matches regex WebDl and not(ReqText matches regex WebWrite), "DOWNLOAD",
+                       Code and not(InCodeCmd) and ReqText matches regex WebWrite, "WRITE",
+                       Code and not(InCodeCmd) and ReqText matches regex WebRecon, "RECON",
+                       Code and scStatus == 200 and not(ReqText matches regex ExecTok), "VERIFY", "")
+  | where isnotempty(Step)
+  | extend Name = tolower(Computer)
+  | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+  | project TimeGenerated, HostKey = iff(Name contains ".", Name, Resolved), Step, Via = "web", Evidence = strcat(cIP, " ", Req), Ing = ingestion_time()
+  | where isnotempty(HostKey);
+  WebStepsAll

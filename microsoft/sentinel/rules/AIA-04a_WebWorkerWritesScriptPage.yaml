@@ -3,7 +3,20 @@
 # Every rule reads watchlists AIA_Config (Mode), AIA_AssetClass (untagged = class B) and AIA_Allowlist.
 # Severity is set by the query (alertSeverityColumnName) from asset class x confidence; title carries [ClassX][Conf][Mode]
 # tokens that the automation rules match on.
-# ASSUMPTION / UNVERIFIED: Replace the __AIA_EXCLUDE_CMS_FOLDER_n__ placeholders with CMS upload/page folders, or leave them (they match nothing).
+# Tuning: replace each __AIA_EXCLUDE_CMS_FOLDER_n__ placeholder with the FULL path of a CMS upload / page folder
+# (e.g. C:\inetpub\wwwroot\portal\uploads; a trailing separator is optional), or leave it as it is (it matches nothing; never
+# set it to an empty value). 2026-12-13: bounded folder prefix (was has_any = a term match on FolderPath): only paths UNDER
+# that folder are excluded - a neighbouring folder (uploads2) or the same folder name elsewhere still alerts.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let ClassRows] review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
+#       host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+#   [query line 19, final expression] review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
+#   [query line 21, final expression] review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
+#   [query line 23, final expression] 2026-12-13: the writer branch carries the __AIA_WEBROOT_n__ placeholders too (it is a subset of the parent-is-worker branch above, so detection is unchanged; the hard-coded list was a documented gap)
+#   [query line 24, final expression] review 1: web roots only (add your site roots to the __AIA_WEBROOT_n__ placeholders); deployment identities (WMSvc/msdeploy) are not web workers
+#   [query line 25, final expression] 2026-12-13: CMS folders = a BOUNDED path prefix (was has_any, a term match): the written path ('/' normalised to '\', plus a trailing '\') starts with the configured FULL folder path (trailing separators trimmed, plus one '\'), case-insensitive. A neighbouring folder (uploads2 next to uploads) never matches; leave unused placeholders as they are (never empty: an empty value would exclude every UNC path)
 id: e1547d18-63c6-54e1-a5fa-b60b781b9fd6
 name: AIA-04 Web worker wrote a script page
 description: |-
@@ -23,12 +36,10 @@ relevantTechniques:
 - T1505
 - T1105
 query: |-
-  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(Value));
+  let AIA_ModeRaw = toscalar(_GetWatchlist('AIA_Config') | where tostring(SearchKey) =~ "Mode" | project tostring(column_ifexists("Value", "")));
   let Mode = iff(AIA_ModeRaw in ("Audit", "ContainLight", "Full"), AIA_ModeRaw, "Audit");
   let AIA_Class = _GetWatchlist('AIA_AssetClass')
-      | extend Class = toupper(tostring(Class)), Owner = tostring(Owner), HostKey = tolower(tostring(split(tostring(Host), ".")[0])), IPKey = tostring(IP);
-  // review 2: EVERY membership is kept (no arg_max). A host and its IP are aliases (a class on either applies to both); a
-  // host/IP in more than one class gets AssetClass "X" = class conflict: notification only, no automated action, page.
+      | extend Class = toupper(tostring(column_ifexists("Class", ""))), Owner = tostring(column_ifexists("Owner", "")), HostKey = tolower(tostring(split(tostring(column_ifexists("Host", "")), ".")[0])), IPKey = tostring(column_ifexists("IP", ""));
   let ClassRows = AIA_Class | where Class in ("A", "B", "C", "D", "E");
   let HostIP = ClassRows | where isnotempty(HostKey) and isnotempty(IPKey) | distinct HostKey, IPKey;
   let ClassByHost = union (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner),
@@ -37,22 +48,20 @@ query: |-
   let ClassByIP = union (ClassRows | where isnotempty(IPKey) | project IPKey, Class, Owner),
           (HostIP | join kind=inner (ClassRows | where isnotempty(HostKey) | project HostKey, Class, Owner) on HostKey | project IPKey, Class, Owner)
       | summarize IPClasses = make_set(Class), IPOwner = take_any(Owner) by IPKey;
-  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(Type) in~ ("IP", "CIDR") | summarize make_list(tostring(Value)));
-  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(Type) =~ "Host" | project HostKey = tolower(tostring(split(tostring(Value), ".")[0]));
+  let AllowNets = toscalar(_GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) in~ ("IP", "CIDR") | summarize make_list(tostring(column_ifexists("Value", ""))));
+  let AllowHosts = _GetWatchlist('AIA_Allowlist') | where tostring(column_ifexists("Type", "")) =~ "Host" | project HostKey = tolower(tostring(split(tostring(column_ifexists("Value", "")), ".")[0]));
   DeviceFileEvents
   | where ActionType in ("FileCreated", "FileModified", "FileRenamed")
   | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp|asa|cer|cshtml|vbhtml|svc|php[0-9]?|phtml|phar|jsp|jspx|jspf)$"
   | where not(FolderPath has @"\Temporary ASP.NET Files\")
-  // review 6: Tomcat's JSP compile output (work\Catalina) is excluded like Temporary ASP.NET Files (AIA-06 anchors on this alert)
   | where not(FolderPath matches regex @"(?i)[\\/]work[\\/]Catalina[\\/]")
   | where ((InitiatingProcessFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessFileName startswith "php-fpm" or (InitiatingProcessFileName in~ ("java.exe", "javaw.exe", "java") and InitiatingProcessCommandLine has_any ("catalina", "tomcat", "jboss", "wildfly", "weblogic", "websphere"))) or (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm"))
-      // review 2: a downloader/decoder writing the page counts only when the WORKER started it (admin deployments do not)
       or (InitiatingProcessFileName in~ ("certutil.exe", "bitsadmin.exe", "curl.exe", "wget.exe", "expand.exe", "extrac32.exe", "esentutl.exe")
           and (InitiatingProcessParentFileName in~ ("w3wp.exe", "php-cgi.exe", "php.exe", "httpd.exe", "httpd", "apache2", "nginx", "nginx.exe", "tomcat.exe", "tomcat8.exe", "tomcat9.exe", "tomcat10.exe", "tomcat11.exe") or InitiatingProcessParentFileName startswith "php-fpm")
-          and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/)")
-  // review 1: web roots only (add your site roots to the __AIA_WEBROOT_n__ placeholders); deployment identities (WMSvc/msdeploy) are not web workers
+          and FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)")
   | where FolderPath matches regex @"(?i)(\\inetpub\\|\\wwwroot\\|\\htdocs\\|\\webapps\\|/var/www/|__AIA_WEBROOT_1__|__AIA_WEBROOT_2__)"
-  | where not(FolderPath has_any ("__AIA_EXCLUDE_CMS_FOLDER_1__", "__AIA_EXCLUDE_CMS_FOLDER_2__"))
+  | extend CmsKey = strcat(replace_string(FolderPath, "/", @"\"), @"\")
+  | where not(CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_1__", "/", @"\")), @"\") or CmsKey startswith strcat(trim_end(@"[\\/]+", replace_string(@"__AIA_EXCLUDE_CMS_FOLDER_2__", "/", @"\")), @"\"))
   | extend HashAlgo = "SHA256"
   | extend HostKey = tolower(tostring(split(DeviceName, ".")[0]))
   | where HostKey !in (AllowHosts)

@@ -1,0 +1,67 @@
+# AIA_SEQ_ImpairHost - saved workspace function (Microsoft Sentinel / Log Analytics workspace) of the AIA detection pack.
+# AIA detection pack (generic content). Spec: ../../../docs/SPEC.md. Deploy in your own workspace; see ../README.md "Saved functions".
+# Used by: AIA-SEQ (rules/AIA-SEQ_HostSequence.yaml).
+# Why a function: Microsoft Sentinel accepts at most 10,000 characters of analytics-rule query (Microsoft Learn, "Create
+# scheduled analytics rules"); Microsoft's documented workaround is to move parts of the query into saved functions. Deploy
+# EVERY function the rule calls BEFORE the rule (a rule that names a missing function fails validation).
+#   Portal: Logs (the Sentinel workspace) -> paste `query` below -> Save -> Save as function: Function name = functionAlias,
+#   Legacy category = AIA. ARM: Microsoft.OperationalInsights/workspaces/savedSearches with
+#   properties.category = "AIA", properties.displayName = functionAlias, properties.functionAlias = functionAlias,
+#   properties.query = `query`.
+# [ASSUMPTION / UNVERIFIED] a saved function body has no documented length limit of its own; the pack keeps every body
+# <= 10,000 characters as well (testlab S15) so the same text also works pasted as a rule query.
+# [ASSUMPTION / UNVERIFIED] a scheduled rule's queryPeriod also bounds the tables read INSIDE the functions it calls (the time
+# range is applied to the whole query); every ago() here stays inside the calling rule's queryPeriod.
+# Query notes (2026-12-13: moved out of query: - Microsoft Sentinel accepts at most 10,000 characters of rule
+# query; each note names the query line it explains: [let X] = that let statement, [query line N] = line N of the
+# shipped query):
+#   [let Lookback] ---- 2026-12-13 AIA-SEQ (SPEC "High = sequence"): >= 3 DISTINCT steps on ONE host in a SLIDING 60 min (window ends at each
+#       step event), at least one with EDR evidence. One event = one step (precedence KEY > PRIVESC > PERSIST > IMPAIR > DOWNLOAD >
+#       DECODE > WRITE > RECON > VERIFY); step regexes identical to AIA-02 / AIA-03a / AIA-04 / AIA-06 (testlab/emulations/_kql.py).
+#       Lookback = the 60-min window + the 15-min schedule + 30 min IIS ingestion lag (the 26h queryPeriod covers it)
+#   [let Unsigned] IMPAIR, host-scoped form: the AIA-06 impairment predicate (no lineage), counted only when another step of the same host
+#       lies in the 30 min before it (AIA-06's own anchor window; deliberately NOT the 60-min sequence window)
+#       2026-12-13: certificate rows over ago(26h) = this rule's queryPeriod. The text said 7d, but a scheduled rule only sees rows inside its queryPeriod, so 7d was never read; stated as what the rule sees (testlab S15c)
+#   [query line 12, in let ImpairHost] review 9: one event = one step - a worker-lineage process event ProcSteps already classified (e.g. 'sc config
+#       WinDefend' = PERSIST) is never ALSO the host-scoped IMPAIR (dedup by event identity before counting)
+functionAlias: AIA_SEQ_ImpairHost
+displayName: AIA_SEQ_ImpairHost
+category: AIA
+functionParameters: ''
+usedBy:
+- AIA-SEQ
+description: |-
+  AIA-SEQ host-scoped IMPAIR candidates: the AIA-06 impairment predicate without lineage (tamper command / EDR-killer image, temp / vulnerable / killer driver load, unsigned service from temp, TamperingAttempt / killer AV detection); a process event AIA_SEQ_ProcSteps already classified is never also IMPAIR (DeviceId + ReportId anti-join). The rule anchors each on another step of the host in the 30 min before it.
+query: |-
+  let IdentityMap = AIA_IdentityMap(26h);
+  let ProcSteps = AIA_SEQ_ProcSteps;
+  let Lookback = 105m;
+  let Unsigned = DeviceFileCertificateInfo
+      | where TimeGenerated > ago(26h)
+      | summarize Signed = max(toint(IsSigned)) by SHA1
+      | where Signed == 0;
+  let ImpairHost = union isfuzzy=true
+      (DeviceProcessEvents
+          | where TimeGenerated > ago(Lookback)
+          | where ProcessCommandLine matches regex @"(?i)(set-mppreference\b.*-disable|add-mppreference\b.*-exclusion|disablerealtimemonitoring|disableantispyware|\bsc(\.exe)?\s+(stop|delete|config)\s+(windefend|sense|wdfilter|wdboot|wdnissvc|mssense)|fltmc(\.exe)?\s+unload|net\s+stop\s+(windefend|sense)|uninstall-windowsfeature\b.*defender|mpcmdrun(\.exe)?\b.*-removedefinitions)" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+          | join kind=leftanti (ProcSteps | project DeviceId, ReportId) on DeviceId, ReportId
+          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "tamper-command-or-edr-killer", Detail = ProcessCommandLine, FileName, FolderPath, SHA256),
+      (DeviceEvents
+          | where TimeGenerated > ago(Lookback)
+          | where ActionType == "DriverLoad"
+          | where FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" or FileName matches regex @"(?i)^(rtcore64|gmer64|aswarpot|zam64|zamguard64|iqvw64e|dbutil_2_3|truesight|wsftprm|procexp152|kprocesshacker|viragt64|mhyprot2)\.sys$" or FileName matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "driver-load", Detail = strcat(FolderPath, " ", FileName), FileName, FolderPath, SHA256),
+      (DeviceEvents
+          | where TimeGenerated > ago(Lookback)
+          | where ActionType == "ServiceInstalled"
+          | where (FolderPath matches regex @"(?i)(\\windows\\temp\\|\\appdata\\local\\temp\\|\\programdata\\|\\users\\public\\|/tmp/|/var/tmp/|/dev/shm/)" and SHA1 in ((Unsigned | project SHA1))) or tostring(parse_json(AdditionalFields).ServiceName) matches regex @"(?i)^(edrsandblast|backstab|aukill|terminator|realblindingedr|edrkillshifter|killav|blackout|ghostdriver|spyboy|poortry|stonestop|edrsilencer)[^\\/]*\.(exe|dll|sys)$"
+          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = "unsigned-service-from-temp-or-programdata-or-edr-killer", Detail = strcat(FolderPath, " ", FileName, " ", AdditionalFields), FileName, FolderPath, SHA256),
+      (DeviceEvents
+          | where TimeGenerated > ago(Lookback)
+          | where ActionType in ("TamperingAttempt", "AntivirusDetection")
+          | where ActionType == "TamperingAttempt" or tostring(parse_json(AdditionalFields).ThreatName) matches regex @"(?i)(edrkill|killav|terminator|backstab|aukill|blackout|sandblast|poortry)"
+          | project ImpairTime = TimeGenerated, DeviceName, DeviceId, Kind = ActionType, Detail = tostring(AdditionalFields), FileName, FolderPath, SHA256)
+      | extend Name = tolower(DeviceName)
+      | lookup kind=leftouter IdentityMap on $left.Name == $right.Short
+      | extend HostKey = iff(Name contains ".", Name, iff(isnotempty(Resolved), Resolved, strcat("edr:", Name))), Ing = ingestion_time();
+  ImpairHost
