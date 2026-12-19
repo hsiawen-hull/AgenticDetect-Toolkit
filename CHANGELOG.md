@@ -3,6 +3,23 @@
 ## Unreleased
 - Non-Microsoft web stacks (Linux, Apache and Nginx, PHP and WordPress, Tomcat): in progress.
 
+### Known issues in 0.1.2-test (found 2026-12-19 in a production pilot; fixes planned for 0.1.3-test)
+- **Regular expressions with more than 16 capture groups.** KQL `matches regex` accepts at most 16, so these fail with
+  `SEM0213 ... matching groups`: rules **AIA-01, AIA-02, AIA-04b, AIA-14** and saved functions **AIA_SEQ_FileSteps,
+  AIA_SEQ_ProcSteps, AIA_SEQ_WebStepsAll** (so **AIA-SEQ** too). Workaround: in the failing `matches regex` pattern,
+  change each capturing group `(` to a non-capturing `(?:`. Do not change `\(`, `(?`, or `(` inside `[...]`. Matching
+  is unchanged, because `matches regex` never reads the groups.
+- **Replay queries do not run in Microsoft Defender Advanced hunting** ("Advanced Plugin analyze should be skipped in
+  this scope"). They redefine real table names (`let DeviceProcessEvents = datatable(...)`). Workaround: rename each
+  fake table, for example to `Sim_DeviceProcessEvents`, everywhere in the replay file.
+- **A `lookup` inside `mv-apply`** is rejected by Advanced hunting with the same message. Confirmed for **AIA-12**;
+  other rules use the same pattern and are being checked. Whether scheduled analytics rules accept it is not yet
+  confirmed. Workaround for AIA-12: do the `mv-expand`, then the `lookup`, then `summarize ... by TargetHost` as a
+  separate step, and join the result back on `TargetHost`.
+- **AIA-06 can raise the same alert repeatedly.** It runs every 10 minutes over 2 hours with suppression off, so one
+  tampering event can alert on every run for up to 2 hours. Workaround: turn on suppression for 2 hours. Other
+  scheduled rules are being reviewed for the same effect.
+
 ## 0.1.2-test - 2026-12-14
 
 "Easy import" release. Still a **test release**: the same "move into testing before going live" rules apply, and
