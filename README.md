@@ -8,6 +8,10 @@ to what the server is.
 
 **What "AIA" means.** Every rule in this toolkit has an ID starting with **AIA**, short for **AI-agent attack**: an intrusion carried out by an AI agent (an LLM-driven attack tool) rather than a person typing commands. AIA-01, AIA-03 and so on are the individual rules; AIA-SEQ is the rule that joins their steps into one attack chain.
 
+> **Known issues (2026-12-19):** some Microsoft Sentinel rules, saved functions and replay queries in v0.1.2-test do
+> not run as published. See [Known issues in the CHANGELOG](CHANGELOG.md#known-issues-in-012-test-found-2026-12-19-in-a-production-pilot-fixes-planned-for-013-test)
+> for the list and workarounds. Fixes are planned for v0.1.3-test.
+>
 > **Status: test release v0.1.2-test (2026-12-14).** Rules, the analyzer and the synthetic test lab are
 > published for testing. New in this release: easier, safer loading. Sentinel rules deploy **disabled** with one
 > button and are configured through watchlists (no query edits); CrowdStrike and SentinelOne get loaders that create
